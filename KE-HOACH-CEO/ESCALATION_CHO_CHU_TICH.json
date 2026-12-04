@@ -1,0 +1,30 @@
+{
+  "schema_version": "2.1.2",
+  "updated_at": "2026-11-24T17:00:00+07:00",
+  "escalations": [
+    {
+      "escalation_id": "CEO_DECISION_01",
+      "priority": "HIGH",
+      "from_agent": "Agent 0 (CEO-Orchestrator)",
+      "topic": "Intake sản phẩm Phần mềm hoặc Source/APK Game/App đầu tiên",
+      "question": "Workspace đã chuẩn hóa 100% theo Development Workspace Standard V2.1.2 (chỉ làm Phần mềm & Tái dựng Game/App). Chủ tịch muốn bắt đầu với phần mềm mới nào hoặc đưa source/APK Game/App nào vào reconstruction-input/ (kèm authorization_reference)?",
+      "action_required": "Cung cấp Spec phần mềm mới (Cue #1) hoặc thả source/APK vào reconstruction-input/ + xác nhận quyền phân tích (Cue #2)."
+    },
+    {
+      "escalation_id": "CEO_DECISION_02",
+      "priority": "HIGH",
+      "from_agent": "Agent 9 (Security) & Agent 0 (CEO-Orchestrator)",
+      "topic": "Khóa an toàn Google AdMob / AdSense Test Keys (ERR-20261124-003)",
+      "question": "Toàn bộ cấu hình hiện khóa ở Google Official Test Keys để bảo vệ tài khoản quảng cáo khi dev/test. Chỉ thay Live Production Keys khi bản build đạt 6/6 cổng Agent 13 và được Chủ tịch duyệt tại Tasksrequiring.md.",
+      "action_required": "Giữ nguyên Test Keys trong dev; điền Live Keys trong secret vault chỉ khi duyệt Release."
+    },
+    {
+      "escalation_id": "CEO_DECISION_03",
+      "priority": "MEDIUM",
+      "from_agent": "Agent 6 (Tester) & Agent 10 (DevOps)",
+      "topic": "Kết nối thiết bị thật Samsung A50 (192.168.1.2:35977) & AO Mobile",
+      "question": "Khi có APK đầu tiên cần test máy thật, bật Wireless Debugging trên Samsung A50 và chạy NHIEM-VU-LAM-LAI/AUTO_RETRY_ADB_SAMSUNG_A50.bat. Nếu cần duyệt việc từ xa trên app AO Mobile, cần cài thêm cloudflared.",
+      "action_required": "Bật Wireless Debugging trên Samsung A50 khi test APK; tùy chọn cài cloudflared cho AO Mobile."
+    }
+  ]
+}

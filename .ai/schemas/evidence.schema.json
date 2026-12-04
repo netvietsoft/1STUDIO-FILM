@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NextAI Standard V2.1.2 Reconstruction Evidence Record",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "evidence_id",
+    "feature_id",
+    "classification",
+    "kind",
+    "claim",
+    "source_reference",
+    "confidence",
+    "captured_by",
+    "timestamp"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.1.2" },
+    "evidence_id": { "type": "string", "pattern": "^EVD-[A-Z0-9-]+$" },
+    "feature_id": { "type": "string" },
+    "classification": { "type": "string", "enum": ["OBSERVED", "INFERRED", "NEW_DESIGN"] },
+    "kind": { "type": "string" },
+    "claim": { "type": "string" },
+    "source_reference": {
+      "type": "object",
+      "required": ["path", "symbol"],
+      "properties": {
+        "path": { "type": "string" },
+        "symbol": { "type": "string" },
+        "line_hint": { "type": "string" }
+      }
+    },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "captured_by": { "type": "string" },
+    "timestamp": { "type": "string" }
+  }
+}

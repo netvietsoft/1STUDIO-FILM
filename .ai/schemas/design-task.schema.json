@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NextAI Standard V2.1.2 Design Task",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "design_id",
+    "task_id",
+    "feature_id",
+    "owner",
+    "status",
+    "design_impact",
+    "approval",
+    "implementation"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.1.2" },
+    "design_id": { "type": "string", "pattern": "^DESIGN-\\d{4}$" },
+    "task_id": { "type": "string" },
+    "feature_id": { "type": "string" },
+    "owner": { "type": "string", "const": "designer" },
+    "design_impact": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "designing",
+        "visual_qa",
+        "awaiting_approval",
+        "changes_requested",
+        "approved",
+        "rejected",
+        "implementing",
+        "implementation_visual_qa",
+        "completed",
+        "blocked"
+      ]
+    },
+    "approval": {
+      "type": "object",
+      "required": ["required", "decision"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "decision": { "type": ["string", "null"], "enum": ["approved", "rejected", "changes_requested", null] },
+        "approved_by": { "type": ["string", "null"] },
+        "approved_at": { "type": ["string", "null"] }
+      }
+    },
+    "implementation": {
+      "type": "object",
+      "required": ["allowed", "owner"],
+      "properties": {
+        "allowed": { "type": "boolean" },
+        "owner": { "type": "string", "const": "frontend" }
+      }
+    }
+  }
+}

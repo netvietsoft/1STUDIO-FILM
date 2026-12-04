@@ -1,0 +1,34 @@
+{
+  "schema_version": "2.1.2",
+  "revision": 1,
+  "updated_at": "2026-12-04T21:35:00+07:00",
+  "updated_by": "agent-0-orchestrator",
+  "project_id": "1studio-factory",
+  "workspace_profile": "RECONSTRUCTION",
+  "project_status": "ready_for_intake",
+  "active_tasks": 0,
+  "blocked_tasks": 0,
+  "agents": {
+    "orchestrator": "idle",
+    "architect": "idle",
+    "backend": "idle",
+    "frontend": "idle",
+    "integration-api": "idle",
+    "payment": "idle",
+    "tester": "idle",
+    "fixer": "idle",
+    "reviewer": "idle",
+    "security": "idle",
+    "devops": "idle",
+    "designer": "idle",
+    "documentation": "idle",
+    "adversary-auditor": "idle"
+  },
+  "current_release": "v2.1.2-workspace-standard",
+  "health": {
+    "workspace_verify": "pass",
+    "project_memory_validate": "pass",
+    "orchestrator_daemon": "ready",
+    "adb_samsung_a50": "standby_wait_wifi_pair"
+  }
+}

@@ -1,0 +1,19 @@
+# .clinerules — Unified Tool Pointer (Cline, Roo Code, Codex, Agy, Cursor, Gemini, DeepSeek)
+
+This file is a thin tool-specific pointer only (Standard V2.1.2 Sections 2–3). Do not duplicate laws here.
+
+## Mandatory Boot References (TIER 0)
+- `README.md`
+- `AGENTS.md` (Canonical Runtime Law, 24 Hard Rules, Start Protocol, `ao` CLI protocol)
+- `Docs/rules.md` (Engineering conventions, NextAI brand sanitization, AdMob Test Keys)
+- `PROJECT_ERROR.md` and `ACQUIREMENTS.md`
+- `.ai/project.yaml`, `.ai/agents.yaml`, `.ai/state.json`, `.ai/locks.json`
+- Current task spec / `Task.txt` (for Game/App Reconstruction)
+
+## Canonical Skill Adapters (`.agents/skills/`)
+- `.agents/skills/design-mode/SKILL.md`
+- `.agents/skills/software-product-delivery/SKILL.md`
+- `.agents/skills/game-app-reconstruction/SKILL.md`
+- `.agents/skills/adversary-qa-gate/SKILL.md`
+
+If any conflict exists between this file and canonical docs, `AGENTS.md` + `Docs/rules.md` always win.

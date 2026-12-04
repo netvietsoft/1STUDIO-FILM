@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NextAI Standard V2.1.2 Session Handoff",
+  "type": "object",
+  "required": ["schema_version", "task", "agent", "completed", "remaining", "project_memory_updates", "next_action"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.1.2" },
+    "task": { "type": "string" },
+    "agent": { "type": "string" },
+    "completed": { "type": "array", "items": { "type": "string" } },
+    "changed": { "type": "array", "items": { "type": "string" } },
+    "remaining": { "type": "array", "items": { "type": "string" } },
+    "known_issue": { "type": "array", "items": { "type": "string" } },
+    "related_errors": { "type": "array", "items": { "type": "string" } },
+    "related_acquirements": { "type": "array", "items": { "type": "string" } },
+    "project_memory_updates": {
+      "type": "object",
+      "required": ["project_error", "acquirements"],
+      "properties": {
+        "project_error": { "type": "string", "enum": ["updated", "not_applicable"] },
+        "acquirements": { "type": "string", "enum": ["updated", "not_applicable"] },
+        "reason": { "type": "string" }
+      }
+    },
+    "next_action": { "type": "string" },
+    "next_agent": { "type": "string" }
+  }
+}

@@ -1,0 +1,178 @@
+schema_version: "2.1.2"
+
+agents:
+  orchestrator:
+    agent_id: Agent-0
+    role: coordinator
+    can_code: false
+    writable:
+      - .ai/state.json
+      - .ai/locks.json
+      - .ai/tasks/**
+      - .ai/handoffs/**
+      - KE-HOACH-CEO/**
+      - NHIEM-VU/**
+      - NHIEM-VU-LAM-LAI/**
+      - UPDATETODOS.md
+      - Tasksrequiring.md
+      - PROJECT_MEMORY.md
+      - TASK_LOG.md
+    forbidden:
+      - apps/**
+      - Backend/**
+      - services/**
+
+  architect:
+    agent_id: Agent-1
+    role: architecture
+    can_code: false
+    writable:
+      - Docs/Architecture/**
+      - Docs/ADR/**
+      - Docs/Contracts/**
+      - Docs/Specs/**
+      - AGENT-BAO-CAO/**
+
+  backend:
+    agent_id: Agent-2
+    role: backend
+    can_code: true
+    writable:
+      - Backend/**
+      - services/**
+      - packages/**
+      - tests/unit/**
+      - tests/integration/**
+      - AGENT-BAO-CAO/**
+
+  frontend:
+    agent_id: Agent-3
+    role: frontend-mobile
+    can_code: true
+    writable:
+      - apps/**
+      - SOURCE/games/**
+      - SOURCE/nextai_web_game_portal.html
+      - packages/**
+      - tests/unit/**
+      - tests/e2e/**
+      - AGENT-BAO-CAO/**
+
+  integration-api:
+    agent_id: Agent-4
+    role: integration-api
+    can_code: true
+    writable:
+      - Backend/api/**
+      - Docs/Contracts/**
+      - .ai/reconstruction/api/**
+      - AGENT-BAO-CAO/**
+
+  payment:
+    agent_id: Agent-5
+    role: payment
+    can_code: true
+    writable:
+      - Backend/feature/payment/**
+      - Backend/services/payment/**
+      - tests/integration/**
+      - AGENT-BAO-CAO/**
+
+  tester:
+    agent_id: Agent-6
+    role: testing
+    can_code: false
+    writable:
+      - tests/**
+      - .ai/bugs/**
+      - Docs/Testing/**
+      - AGENT-BAO-CAO/**
+    forbidden:
+      - apps/**
+      - Backend/**
+      - services/**
+      - packages/**
+      - SOURCE/**
+
+  fixer:
+    agent_id: Agent-7
+    role: bugfix
+    can_code: true
+    writable:
+      - apps/**
+      - Backend/**
+      - services/**
+      - packages/**
+      - SOURCE/**
+      - AGENT-BAO-CAO/**
+    forbidden:
+      - tests/**
+
+  reviewer:
+    agent_id: Agent-8
+    role: review
+    can_code: false
+    writable:
+      - .ai/reports/**
+      - AGENT-BAO-CAO/**
+
+  security:
+    agent_id: Agent-9
+    role: security
+    can_code: false
+    writable:
+      - Docs/Security/**
+      - .ai/reports/**
+      - AGENT-BAO-CAO/**
+
+  devops:
+    agent_id: Agent-10
+    role: devops
+    can_code: true
+    writable:
+      - infra/**
+      - scripts/**
+      - .gitignore
+      - .env.example
+      - KHOI_DONG_ORCHESTRATOR.bat
+      - AGENT-BAO-CAO/**
+
+  designer:
+    agent_id: Agent-11
+    role: design
+    can_code: false
+    can_create_prototype: true
+    requires_human_approval_before_handoff: true
+    writable:
+      - design/**
+      - .ai/design/**
+      - Docs/Design/**
+      - AGENT-BAO-CAO/**
+    forbidden:
+      - apps/**
+      - Backend/**
+      - services/**
+      - SOURCE/games/**
+
+  documentation:
+    agent_id: Agent-12
+    role: documentation
+    can_code: false
+    writable:
+      - README.md
+      - Docs/**
+      - AGENT-BAO-CAO/**
+
+  adversary-auditor:
+    agent_id: Agent-13
+    role: adversary-red-team-critic
+    can_code: false
+    writable:
+      - PHAN-BIEN/**
+      - .ai/reports/**
+      - AGENT-BAO-CAO/**
+    forbidden:
+      - apps/**
+      - Backend/**
+      - services/**
+      - SOURCE/**

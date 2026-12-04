@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NextAI Standard V2.1.2 Human Design Approval Record",
+  "type": "object",
+  "required": ["schema_version", "design_id", "revision", "decision", "approved_by", "approved_at"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.1.2" },
+    "design_id": { "type": "string", "pattern": "^DESIGN-\\d{4}$" },
+    "task_id": { "type": "string" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "decision": { "type": "string", "enum": ["approved", "rejected", "changes_requested"] },
+    "approved_by": { "type": "string", "minLength": 1 },
+    "approved_at": { "type": "string", "minLength": 10 },
+    "artifact_path": { "type": "string" },
+    "notes": { "type": "string" }
+  }
+}

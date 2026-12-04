@@ -1,0 +1,13 @@
+Thực hiện công việc
+1. Dựng lại game, app: bằng Kotlin + Jetpack Compose + ...tùy chọn tốt nhất
+2. Loại bỏ, làm sạch: tất cả các name space, class, funtion, comment, folder, packet, api..... là brand name của game, web, app, soft gốc.
+3. Được thay thế bằng các tên liên quan như : next, nextai, next.ai, nextai.solution, nextai.technology, nextai.global, nextaiglobal, nextaitechnology, nextaisolution
+4. Thay thế các key quảng cáo bằng các key quảng cáo test
+5. Thay thế các api, enpoint api nếu có bằng API nội bộ tự dựng lên 
++ Dựng Backend ở thư mục Backend gồm API,cms,server,Relational & OLAP Schema... nếu có, dùng typescrip + node js, dùng dữ liệu mẫu và Chạy trên cổng :1000->10000 (check cổng nào chưa dùng thì sử dụng)
+6. Các tài nguyên Asset: ảnh, âm thanh, hiệu ứng, icon... hãy sử dụng để đúng như thiết kế trước
+7.Các tài nguyên còn thiếu hãy tải từ API, cloud store: R2,S3..., cdn của game , app, web gốc về để hoàn thiện đúng đủ 100%
+
+8. Test trên thiết bị thật : Thiết bị test : 192.168.1.2:35977, 28721 mã ghép : 741742 SAMSUNG A50
+9.  Đặt thư mục tổng hợp các game riêng
+10. Dựng web game html tổng hợp các game đã có

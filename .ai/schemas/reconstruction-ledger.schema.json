@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NextAI Standard V2.1.2 Reconstruction Ledger",
+  "type": "object",
+  "required": ["schema_version", "updated_at", "authorization_gate", "features"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.1.2" },
+    "updated_at": { "type": "string" },
+    "authorization_gate": {
+      "type": "object",
+      "required": ["required", "status"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["awaiting_product_intake", "approved", "blocked", "expired"] },
+        "authorization_reference": { "type": "string" },
+        "note": { "type": "string" }
+      }
+    },
+    "features": { "type": "object" }
+  }
+}

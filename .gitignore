@@ -1,0 +1,51 @@
+# Worktrees & Local Temp (Standard V2.1.2 Section 8)
+worktrees/
+.tmp/
+*.log
+
+# Node.js / TypeScript / Web / Backend
+node_modules/
+dist/
+build/
+.next/
+coverage/
+.turbo/
+
+# Android / Kotlin / Gradle
+.gradle/
+local.properties
+*.iml
+.idea/
+app/build/
+**/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Python (if auxiliary tooling used)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets, Keystores & Credentials (Hard Rule #12)
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+*service-account*.json
+google-services.json
+
+# Large Binary Archives & Installers
+*.ipa
+*.zip
+*.7z
+*.rar
+SOURCE/installer/*.exe
+SOURCE/installer/*.dmg
+SOURCE/installer/*.AppImage

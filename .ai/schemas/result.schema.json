@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NextAI Standard V2.1.2 Result Envelope",
+  "type": "object",
+  "required": ["schema_version", "task_id", "status", "files_changed", "verification"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.1.2" },
+    "task_id": { "type": "string" },
+    "status": { "type": "string", "enum": ["completed", "blocked", "needs_input", "failed"] },
+    "outputs": { "type": "array", "items": { "type": "string" } },
+    "evidence_created": { "type": "array", "items": { "type": "string" } },
+    "files_changed": { "type": "array", "items": { "type": "string" } },
+    "verification": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["command", "result"],
+        "properties": {
+          "command": { "type": "string" },
+          "result": { "type": "string", "enum": ["pass", "fail", "not_required"] },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "related_error_ids": { "type": "array", "items": { "type": "string" } },
+    "related_acquirement_ids": { "type": "array", "items": { "type": "string" } },
+    "unresolved_questions": { "type": "array", "items": { "type": "string" } },
+    "risks": { "type": "array", "items": { "type": "string" } }
+  }
+}

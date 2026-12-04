@@ -1,0 +1,10 @@
+{
+  "schema_version": "2.1.2",
+  "updated_at": "2026-11-24T17:00:00+07:00",
+  "authorization_gate": {
+    "required": true,
+    "status": "awaiting_product_intake",
+    "note": "Mỗi Game/App đưa vào reconstruction-input/ phải đăng ký authorization_reference trước khi chạy Phase 00."
+  },
+  "features": {}
+}

@@ -1,0 +1,137 @@
+schema_version: "2.1.2"
+
+project:
+  id: 1studio-factory
+  name: 1STUDIO — NextAI 1 Person Company Studio
+  version: 2.1.2
+  status: ready_for_intake
+  workspace_profile: RECONSTRUCTION
+  scope: software_and_game_app_reconstruction_only
+
+profiles:
+  enabled:
+    - CORE
+    - PRODUCT
+    - RECONSTRUCTION
+  optional_modules:
+    reconstruction: true
+    design_gate: true
+    ai_data: false
+
+stack:
+  mobile:
+    platform: android
+    language: kotlin
+    ui: jetpack-compose
+    architecture: clean-architecture-mvvm
+  backend:
+    root: Backend/
+    runtime: nodejs-20
+    language: typescript
+    dynamic_port_range:
+      min: 3002
+      max: 10000
+      spec_allowed_min: 1000
+      avoid_ports:
+        - 3001
+  web_portal:
+    entry: SOURCE/nextai_web_game_portal.html
+    games_dir: SOURCE/games/
+  database:
+    relational: postgresql-or-sqlite
+    olap: analytics-schema
+
+nextai:
+  brand_display: NextAI
+  allowed_identifiers:
+    - next
+    - nextai
+    - next.ai
+    - nextai.solution
+    - nextai.technology
+    - nextai.global
+    - nextaiglobal
+    - nextaitechnology
+    - nextaisolution
+  default_package_root: com.nextai.solution
+  ads:
+    enforce_test_keys_in_non_prod: true
+    test_publisher_id: "3940256099942544"
+    require_human_approval_for_live_keys: true
+  real_device_test:
+    model: SAMSUNG_A50
+    adb_host: "192.168.1.2"
+    adb_connect_port: 35977
+    adb_pair_port: 28721
+    retry_script: NHIEM-VU-LAM-LAI/AUTO_RETRY_ADB_SAMSUNG_A50.bat
+
+commands:
+  verify: node scripts/verify.mjs
+  validate_memory: node scripts/validate-project-memory.mjs
+  health_check: node scripts/nextai-tools.mjs health
+  find_port: node scripts/nextai-tools.mjs find-port
+  scan_ads: node scripts/nextai-tools.mjs scan-ads .
+
+git:
+  default_branch: main
+  use_worktree: true
+  forbid_direct_feature_commit_on_main: true
+
+orchestrator:
+  provider: OrchestratorInc/agent-orchestrator
+  cli: ao
+  automation_session_kind: worker
+  preferred_harnesses:
+    - agy
+    - claude-code
+    - codex
+
+ai:
+  max_fix_cycles: 5
+  max_stuck_retries_before_escalation: 3
+  require_task_id_for_writes: true
+  require_review: true
+  require_security_review: true
+  require_adversary_audit: true
+
+project_knowledge:
+  project_error_file: PROJECT_ERROR.md
+  acquirements_file: ACQUIREMENTS.md
+  read_before_task: true
+  review_before_done: true
+  update_in_same_commit: true
+  require_verification_for_resolved: true
+  require_evidence_for_standard: true
+  secret_scan: true
+  error_id_pattern: "ERR-YYYYMMDD-NNN"
+  acquirement_id_pattern: "ACQ-YYYYMMDD-NNN"
+
+design:
+  require_gate_for_ui_changes: true
+  impact_levels:
+    NONE: no_design_gate
+    LOW: lightweight_visual_gate
+    MEDIUM: full_design_gate
+    HIGH: full_design_gate_plus_human_approval
+  require_human_approval_for:
+    - MEDIUM
+    - HIGH
+  require_visual_qa: true
+  designer_can_modify_production_ui: false
+  implementation_owner: frontend
+  artifact_root: design/
+  state_root: .ai/design/
+
+reconstruction:
+  require_authorization_gate: true
+  input_root: reconstruction-input/
+  ledger_file: .ai/reconstruction/ledger.json
+  adversary_ledger_file: PHAN-BIEN/SO-CAI-DOI-KHANG/LEDGER_DOI_KHANG.json
+  parity_gate:
+    behavior: 0.95
+    ui: 0.95
+    api: 1.00
+    data: 0.98
+    critical_features_must_pass: true
+  uncertainty_gate:
+    max_unvalidated_inference_for_critical_feature: 0

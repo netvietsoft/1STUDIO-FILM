@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NextAI Standard V2.1.2 Bug Report",
+  "type": "object",
+  "required": ["schema_version", "task", "status", "command", "failed_tests", "attempt"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.1.2" },
+    "task": { "type": "string" },
+    "project_error_id": { "type": ["string", "null"], "pattern": "^ERR-\\d{8}-\\d{3}$" },
+    "status": { "type": "string", "enum": ["FAILED", "REPRODUCED", "FIXED", "REJECTED"] },
+    "command": { "type": "string" },
+    "failed_tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "file", "error"],
+        "properties": {
+          "name": { "type": "string" },
+          "file": { "type": "string" },
+          "error": { "type": "string" }
+        }
+      }
+    },
+    "attempt": { "type": "integer", "minimum": 1 }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NextAI Standard V2.1.2 Design QA Result",
+  "type": "object",
+  "required": ["schema_version", "design_id", "task_id", "status", "checks"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.1.2" },
+    "design_id": { "type": "string", "pattern": "^DESIGN-\\d{4}$" },
+    "task_id": { "type": "string" },
+    "status": { "type": "string", "enum": ["pass", "fail"] },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status", "evidence"],
+        "properties": {
+          "name": { "type": "string" },
+          "status": { "type": "string", "enum": ["pass", "fail", "not_required"] },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "critical_differences": { "type": "array", "items": { "type": "string" } },
+    "noncritical_differences": { "type": "array", "items": { "type": "string" } }
+  }
+}
