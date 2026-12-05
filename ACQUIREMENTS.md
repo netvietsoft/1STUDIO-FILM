@@ -38,6 +38,7 @@
 | ACQ-20261205-030 | STANDARD | PROCESS | ai-film/preprod-6pack-and-local-post | 1STUDIO AI Film Hard Standard: Mandatory 6-Pack Pre-Production Asset Lock (`preprod-gate.cjs`), Dialogue-Only Video Gen (`VIDEO_PROMPT_MUST_EXCLUDE_BGM` — no BGM in Flow prompts), Zero-Skip Failed-Shot Law (`postprod-check` verifying gen-log + 100% `SHOT_001..N` completeness before post-prod), Smooth 8s/15s Transitions & Continuous Local 3-Bus Music Score (`-fps_mode cfr`, `-8 dB` auto-ducking, `-14 LUFS`) | 2026-12-05 | ceo-1company |
 | ACQ-20261205-031 | STANDARD | QA | ai-film/forensic-24fps-i2v-color | 24fps Forensic Video QA & Continuity Hard Standard (`AF-ERR-88..95 / ENG-ERR-89..96`): Ban "Paper Pre-Prod" (must attach `Ingredients / Start Frame I2V`), Lock Crowd Count & Hand/Prop/Axis-180, Single-Take 8s Prompt + `MAD > 3x` Cut-Detector, Zero Garment-Noun Collision, Replace In-Scene `0.25s xfade` Ghosting with Cut-on-Action (0-frame) + J/L-Cut Audio Bridge, and Auto Per-Act Luma/Warmth Shot-Matching Color Grade | 2026-12-05 | ceo-1company |
 | ACQ-20261205-032 | STANDARD | PERFORMANCE | ai-film/v3-turbo-sop-flowkit | 1STUDIO V2.5 Turbo + SOP V3.0 & FlowKit/Creator Standard (`AF-ERR-96..101 / ENG-ERR-97..102`): `3.02×` faster post-prod (`h264_qsv`/`nvenc` + 3 workers + `-c copy` Hard Cuts + Premiere FCP7 `.xml` & 3 WAV stems), Dual-Profile Turbo (`batchesByProject` + `preupload_assets` multi-file CDP + `delay 45s` + `3600s` Account Circuit Breaker), SOP V3.0 Fail-Closed Gates (`UNCERTAIN -> REVIEW`, `selected_take_id`, 2-strike Retake Ladder `L1-L7`, `T01-T25`, `Cost_per_approved_minute`) & 3D Clay Pre-Vis / Shorts 4-Pillar SFX Sync | 2026-12-05 | ceo-1company |
+| ACQ-20261205-033 | STANDARD | ARCHITECTURE | filmos/sop-v3-runtime-scale-s0 | `1STUDIO FilmOS SOP V3.0` Scale Gate S0 Foundation: 12 zero-dep runtime engines, 24 JSON Schema v3 contracts, 9 fail-closed gates (`GATE_A..I`), CrashSafe WAL + Idempotency + MoneyGate, 5-layer QC (19 `FC_*`, 100-pt Rubric, 2-strike `L1–L7`), Knowledge Factory SQLite WAL FTS5 + 3-mirror SHA-256 sync & 43/43 independent Red-Team verified offline suite (`T01–T25` + `K01–K06` + `H01–H03` + `RT01–RT07`) | 2026-12-05 | ceo-1company |
 
 ---
 
@@ -1728,3 +1729,39 @@ Không sử dụng các đoạn mã vượt reCAPTCHA/anti-bot (`hijack_bypass.j
 ### Links
 - Related ERR-ID: `ERR-20261205-030`
 - Files: `PROJECTS/ai-film-knowledge-base/10_CHUNG_CAT_SOP_V3_FLOWKIT_VA_2_KENH_YOUTUBE.md`, `TOOLS/run-dual-turbo.mjs`, `TOOLS/ExtentionVideo/bridge/flow-bridge.js`, `TOOLS/ExtentionVideo/extension/background.js`, `PROJECTS/bruno-ep01-full-3min/v2_master/local-post-produce-ep01-v2.mjs`
+
+
+---
+
+## ACQ-20261205-033 — Kiến Trúc `1STUDIO FilmOS SOP V3.0` (12 Runtime Engines, 24 Contracts V3, 9 Fail-Closed Gates, 43-Test Scale Gate S0 & Knowledge Factory WAL FTS5)
+
+- Status: STANDARD
+- Category: ARCHITECTURE
+- Component/Module: `TOOLS/FilmOS/runtime/`, `TOOLS/FilmOS/Docs/Contracts/v3/contracts-v3.schema.json`, `TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs`, `TOOLS/film-knowledge/`, `PROJECTS/ai-film-knowledge-base/registry/`, `Docs/Decisions/ADR-001-film-production-profile.md`, `Docs/Workflows/FILM_PRODUCTION_SOP.md`, `Docs/Architecture/FILM_RUNTIME.md`
+- Created at: 2026-12-05
+- Updated at: 2026-12-05
+- Owner/Agent: `ceo-1company`
+- Tags: `filmos`, `sop-v3`, `scale-gate-s0`, `fail-closed`, `world-state`, `money-gate`, `wal-recovery`, `qc-rubric`, `knowledge-factory`, `sqlite-wal-fts5`
+- Supersedes: None
+- Superseded by: None
+
+### Distilled knowledge
+1. **Tách Bạch Hai Mặt Phẳng & 12 Module Runtime Zero-Dependency (`TOOLS/FilmOS/runtime/`):**
+   - **Production Plane (10 Stages / 9 Fail-Closed Gates `GATE_A_BRIEF` → `GATE_I_RELEASE`):** `contracts` (24 JSON Schema v3 + canonical ID mapper `EPxxx_SQxxx_SCxxx_BTxxx_SHxxx`), `asset_registry` (giải mã binary PNG/JPEG/WebP thật + SHA-256 + 7-layer Rights Ledger), `world_state` (`STORY ≠ EDIT ≠ GENERATION ORDER`, `expected_state` vs `observed_state` chỉ commit từ `APPROVED`, cascade `STALE` không auto-render), `series_memory` (10-section Series Bible + immutable `RELEASED` snapshot), `gates` (Pre-Prod 6-Pack semantic + Runtime Math `±3%` + Secret/PII Guard), `adapters` (`CapabilityRegistry` cấm ép `UNKNOWN -> true` + `MockProviderAdapter` 10-method + `FlowBridgeAdapter` mặc định `dryRun: true`), `compiler` (`ReferenceResolver` cấm silent T2V fallback + `PromptCompiler`), `money_gate` (`remaining = cap - spend - reserved`, `Cost_per_approved_minute` trả `null` nếu chưa có master duyệt, cách ly draft khỏi master), `job_registry` (`CrashSafeWalStore` chịu mất điện giữa chừng + idempotency + `SUBMIT_UNKNOWN` reconcile), `qc` (5 tầng Q1–Q5 + 19 `FC_*` + Rubric 100 điểm + Retake Ladder `L1–L7` stop 2-strike + Calibration model-drift), `postprod` (fail-closed đúng `selected_take_id` `APPROVED` + đối soát disk SHA-256 + cô lập file thừa), `learning` (`corpus-joiner` dedupe + quarantine dòng mơ hồ, `FailureLedger` tách cứng `synthetic: true`).
+   - **Knowledge Plane (`PROJECTS/ai-film-knowledge-base/registry/` + `TOOLS/film-knowledge/`):** 6 file JSONL chuẩn nguồn `S → E` & 7 lớp bản quyền (`sources`, `evidence`, `claims`, `model-capabilities`, `tool-registry`, `rights-registry`), `film-rules.json`, `af-err-crosswalk.json`, bộ kiểm tra `validate-kb.mjs` (chặn prompt-injection & đường dẫn cứng), `sync-skills.mjs` (đồng bộ SHA-256 cả 3 mirror `.agents/`, `.claude/`, global plugin), và `kb_index.py` (Python 3.13 SQLite WAL + FTS5 tách cứng `--scope production` loại bỏ `HYPOTHESIS`/`RESEARCH_ONLY`/`UNKNOWN`).
+2. **Kỷ Luật Cổng Độc Lập & Kiểm Thử Tích Hợp Chéo (`43/43` Tests):**
+   - Mọi bản nâng cấp `FilmOS` bắt buộc chạy `node --test TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs` (`T01–T25` + `K01–K06` + `H01–H03` + `RT01–RT07`) và `node TOOLS/FilmOS/runtime/filmos-ctl.mjs status/validate-contracts/audit-pilots/daemon-reconcile` đạt `EXIT=0` trước khi xin duyệt lên Cổng Scale tiếp theo (`S0 → S1 → S2 → S3 → S4 → S5`).
+   - Không sửa trực tiếp `main`, `AGENTS.md`, `Docs/rules.md` khi chưa có chữ ký Human Pin duyệt `ADR-001`.
+
+### When to use
+Mọi hoạt động sản xuất phim AI, series dài tập, kiểm toán pilot, nâng cấp adapter/provider và chưng cất tri thức mới trong `1STUDIO-FILM`.
+
+### When not to use
+Không tự động mở lệnh sinh video trả phí (S1+) nếu chưa có bản ghi `Approval` hợp lệ khớp `manifest_hash` và ngân sách được Chủ tịch phê duyệt.
+
+### Evidence / Verification
+- Đã được **Agent 6 & Agent 13 độc lập** tái thẩm định Vòng 2 ký **`VERIFIED_AND_ACCEPTED (SCALE GATE S0 PASS)`** tại `PHAN-BIEN/PHAN_BIEN_SOP_V3_S0.md`: **43/43 tests PASS (`EXIT=0`, `7.32s`, SHA-256 test bất biến)**, `filmos-ctl.mjs status/validate-contracts/audit-pilots/daemon-reconcile` `EXIT=0`, `sync-skills --check` `0 drift` trên 3 mirror (`48/48` checks), `kb_index.py` `journal_mode=wal` (`51` bản ghi / `47` production-eligible), live SSRF bị chặn `HTTP 400 SSRF_HOST_BLOCKED`, chi phí thực tế **`$0`**.
+
+### Links
+- Related ERR-ID: `ERR-20261205-031`
+- Files: `TOOLS/FilmOS/runtime/filmos-ctl.mjs`, `TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs`, `PHAN-BIEN/PHAN_BIEN_SOP_V3_S0.md`, `Docs/Decisions/ADR-001-film-production-profile.md`, `Docs/Workflows/FILM_PRODUCTION_SOP.md`, `Docs/Architecture/FILM_RUNTIME.md`

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 1STUDIO Flow Bridge Controller CLI (Zero-Dependency, 100% Portable)
- * Path: E:\1studio\TOOLS\flow-ctl.mjs
+ * Path: TOOLS/flow-ctl.mjs
  *
  * Commands:
  *   node flow-ctl.mjs status
@@ -188,7 +188,8 @@ async function cmdPostprodCheck(projectDir, flags) {
   const res = verifyPostprodReadyGate(projectDir, {
     expectedShots: flags.expected ? Number(flags.expected) : undefined,
     bridgeState,
-    probeMedia: !flags['no-probe']
+    probeMedia: !flags['no-probe'],
+    strictV3: !!flags['strict-v3']
   });
   console.log(JSON.stringify(res, null, 2));
   if (!res.ok) process.exit(1);

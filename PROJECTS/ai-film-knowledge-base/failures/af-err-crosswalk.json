@@ -1,0 +1,161 @@
+{
+  "schema_version": "1.0.0",
+  "policy_version": "SOP-V3.0",
+  "source_id": "SRC-INTERNAL-BRUNO-EP01-FORENSIC",
+  "evidence_id": "EVID-BRUNO-EP01-FORENSIC",
+  "updated_at": "2026-12-05T15:30:00Z",
+  "crosswalk": [
+    {
+      "af_err_id": "AF-ERR-83",
+      "title": "Abrupt music cuts & audio level discontinuity when concatenating independent 8s/15s AI clips",
+      "failure_classes": ["FC_UNWANTED_BGM", "FC_AUDIO_CLIP", "FC_CUT_DISCONTINUITY"],
+      "test_ids": ["T15"],
+      "default_retake_level": "L2",
+      "sop_gate": "Gate G / Gate H"
+    },
+    {
+      "af_err_id": "AF-ERR-84",
+      "title": "Attempting post-production assembly in browser/cloud instead of deterministic local FFmpeg/NLE",
+      "failure_classes": ["FC_CUT_DISCONTINUITY", "FC_RUNTIME_MISMATCH"],
+      "test_ids": ["T11", "T24"],
+      "default_retake_level": "L2",
+      "sop_gate": "Gate H"
+    },
+    {
+      "af_err_id": "AF-ERR-85",
+      "title": "Skipping 6-Pack Pre-Production Asset Lock and jumping directly to text-only T2V",
+      "failure_classes": ["FC_FACE_IDENTITY", "FC_WARDROBE_DRIFT", "FC_ENVIRONMENT_DRIFT", "FC_MISSING_EVIDENCE"],
+      "test_ids": ["T01", "T02", "T03", "T04"],
+      "default_retake_level": "L4",
+      "sop_gate": "Gate C"
+    },
+    {
+      "af_err_id": "AF-ERR-86",
+      "title": "Cutting episode target runtime short and dropping shots via overly aggressive Flow batch cadence",
+      "failure_classes": ["FC_RUNTIME_MISMATCH", "FC_STORY_BEAT_MISSING", "FC_MISSING_EVIDENCE"],
+      "test_ids": ["T11", "T24"],
+      "default_retake_level": "L1",
+      "sop_gate": "Gate G"
+    },
+    {
+      "af_err_id": "AF-ERR-87",
+      "title": "Omitting failed shots from assembly, generating video with unwanted BGM, and skipping pre-postprod log check",
+      "failure_classes": ["FC_UNWANTED_BGM", "FC_MISSING_EVIDENCE", "FC_STORY_BEAT_MISSING", "FC_WRONG_TAKE"],
+      "test_ids": ["T11", "T12", "T15"],
+      "default_retake_level": "L1",
+      "sop_gate": "Gate E / Gate G"
+    },
+    {
+      "af_err_id": "AF-ERR-88",
+      "title": "Paper Preprod syndrome: 6 packs exist on disk but video submitted as text-only T2V without bound references",
+      "failure_classes": ["FC_ENVIRONMENT_DRIFT", "FC_WARDROBE_DRIFT", "FC_FACE_IDENTITY", "FC_MISSING_EVIDENCE"],
+      "test_ids": ["T05", "T06"],
+      "default_retake_level": "L4",
+      "sop_gate": "Gate E"
+    },
+    {
+      "af_err_id": "AF-ERR-89",
+      "title": "Group headcount drift (N>=4) and giant-vs-tiny character scale collapse in raw T2V",
+      "failure_classes": ["FC_EXTRA_ENTITY", "FC_FACE_IDENTITY"],
+      "test_ids": ["T05", "T16"],
+      "default_retake_level": "L5",
+      "sop_gate": "Gate D / Gate F"
+    },
+    {
+      "af_err_id": "AF-ERR-90",
+      "title": "Unprompted internal jump-cut inside single 8s video clip (MAD > 3x median)",
+      "failure_classes": ["FC_CUT_DISCONTINUITY", "FC_MOTION_COLLAPSE"],
+      "test_ids": ["T16"],
+      "default_retake_level": "L2",
+      "sop_gate": "Gate F"
+    },
+    {
+      "af_err_id": "AF-ERR-91",
+      "title": "Hero prop amnesia, mid-shot hand flip, or prop duplication",
+      "failure_classes": ["FC_PROP_CONTINUITY", "FC_EXTRA_ENTITY"],
+      "test_ids": ["T16"],
+      "default_retake_level": "L4",
+      "sop_gate": "Gate F / Gate G"
+    },
+    {
+      "af_err_id": "AF-ERR-92",
+      "title": "In-scene crossfade ghosting caused by applying 0.25s xfade to all intra-scene cuts",
+      "failure_classes": ["FC_CUT_DISCONTINUITY"],
+      "test_ids": ["T24"],
+      "default_retake_level": "L2",
+      "sop_gate": "Gate H"
+    },
+    {
+      "af_err_id": "AF-ERR-93",
+      "title": "Inter-shot exposure and white-balance whiplash within the same act",
+      "failure_classes": ["FC_ENVIRONMENT_DRIFT"],
+      "test_ids": ["T16"],
+      "default_retake_level": "L2",
+      "sop_gate": "Gate H"
+    },
+    {
+      "af_err_id": "AF-ERR-94",
+      "title": "180-degree screen direction axis flip and interior spatial layout mirror flip",
+      "failure_classes": ["FC_CUT_DISCONTINUITY", "FC_ENVIRONMENT_DRIFT"],
+      "test_ids": ["T16"],
+      "default_retake_level": "L4",
+      "sop_gate": "Gate D / Gate F"
+    },
+    {
+      "af_err_id": "AF-ERR-95",
+      "title": "Wardrobe keyword collision across characters sharing garment noun (e.g. bandana)",
+      "failure_classes": ["FC_WARDROBE_DRIFT"],
+      "test_ids": ["T16"],
+      "default_retake_level": "L4",
+      "sop_gate": "Gate E / Gate F"
+    },
+    {
+      "af_err_id": "AF-ERR-96",
+      "title": "Sequential throughput bottleneck (delay > 90s, per-shot re-upload, 3x CPU re-encode)",
+      "failure_classes": ["FC_RUNTIME_MISMATCH"],
+      "test_ids": ["T24"],
+      "default_retake_level": "L1",
+      "sop_gate": "Gate E / Gate H"
+    },
+    {
+      "af_err_id": "AF-ERR-97",
+      "title": "Blind retry on UNUSUAL_ACTIVITY/quota and confusing polling timeout with expired media not-found",
+      "failure_classes": ["FC_MISSING_EVIDENCE", "FC_WRONG_TAKE"],
+      "test_ids": ["T07", "T08", "T21"],
+      "default_retake_level": "L1",
+      "sop_gate": "Gate E / Gate F"
+    },
+    {
+      "af_err_id": "AF-ERR-98",
+      "title": "Blank tiles on vision QC contact sheet causing false black-frame hallucinations",
+      "failure_classes": ["FC_FRAME_FREEZE", "FC_MISSING_EVIDENCE"],
+      "test_ids": ["T18"],
+      "default_retake_level": "L1",
+      "sop_gate": "Gate F"
+    },
+    {
+      "af_err_id": "AF-ERR-99",
+      "title": "Unsure=PASS policy, selecting largest file over approved take, fail-open postprod gate, infinite reroll",
+      "failure_classes": ["FC_WRONG_TAKE", "FC_MISSING_EVIDENCE"],
+      "test_ids": ["T09", "T10", "T12", "T13", "T14", "T18", "T23", "T25"],
+      "default_retake_level": "L1",
+      "sop_gate": "Gate F / Gate G / Gate H"
+    },
+    {
+      "af_err_id": "AF-ERR-100",
+      "title": "Burning high-resolution credits before locking 3D/360p draft blocking and forcing rigid 8s shots",
+      "failure_classes": ["FC_MOTION_COLLAPSE", "FC_RUNTIME_MISMATCH"],
+      "test_ids": ["T09", "T10"],
+      "default_retake_level": "L5",
+      "sop_gate": "Gate D / Gate E"
+    },
+    {
+      "af_err_id": "AF-ERR-101",
+      "title": "Missing 1-second visual hook, dry cuts lacking per-cut SFX, and weak short-form commercial packaging",
+      "failure_classes": ["FC_STORY_BEAT_MISSING", "FC_CUT_DISCONTINUITY"],
+      "test_ids": ["T19", "T20"],
+      "default_retake_level": "L2",
+      "sop_gate": "Gate H / Gate I"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+# Built SQLite WAL retrieval index artifacts (rebuilt deterministically via TOOLS/film-knowledge/kb_index.py build)
+.kb_index.sqlite
+.kb_index.sqlite-wal
+.kb_index.sqlite-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

@@ -173,8 +173,10 @@ const VALID_COMMANDS = new Set([
   'inspect_tab', 'open_project', 'new_project', 'test_attach', 'preupload_assets',
   'harvest_videos', 'harvest_images', 'set_mode'
 ]);
-const SAVE_CLIPS_DIR = process.env.FLOW_CLIPS_DIR || 'E:\\1studio\\PROJECTS\\flow-pilot-ep01\\clips';
+const SAVE_CLIPS_DIR = process.env.FLOW_CLIPS_DIR || path.join(__dirname, '..', '..', '..', 'PROJECTS', 'flow-pilot-ep01', 'clips');
 const ALLOWED_PROJECTS_ROOT = path.resolve(process.env.FLOW_PROJECTS_ROOT || path.join(__dirname, '..', '..', '..', 'PROJECTS'));
+const ALLOWED_DOWNLOAD_HOST_RE = /(?:^|\.)(?:googlevideo\.com|googleusercontent\.com|googleapis\.com|gstatic\.com|flow\.google\.com|labs\.google)$/i;
+const ALLOWED_CORS_ORIGIN_RE = /^(?:chrome-extension:\/\/[a-z]{32}|https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)$/i;
 
 function resolveSafeSaveDir(requestedDir) {
   if (!requestedDir) return SAVE_CLIPS_DIR;
@@ -187,7 +189,16 @@ function resolveSafeSaveDir(requestedDir) {
 }
 
 const server = http.createServer((req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const reqOrigin = String(req.headers.origin || '');
+  if (reqOrigin && ALLOWED_CORS_ORIGIN_RE.test(reqOrigin)) {
+    res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+    res.setHeader('Vary', 'Origin');
+  } else if (reqOrigin) {
+    res.statusCode = 403;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ error: 'CORS_ORIGIN_FORBIDDEN', origin: reqOrigin }));
+    return;
+  }
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -238,6 +249,10 @@ const server = http.createServer((req, res) => {
         const data = JSON.parse(body || '{}');
         const targetUrl = String(data.url || '').trim();
         if (!/^https:\/\//i.test(targetUrl)) throw new Error('url phải là https://');
+        const parsedTargetUrl = new URL(targetUrl);
+        if (!ALLOWED_DOWNLOAD_HOST_RE.test(parsedTargetUrl.hostname)) {
+          throw new Error(`SSRF_HOST_BLOCKED: host "${parsedTargetUrl.hostname}" không thuộc allowlist media Google/Flow`);
+        }
         const isImage = data.mediaKind === 'image' || /\.(png|jpe?g|webp)$/i.test(String(data.filename || ''));
         const safeName = path.basename(String(data.filename || (isImage ? `asset_${Date.now()}.png` : `clip_${Date.now()}.mp4`))).replace(/[^a-zA-Z0-9._-]/g, '_');
         const targetDir = resolveSafeSaveDir(data.saveDir);
@@ -475,17 +490,29 @@ async function handleToolCall(name, args) {
       if (!r.ok) throw new Error(j.error || 'push lỗi');
       return `Đã xếp ${args.prompts.length} cảnh chờ extension nhận (id ${j.id}).`;
     }
-    pending = makeBatch(args.prompts, args.delaySeconds, args.autoStart, {
+    const hold = readHoldState();
+    if (hold) {
+      throw new Error(`CIRCUIT_BREAKER_HOLD (${hold.reason}) tới ${hold.untilIso} — dừng gửi lệnh mới để bảo vệ tài khoản Flow!`);
+    }
+    const batch = makeBatch(args.prompts, args.delaySeconds, args.autoStart, {
       mode: args.mode,
       aspectRatio: args.aspectRatio,
       labelPrefix: args.labelPrefix,
+      labels: args.labels,
+      referenceImages: args.referenceImages,
+      projectId: args.projectId,
       projectDir: args.projectDir,
       preprodLockPath: args.preprodLockPath,
       allowDraftT2v: args.allowDraftT2v
     });
+    if (batch.projectId) {
+      pendingByProject.set(batch.projectId, batch);
+    } else {
+      pending = batch;
+    }
     const polledRecently = lastPollAt && Date.now() - lastPollAt < 70000;
     return (
-      `Đã xếp ${pending.prompts.length} mục [${pending.mode}] chờ extension nhận (id ${pending.id}, nhãn ${pending.labelPrefix}_001..${pending.labelPrefix}_${String(pending.prompts.length).padStart(3, '0')}). ` +
+      `Đã xếp ${batch.prompts.length} mục [${batch.mode}] chờ extension nhận (id ${batch.id}, nhãn ${batch.labelPrefix}_001..${batch.labelPrefix}_${String(batch.prompts.length).padStart(3, '0')}). ` +
       (polledRecently
         ? 'Extension đang poll — sẽ tự nhận trong tối đa 30 giây.'
         : 'CHƯA thấy extension poll gần đây — người dùng cần bật "Tự nhận từ Claude Desktop" trong Options của extension, hoặc bấm nút 📥 trong popup.')

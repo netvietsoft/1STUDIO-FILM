@@ -1,0 +1,214 @@
+{
+  "schema_version": "1.0.0",
+  "policy_version": "SOP-V3.0",
+  "updated_at": "2026-12-05T15:30:00Z",
+  "rules": [
+    {
+      "id": "FILM-RULE-CONT-001",
+      "version": 1,
+      "stage": "pre_generation",
+      "severity": "blocking",
+      "domain": "continuity",
+      "scope": ["narrative-film", "animation", "series"],
+      "when": { "transition_kind": "direct_continuation" },
+      "assert": {
+        "previous_selected_take": "APPROVED",
+        "continuity_state": "compatible",
+        "references": "approved_and_in_scope"
+      },
+      "exceptions": ["approved_time_jump", "documented_intentional_discontinuity"],
+      "on_fail": "BLOCK_AND_PROPOSE_FIX",
+      "verification": ["compare_end_state_to_next_start", "validate_asset_ids_and_versions"],
+      "source_id": "SRC-INTERNAL-FILMOS-CONTRACTS",
+      "evidence_id": "EVID-FILMOS-CONTRACTS",
+      "test_ids": ["T03", "T16", "T17"],
+      "status": "APPROVED"
+    },
+    {
+      "id": "FILM-RULE-CONT-002",
+      "version": 1,
+      "stage": "compiler_routing",
+      "severity": "blocking",
+      "domain": "generation",
+      "scope": ["all-projects"],
+      "when": { "required_references_present": true },
+      "assert": {
+        "ref_count_le_provider_max": true,
+        "provider_supports_mode_and_roles": true,
+        "silent_t2v_fallback": false
+      },
+      "exceptions": ["explicit_adr_approved_alternate_workflow"],
+      "on_fail": "BLOCKED_CAPABILITY_EXCEEDED",
+      "verification": ["resolveShotReferences", "hasCapability"],
+      "source_id": "SRC-INTERNAL-SOP-V3",
+      "evidence_id": "EVID-SOP-V3-SPEC",
+      "test_ids": ["T05"],
+      "status": "APPROVED"
+    },
+    {
+      "id": "FILM-RULE-CONT-003",
+      "version": 1,
+      "stage": "post_submit_qc",
+      "severity": "blocking",
+      "domain": "continuity",
+      "scope": ["all-projects"],
+      "when": { "expected_ref_ids_non_empty": true },
+      "assert": {
+        "applied_ref_ids_match_expected": true,
+        "applied_ref_hashes_match_expected": true
+      },
+      "exceptions": [],
+      "on_fail": "BLOCKED_REFERENCE_RECEIPT_MISMATCH",
+      "verification": ["verifyReferenceReceipt"],
+      "source_id": "SRC-INTERNAL-SOP-V3",
+      "evidence_id": "EVID-SOP-V3-SPEC",
+      "test_ids": ["T06"],
+      "status": "APPROVED"
+    },
+    {
+      "id": "FILM-RULE-CONT-004",
+      "version": 1,
+      "stage": "prompt_lint_and_q2_media",
+      "severity": "blocking",
+      "domain": "audio",
+      "scope": ["narrative-film", "animation"],
+      "when": { "media_kind": "video" },
+      "assert": {
+        "prompt_contains_no_background_music": true,
+        "audio_qc_bgm_detected": false
+      },
+      "exceptions": ["approved_adr_native_music_override"],
+      "on_fail": "BLOCK_OR_FLAG_FC_UNWANTED_BGM",
+      "verification": ["lintPrompt", "QCEngine.Q2_media"],
+      "source_id": "SRC-INTERNAL-SOP-V3",
+      "evidence_id": "EVID-SOP-V3-SPEC",
+      "test_ids": ["T15"],
+      "status": "APPROVED"
+    },
+    {
+      "id": "FILM-RULE-CONT-005",
+      "version": 1,
+      "stage": "money_gate",
+      "severity": "blocking",
+      "domain": "studio-operations",
+      "scope": ["all-projects"],
+      "when": { "paid_execution_requested": true },
+      "assert": {
+        "valid_unexpired_approval_bound_to_manifest_hash": true,
+        "known_cost_estimate": true,
+        "estimate_le_remaining_budget": true,
+        "take_count_lt_take_limit": true
+      },
+      "exceptions": [],
+      "on_fail": "BLOCKED_MONEY_GATE",
+      "verification": ["MoneyGate.authorizeAndReserve"],
+      "source_id": "SRC-INTERNAL-SOP-V3",
+      "evidence_id": "EVID-SOP-V3-SPEC",
+      "test_ids": ["T09"],
+      "status": "APPROVED"
+    },
+    {
+      "id": "FILM-RULE-CONT-006",
+      "version": 1,
+      "stage": "money_gate",
+      "severity": "blocking",
+      "domain": "studio-operations",
+      "scope": ["all-projects"],
+      "when": { "target_pipeline": "master" },
+      "assert": {
+        "request_purpose_not_draft": true,
+        "allow_draft_t2v_false": true
+      },
+      "exceptions": [],
+      "on_fail": "BLOCKED_DRAFT_FORBIDDEN_IN_MASTER",
+      "verification": ["MoneyGate.authorizeAndReserve"],
+      "source_id": "SRC-INTERNAL-SOP-V3",
+      "evidence_id": "EVID-SOP-V3-SPEC",
+      "test_ids": ["T10"],
+      "status": "APPROVED"
+    },
+    {
+      "id": "FILM-RULE-CONT-007",
+      "version": 1,
+      "stage": "execution_recovery",
+      "severity": "blocking",
+      "domain": "technical-engineering",
+      "scope": ["all-projects"],
+      "when": { "submission_state": "SUBMIT_UNKNOWN" },
+      "assert": {
+        "reservation_held_unknown": true,
+        "blind_retry_blocked": true,
+        "reconcile_before_retry": true
+      },
+      "exceptions": [],
+      "on_fail": "BLOCKED_RECONCILE_REQUIRED",
+      "verification": ["JobTakeRegistry.submitWithIdempotency", "JobTakeRegistry.reconcileJob"],
+      "source_id": "SRC-INTERNAL-SOP-V3",
+      "evidence_id": "EVID-FLOWKIT-CLEANROOM",
+      "test_ids": ["T07", "T08", "T21"],
+      "status": "APPROVED"
+    },
+    {
+      "id": "FILM-RULE-CONT-008",
+      "version": 1,
+      "stage": "qc_review",
+      "severity": "blocking",
+      "domain": "qc",
+      "scope": ["all-projects"],
+      "when": { "qc_evaluation_completed": true },
+      "assert": {
+        "uncertain_maps_to_review_never_pass": true,
+        "hard_fail_overrides_score": true,
+        "scorer_calibration_valid_for_active_model": true
+      },
+      "exceptions": [],
+      "on_fail": "ROUTE_TO_HUMAN_REVIEW_OR_FAIL",
+      "verification": ["evaluateRubric", "checkCalibrationValidity"],
+      "source_id": "SRC-INTERNAL-SOP-V3",
+      "evidence_id": "EVID-SOP-V3-SPEC",
+      "test_ids": ["T18", "T23", "T25"],
+      "status": "APPROVED"
+    },
+    {
+      "id": "FILM-RULE-CONT-009",
+      "version": 1,
+      "stage": "retake_planning",
+      "severity": "blocking",
+      "domain": "failure-engineering",
+      "scope": ["all-projects"],
+      "when": { "take_rejected": true },
+      "assert": {
+        "same_failure_class_count_lt_2": true,
+        "paid_retake_levels_L4_to_L7_require_approval": true
+      },
+      "exceptions": [],
+      "on_fail": "ESCALATE_STOP_REVIEW",
+      "verification": ["planRetake"],
+      "source_id": "SRC-INTERNAL-SOP-V3",
+      "evidence_id": "EVID-SOP-V3-SPEC",
+      "test_ids": ["T09"],
+      "status": "APPROVED"
+    },
+    {
+      "id": "FILM-RULE-CONT-010",
+      "version": 1,
+      "stage": "postprod_and_series_canon",
+      "severity": "blocking",
+      "domain": "continuity",
+      "scope": ["narrative-film", "series"],
+      "when": { "assembly_or_canon_update": true },
+      "assert": {
+        "selected_take_state_is_APPROVED_and_hash_verified": true,
+        "released_episode_snapshots_immutable": true,
+        "wardrobe_garment_nouns_disjoint": true
+      },
+      "exceptions": ["approved_formal_script_revision"],
+      "on_fail": "BLOCKED_INTEGRITY_OR_STALE",
+      "verification": ["JobTakeRegistry.selectTake", "QCEngine.Q1_contract"],
+      "source_id": "SRC-INTERNAL-BRUNO-EP01-FORENSIC",
+      "evidence_id": "EVID-BRUNO-EP01-FORENSIC",
+      "test_ids": ["T13", "T17", "T22", "T25"],
+      "status": "APPROVED"
+    }
+  ]
+}

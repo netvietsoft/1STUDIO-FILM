@@ -291,3 +291,15 @@ Hai kỹ thuật đỉnh cao nhất thay thế hoàn toàn việc "đốt hàng 
      node E:\1studio\TOOLS\flow-ctl.mjs preprod-check "<project-dir>"
      ```
      Nếu thiếu bất kỳ bộ tài sản nào trong 6 bộ trên hoặc `preprod_lock.json` chưa ở trạng thái `LOCKED`, CLI sẽ **CHẶN LỆNH GEN VIDEO (`EXIT 1`)**!
+
+### 8.7 Quy Trình Kiểm Định Forensic 24 FPS & 8 Luật Chống Trôi Nhất Quán Thực Chiến (`AF-ERR-88 → AF-ERR-95`)
+> **Chưng cất từ kiểm toán 24 fps toàn bộ `4.412` khung hình bản Master 3 phút `BRUNO & THE PIPS EP01` ([FORENSIC_AUDIT_24FPS_EP01.md](file:///e:/1studio/PROJECTS/bruno-ep01-full-3min/forensic_audit_24fps/FORENSIC_AUDIT_24FPS_EP01.md)):**
+
+1. **Băm `24 fps` + Đo Telemetry Toàn Bộ Frame Trước Khi Chốt Master:**
+   - Trích xuất đủ khung hình `24 fps` (`ffmpeg -vf fps=24`), chạy script đo tự động trên 100% frame: **`frozenRuns`** (phải `= 0`), **đột biến `MAD > 3.0×` median nội shot** (phát hiện AI tự cắt cảnh ngầm trong clip 8s — `AF-ERR-90`), **độ sụt nét biên chuyển cảnh** (`AF-ERR-92`), và **biên độ nhảy `ΔLuma / ΔWarmth > 15` giữa các shot cùng Hồi** (`AF-ERR-93`).
+2. **Dựng Bảng Soi `START / Q1 / MID / Q3 / END` Cho 100% Shot & Soi Trực Tiếp Với `BOARD_1/2`:**
+   - Kiểm đếm quân số nhân vật nhóm (`N ≥ 4`, `AF-ERR-89`), kiểm định phụ kiện/trang phục không lệch từ khóa (`AF-ERR-95`), kiểm định **`propCount === 1` & không đảo tay cầm** (`AF-ERR-91`), kiểm định **không đảo trục 180° / không đảo tường cửa sổ** (`AF-ERR-94`).
+3. **3 Nâng Cấp Bắt Buộc Để Đạt Nhất Quán `95%+` (Từ Thực Nghiệm EP01 → Chuẩn V2):**
+   - **Diệt "Tiền Kỳ Giấy" (`AF-ERR-88`):** Ảnh `BOARD_1/2/3` & `keyframes/` PHẢI được đính kèm thật vào `Ingredients to Video` / `Start Frame (I2V)` khi chạy Flow/Veo/Kling/Seedance — không bao giờ chạy Text-Only T2V cho tập phim sản xuất!
+   - **Đổi Chuyển Cảnh Nội Cảnh Sang `Cut-on-Action (0-frame)` + `J/L-Cut` (`AF-ERR-92`):** Dứt điểm bóng ma phơi sáng kép `-19.3%` độ nét của `0.25s xfade`; chỉ giữ `xfade` cho cảnh có khói/chớp phép và `dissolve 0.5–0.7s` cho đổi Hồi/Bối cảnh!
+   - **Auto Per-Act Shot-Matching Color Grade (`AF-ERR-93`):** Chuẩn hóa tự động độ sáng & cân bằng trắng từng shot về đúng trục Hồi trước khi ghép!

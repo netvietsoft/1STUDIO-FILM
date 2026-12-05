@@ -1,0 +1,141 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-12-05T16:18:56.712Z",
+  "skill_name": "ai-film-director-1studio",
+  "canonical_files_count": 19,
+  "files": [
+    {
+      "id": "kb/01_BO_TRI_THUC_CHUNG_LAM_PHIM_AI.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/01_BO_TRI_THUC_CHUNG_LAM_PHIM_AI.md",
+      "sha256": "476261e677c6c9bd4fd4abbaff67ef3d9d76b314cfd044821ab982faf8918d8a",
+      "bytes": 49263
+    },
+    {
+      "id": "kb/02_CHUYEN_SAU_ANIMATION_VA_HOAT_HINH_AI.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/02_CHUYEN_SAU_ANIMATION_VA_HOAT_HINH_AI.md",
+      "sha256": "90d6f077cfa2b657350ab854f1ebd5027bc349ac8e0effe63e4dff25820ebafa",
+      "bytes": 29005
+    },
+    {
+      "id": "kb/03_HUONG_DAN_RIENG_CHO_TUNG_MODEL_GEN_VIDEO.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/03_HUONG_DAN_RIENG_CHO_TUNG_MODEL_GEN_VIDEO.md",
+      "sha256": "189e5dcd2a795f3cbf1ecbf92c92bf372a26da5585830f499f2e8a7f36da9c76",
+      "bytes": 37050
+    },
+    {
+      "id": "kb/04_THU_VIEN_PROMPT_VA_SKILL_TONG_HOP.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/04_THU_VIEN_PROMPT_VA_SKILL_TONG_HOP.md",
+      "sha256": "8c4a5f3e2d9f4f95411916a9d199165e5eebca59b730fa50ccdd731588a218f8",
+      "bytes": 29382
+    },
+    {
+      "id": "kb/05_BAO_CAO_PHAN_TICH_3_REPO_GITHUB.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/05_BAO_CAO_PHAN_TICH_3_REPO_GITHUB.md",
+      "sha256": "e4d253f2ed2de9636e3d9a5f26e295ca76bbd018e286ae690c59ee3d72eb802c",
+      "bytes": 13967
+    },
+    {
+      "id": "kb/06_PHAN_TICH_21_REPO_HE_SINH_THAI_AI_FILM.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/06_PHAN_TICH_21_REPO_HE_SINH_THAI_AI_FILM.md",
+      "sha256": "e03e880648056ca1c537d44f30d8f720ef9505a3134bfac92df5beea5c134e98",
+      "bytes": 41489
+    },
+    {
+      "id": "kb/07_KIEN_TRUC_WEB_FLOW_VA_STACK_LOCAL_CLOUD_1STUDIO.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/07_KIEN_TRUC_WEB_FLOW_VA_STACK_LOCAL_CLOUD_1STUDIO.md",
+      "sha256": "28ff2ac6ef3e0d4512f8f300d25528f21dcfc505d709542f80eca436706e905a",
+      "bytes": 19768
+    },
+    {
+      "id": "kb/08_HE_SINH_THAI_BO_SUNG_100_PHAN_TRAM_VA_HUGGINGFACE.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/08_HE_SINH_THAI_BO_SUNG_100_PHAN_TRAM_VA_HUGGINGFACE.md",
+      "sha256": "2e97cb21463cca448799ea7e14db997783da84c75c18da30767dd3b80433672b",
+      "bytes": 19579
+    },
+    {
+      "id": "kb/09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md",
+      "sha256": "7ba7a097c7694e26d944a16de80381d9f814f4b04e1df754c24abc9c3f3052d8",
+      "bytes": 79450
+    },
+    {
+      "id": "kb/10_CHUNG_CAT_SOP_V3_FLOWKIT_VA_2_KENH_YOUTUBE.md",
+      "kind": "canonical_kb_doc",
+      "canonical_rel": "PROJECTS/ai-film-knowledge-base/10_CHUNG_CAT_SOP_V3_FLOWKIT_VA_2_KENH_YOUTUBE.md",
+      "sha256": "a9aa4bf8fee16bb7aa71b125c6757739ecc26c3e9e6f17d3df147e3d31f098fb",
+      "bytes": 13454
+    },
+    {
+      "id": "skill/SKILL.md",
+      "kind": "canonical_skill_file",
+      "canonical_rel": ".agents/skills/ai-film-director-1studio/SKILL.md",
+      "sha256": "72ecbf58ae72e1aa442c1e23e6b5976749f67c449a4116b4c0eeddeaf89f63ea",
+      "bytes": 15794
+    },
+    {
+      "id": "skill/assets/camera_presets.json",
+      "kind": "canonical_skill_file",
+      "canonical_rel": ".agents/skills/ai-film-director-1studio/assets/camera_presets.json",
+      "sha256": "892dd877303289416011af345a3f8de7b1c92644ad5c82b012033bd935447ea9",
+      "bytes": 2008900
+    },
+    {
+      "id": "skill/assets/de-slop.md",
+      "kind": "canonical_skill_file",
+      "canonical_rel": ".agents/skills/ai-film-director-1studio/assets/de-slop.md",
+      "sha256": "1c26e3f1980c1846728e6719c7afec51514dc4e12262d85a30238b209190d82c",
+      "bytes": 7325
+    },
+    {
+      "id": "skill/assets/director-failure-modes.md",
+      "kind": "canonical_skill_file",
+      "canonical_rel": ".agents/skills/ai-film-director-1studio/assets/director-failure-modes.md",
+      "sha256": "bb2747a88ae72889881b9d7196739cbc885b223129dba4ccab5c1e1ac956a1cd",
+      "bytes": 59548
+    },
+    {
+      "id": "skill/assets/effects_presets.json",
+      "kind": "canonical_skill_file",
+      "canonical_rel": ".agents/skills/ai-film-director-1studio/assets/effects_presets.json",
+      "sha256": "b4d92ddb3cf3d125b94d0c238916f0af3ac9058335c573f4d1186752882d9feb",
+      "bytes": 69626
+    },
+    {
+      "id": "skill/assets/fcml-motion-library.json",
+      "kind": "canonical_skill_file",
+      "canonical_rel": ".agents/skills/ai-film-director-1studio/assets/fcml-motion-library.json",
+      "sha256": "f6eac20883f96b22bdfa3cf1f633a473269b4bc06624a01a778e95cfe9c7e3e8",
+      "bytes": 648321
+    },
+    {
+      "id": "skill/assets/lighting_presets.json",
+      "kind": "canonical_skill_file",
+      "canonical_rel": ".agents/skills/ai-film-director-1studio/assets/lighting_presets.json",
+      "sha256": "22bbfb745a242a8edcb5a6ea0ccc5f80b80003326953038aaf2246f5535d1575",
+      "bytes": 79459
+    },
+    {
+      "id": "skill/assets/qa4.py",
+      "kind": "canonical_skill_file",
+      "canonical_rel": ".agents/skills/ai-film-director-1studio/assets/qa4.py",
+      "sha256": "11803b26e7f714a8f1af39bde93932b26d950a48920cfcce9d81f9efba50650a",
+      "bytes": 7145
+    },
+    {
+      "id": "skill/references/10-seedance-137-camera-catalog.md",
+      "kind": "canonical_skill_file",
+      "canonical_rel": ".agents/skills/ai-film-director-1studio/references/10-seedance-137-camera-catalog.md",
+      "sha256": "7109721ee1a883374ebd519c8e4cc9329efc0ee8f8a48426c4e4e0a74134649c",
+      "bytes": 26892
+    }
+  ]
+}

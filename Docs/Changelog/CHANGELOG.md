@@ -1,6 +1,17 @@
 # CHANGELOG.md — NextAI Software & Game/App Reconstruction Workspace
 
-> Product Changelog chuẩn theo **1Company V2.7.0** (trên nền **Development Workspace Standard V2.1.2**).
+> Product Changelog chuẩn theo **1Company V2.7.0** (trên nền **Development Workspace Standard V2.1.2**) & **FilmOS SOP V3.0 (Scale Gate S0)**.
+
+## 2026-12-05 — FilmOS AI Film Production OS V3.0 (Scale Gate S0 PASS — 12 Runtime Engines, 24 Contracts, 43/43 Offline & Red-Team Tests, Knowledge Factory WAL FTS5)
+### Added
+* **Governance & Architecture (Agent 1):** `Docs/Decisions/ADR-001-film-production-profile.md` (`PROPOSED — AWAITING HUMAN PIN`), `Docs/Workflows/FILM_PRODUCTION_SOP.md`, `Docs/Architecture/FILM_RUNTIME.md`, `Docs/Knowledge/INVENTORY.md`, `Docs/Knowledge/GAP_ANALYSIS.md`, `Docs/Knowledge/MASTER_PLAN_V3.md`, `Docs/Knowledge/SECURITY_AND_RIGHTS_AUDIT.md`.
+* **FilmOS V3.0 Zero-Dependency Runtime (`TOOLS/FilmOS/runtime/` — Agents 2 & 3):** 12 module hoàn chỉnh (`contracts`, `asset_registry` với giải mã PNG/JPEG/WebP thật + 7-layer rights, `world_state` + STALE cascade, `series_memory`, `gates` 9 cổng fail-closed + secret guard + runtime math, `postprod` chọn đúng `selected_take_id` `APPROVED` + `audit-pilots.mjs`, `adapters` CapabilityRegistry + MockAdapter + compliant FlowBridgeAdapter, `compiler` ReferenceResolver + PromptCompiler, `money_gate` + Economics `Cost_per_approved_minute`, `job_registry` CrashSafeWalStore + Idempotency + Reconcile, `qc` 5 tầng + 19 `FC_*` + Rubric 100đ + Retake Ladder `L1–L7` 2-strike + Calibration, `learning` Corpus Joiner + Failure Ledger) cùng 24 JSON Schema v3 (`TOOLS/FilmOS/Docs/Contracts/v3/contracts-v3.schema.json`) và CLI thống nhất `TOOLS/FilmOS/runtime/filmos-ctl.mjs`.
+* **Knowledge Distillation Factory MVP:** Canonical registries (`PROJECTS/ai-film-knowledge-base/registry/*.jsonl`), `rules/film-rules.json`, `failures/af-err-crosswalk.json`, `TOOLS/film-knowledge/sync-skills.mjs`, `validate-kb.mjs` (prompt-injection & hardcoded-path guard), và `kb_index.py` (Python 3.13 SQLite WAL + FTS5).
+* **Independent QA & Red-Team Verification (Agent 6 & Agent 13):** `TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs` (**43/43 PASS**: `T01–T25` + `K01–K06` + `H01–H03` + `RT01–RT07`), `PHAN-BIEN/PHAN_BIEN_SOP_V3_S0.md` (`VERIFIED_AND_ACCEPTED — SCALE GATE S0 PASS`) và 4 biên bản đa Agent trong `AGENT-BAO-CAO/`.
+
+### Changed
+* **Hardened Existing Tools:** Vá 4 lỗi fail-open ở `TOOLS/preprod-gate.cjs` (real image binary decode, đồng bộ công thức `7.35s`, fail-closed `ffprobe`, parse định dạng `{ batches: [{ queue: { items } }] }` + ưu tiên `selected_takes.json` `APPROVED` + `--strict-v3`), bỏ đường dẫn cứng ở `preprod-gate.cjs` & `flow-ctl.mjs`, siết CORS allowlist + MCP circuit-breaker + SSRF domain allowlist trên `TOOLS/ExtentionVideo/bridge/flow-bridge.js`, và đồng bộ `0 drift` 19 file KB/Skill trên cả 3 mirror.
+* **Project Memory:** Bổ sung `ERR-20261205-031` (`PROJECT_ERROR.md`) và `ACQ-20261205-033` (`ACQUIREMENTS.md`).
 
 ## 2026-11-26 — Upgrade to 1Company V2.7.0 (Full Knowledge Distillation Playbook + 14-Gate Hard Auditor `G01..G14`)
 ### Added

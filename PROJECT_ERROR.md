@@ -36,6 +36,7 @@
 | ERR-20261205-028 | RESOLVED | S0 CRITICAL | ai-film/veo-flow-preprod-postprod | Jumping straight to Text-to-Video on Google Flow without Pre-Production 6-Pack Asset Lock, skipping/dropping failed shots (`SHOT_003/004/009`) during post-production without gen-log & shot-ID check, allowing BGM in video gen prompts instead of dialogue-only, jarring 8s/15s transitions & FFmpeg 8 `-vsync` removal | 2026-12-05 | ceo-1company |
 | ERR-20261205-029 | RESOLVED | S1 HIGH | ai-film/forensic-24fps-continuity | 24fps Forensic Audit (`4,412` frames) of EP01: "Paper Pre-Prod" T2V without attaching Ingredients/Start-Frame causing cabin flips & accessory drift, crowd count instability (`5 -> 0/1/4/6/7`), unprompted internal jump-cuts in 8s clips (`MAD 6.2x`), hero prop amnesia/duplication/hand-flip, `0.25s xfade` in-scene ghosting (`-19.3%` sharpness), inter-shot exposure/warmth whiplash (`ΔLuma -31.85`, `ΔWarmth +22.61`), 180-degree axis flip & wardrobe noun collision (`"bandana"`) | 2026-12-05 | ceo-1company |
 | ERR-20261205-030 | RESOLVED | S1 HIGH | ai-film/turbo-speed-qsv-ipv6 | 3-min V2 production took 89 min due to sequential single-profile `105s` delay + per-shot asset upload (`72m`) & 3× redundant CPU `libx264 medium` post-prod re-encodes (`16m 16s`); plus Windows IPv6 blackhole causing 25s+ timeouts on `yt-dlp` YouTube channel scraping without `--force-ipv4` | 2026-12-05 | ceo-1company |
+| ERR-20261205-031 | RESOLVED | S0 CRITICAL | filmos/sop-v3-cross-engine-redteam | Cross-engine contract drift between multi-agent modules caused `GATE_F_TAKE_APPROVED` fail-open bypass (`verdict` vs `decision`, `hardFail` ignored), `AssetRegistry` lookup mismatch, `MoneyGate` `approver_id` rejection, `GATE_I_RELEASE` secret-scan skip when `publicMetadata` supplied, `filmos-ctl` CLI mismatch & `/download-url` missing SSRF allowlist (`RT01–RT07`) | 2026-12-05 | agent-13-auditor |
 
 ---
 
@@ -1742,3 +1743,41 @@ CONFIRMED (FACT): Chưa bật Intel Quick Sync (`h264_qsv`), chưa dùng `-f con
 ### Prevention / Guardrail
 * Luôn chạy hậu kỳ bằng encoder phần cứng (`h264_qsv`/`h264_nvenc`) + `-c copy` Hard Cuts; gen phim 3 phút dùng `run-dual-turbo.mjs --preupload --delay 45`; mọi lệnh `yt-dlp` / `curl` trên Windows bắt buộc thêm `--force-ipv4` / `-4`.
 * Related ACQ-ID: `ACQ-20261205-032`
+
+
+---
+
+## ERR-20261205-031 — Lỗi Ghép Nối Chéo Đa Agent Gây Fail-Open Ở `GATE_F_TAKE_APPROVED`, Lệch Hợp Đồng `AssetRegistry`/`Approval`/`RenderRequest` & Lọt Secret Khi Truyền Kèm `publicMetadata` (`SOP V3.0 S0 Red-Team RT01–RT07`)
+
+- Status: RESOLVED
+- Severity: S0 CRITICAL
+- Component/Module: `TOOLS/FilmOS/runtime/qc/index.mjs`, `TOOLS/FilmOS/runtime/gates/index.mjs`, `TOOLS/FilmOS/runtime/compiler/reference-resolver.mjs`, `TOOLS/FilmOS/runtime/compiler/prompt-compiler.mjs`, `TOOLS/FilmOS/runtime/money_gate/index.mjs`, `TOOLS/FilmOS/runtime/filmos-ctl.mjs`, `TOOLS/ExtentionVideo/bridge/flow-bridge.js`, `TOOLS/preprod-gate.cjs`, `TOOLS/film-knowledge/validate-kb.mjs`
+- Environment: Windows 11, Node.js v20.20.2 ESM (zero npm deps), Python 3.13.17 SQLite WAL FTS5
+- Version/Commit: Branch `feat/sop-v3-filmos-runtime` (`2026-12-05`)
+- First seen: 2026-12-05T23:20:00+07:00
+- Last seen: 2026-12-05T23:34:00+07:00
+- Resolved at: 2026-12-05T23:41:00+07:00
+- Owner/Agent: `agent-13-auditor`
+- Recurrence count: 1
+- Tags: `filmos`, `sop-v3`, `fail-open-qc`, `cross-engine-contract`, `red-team`, `ssrf`, `secret-scan`, `scale-gate-s0`
+
+### Summary
+Khi dựng hệ thống `FilmOS SOP V3.0` bằng cơ chế đa Agent song song (Agent 1/2/3), từng module chạy đơn lẻ đạt `34/34` test (`T01–T25`, `K01–K06`, `H01–H03`). Tuy nhiên khi **Agent 6 & Agent 13 độc lập** chạy đợt tấn công Red-Team ghép nối chéo (`RT01–RT07`), đã phát hiện **3 lỗi CRITICAL** (nổi bật là `CRIT-01`: `QCEngine.evaluate()` xuất `verdict` trong khi `GATE_F_TAKE_APPROVED` chỉ kiểm `qcResult.decision` và `severity === 'critical'`, làm kết quả `REVIEW (uncertain)` và `FAIL (FC_UNWANTED_BGM)` bị **fail-open thành `PASS`**!), **7 lỗi MAJOR** (`AssetRegistry.getApprovedAsset` vs `lookupAsset`, `filmos-ctl.mjs` đọc nhầm `v3_gate` & `interrupted_count`, `MoneyGate` đòi `approver` thay vì `approver_id`, `GATE_I_RELEASE` bỏ sót quét secret trên `releaseManifest` khi truyền kèm `publicMetadata`, `RenderRequest` thiếu `manifest_hash`/`idempotency_key`, `/download-url` thiếu allowlist host chống SSRF, `validate-kb.mjs` bỏ qua `film-rules.json`/`af-err-crosswalk.json`) và **5 điểm MEDIUM**.
+
+### Symptoms / Error signature
+`RT03a`: `FAIL-OPEN BUG: GATE_F returned "PASS" for QCEngine REVIEW result!`; `RT03b`: `FAIL-OPEN BUG: GATE_F returned "PASS" for QCEngine FC_UNWANTED_BGM FAIL result!`; `RT02`: `ASSET_NOT_FOUND` on real `AssetRegistry`; `RT01`: `filmos-ctl.mjs audit-pilots` exit `1`; `RT04`: `APPROVAL_MISSING` on schema-valid `approver_id`; `RT05`: `corpus_interrupted_unknown_submissions: 0`; `RT06`: `GATE_I_RELEASE` returned `PASS` with `sk-proj-...` inside `releaseManifest`; `RT07`: `RenderRequest` missing `manifest_hash`/`idempotency_key`.
+
+### Root cause
+CONFIRMED (FACT): Khi tách 2 Engineer độc lập (Agent 2 dựng Core/Gates & Agent 3 dựng Execution/QC) mà không có bài kiểm thử tích hợp chéo bắt buộc đối chiếu schema trung tâm `contracts-v3.schema.json`, các tên trường không khớp nhau (`verdict` vs `decision`, `getApprovedAsset` vs `resolve`, `approver_id` vs `approver`, `input_manifest_sha256` vs `manifest_hash`) dẫn tới nhánh fallback bị rớt sang trạng thái fail-open hoặc từ chối oan.
+
+### Resolution / Mitigation
+1. Vá triệt để cả **15/15** lỗi gốc (`CRIT-01..03`, `MAJ-01..07`, `MED-01..05`) trong mã nguồn sản xuất mà **không sửa 1 byte nào** của bộ test `TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs` (`sha256=2f6bb3cc...12c3a1` bất biến).
+2. Ép `GATE_F_TAKE_APPROVED` fail-closed tuyệt đối: nếu `decision || verdict !== 'PASS'` hoặc có bất kỳ `hardFail`/`hard_fail`/`critical` nào thì chặn cứng; ép `GATE_I_RELEASE` quét secret trên cả `releaseManifest` lẫn `publicMetadata`; khóa allowlist host Google/Flow trên `/download-url` chống SSRF (`HTTP 400 SSRF_HOST_BLOCKED`).
+
+### Verification
+- Test/command: Agent 13 độc lập chạy lại Vòng 2 `node --test TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs`, `filmos-ctl.mjs status/validate-contracts/audit-pilots/daemon-reconcile`, `validate-kb.mjs`, `sync-skills.mjs --check`, `kb_index.py build & search`, và live SSRF probe (`169.254.169.254`).
+- Result: **`VERIFIED_AND_ACCEPTED (SCALE GATE S0 PASS)`** — **43/43 PASS (`EXIT=0`, `7.32s`, 0 fail, 0 skipped)**, `audit-pilots EXIT=0`, `0` đường dẫn cứng, `0` drift mirror, live SSRF bị chặn `HTTP 400 SSRF_HOST_BLOCKED`.
+
+### Prevention / Guardrail
+* Bắt buộc giữ bộ test tích hợp chéo `RT01–RT07` chạy chung với `T01–T25` trong `TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs` ở mọi lần sửa runtime; mọi Gate mới phải viết theo luật **fail-closed default** (`verdict !== 'PASS' => BLOCK/REVIEW/FAIL`, cấm chỉ kiểm các trường hợp lỗi liệt kê).
+* Related ACQ-ID: `ACQ-20261205-033`

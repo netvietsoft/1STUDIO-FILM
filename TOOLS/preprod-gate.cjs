@@ -14,6 +14,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
@@ -23,9 +24,71 @@ const CHAR_SUBPACKS = ['turnaround_360', 'expressions', 'wardrobe_footwear_props
 const BG_REQUIRED_ANGLES = ['establishing_3_4', 'reverse_180', 'side_left_right', 'high_angle', 'detail_closeup'];
 const FFPROBE_CANDIDATES = [
   process.env.FFPROBE_PATH,
-  'E:\\ProgramFile\\ffmpeg\\bin\\ffprobe.exe',
-  'ffprobe'
+  process.env.FFMPEG_BIN_DIR ? path.join(process.env.FFMPEG_BIN_DIR, 'ffprobe.exe') : null,
+  'ffprobe',
+  path.join(path.parse(process.cwd()).root, 'ProgramFile', 'ffmpeg', 'bin', 'ffprobe.exe')
 ].filter(Boolean);
+
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+/**
+ * SOP V3.0 T02 Hardening: Validate real PNG/JPEG/WebP binary magic headers & dimensions,
+ * rejecting fake text/random files even when file size >= 5KB.
+ */
+function hasValidImageBinaryHeader(filePath) {
+  let buf;
+  try {
+    buf = fs.readFileSync(filePath);
+  } catch {
+    return false;
+  }
+  if (!buf || buf.length < 24) return false;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A + IHDR
+  if (
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47 &&
+    buf[4] === 0x0D && buf[5] === 0x0A && buf[6] === 0x1A && buf[7] === 0x0A &&
+    buf.toString('ascii', 12, 16) === 'IHDR'
+  ) {
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    return w > 0 && h > 0 && buf.indexOf(Buffer.from('IEND', 'ascii')) !== -1;
+  }
+  // JPEG: FF D8 ... SOF0/1/2 ... FF D9
+  if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[buf.length - 2] === 0xFF && buf[buf.length - 1] === 0xD9) {
+    let offset = 2;
+    while (offset + 4 < buf.length) {
+      if (buf[offset] !== 0xFF) return false;
+      while (offset < buf.length && buf[offset] === 0xFF) offset += 1;
+      if (offset >= buf.length) break;
+      const marker = buf[offset];
+      offset += 1;
+      if (marker === 0xD9 || marker === 0xDA) break;
+      if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > buf.length) return false;
+      if (marker === 0xC0 || marker === 0xC1 || marker === 0xC2) {
+        if (segLen < 7) return false;
+        const h = buf.readUInt16BE(offset + 3);
+        const w = buf.readUInt16BE(offset + 5);
+        return w > 0 && h > 0;
+      }
+      offset += segLen;
+    }
+    return false;
+  }
+  // WebP: RIFF....WEBP + VP8/VP8L/VP8X
+  if (
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP' &&
+    ['VP8 ', 'VP8L', 'VP8X'].includes(buf.toString('ascii', 12, 16))
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function slugifyAscii(str) {
   return String(str || '')
@@ -49,7 +112,7 @@ function listValidImages(dirPath) {
         stack.push(full);
       } else if (ent.isFile() && IMAGE_EXT_RE.test(ent.name)) {
         try {
-          if (fs.statSync(full).size >= MIN_IMAGE_BYTES) out.push(full);
+          if (fs.statSync(full).size >= MIN_IMAGE_BYTES && hasValidImageBinaryHeader(full)) out.push(full);
         } catch { /* ignore */ }
       }
     }
@@ -131,7 +194,7 @@ function initPreprodWorkspace(projectDir, opts = {}) {
     lockFile,
     expectedShots,
     createdDirs: dirs.length,
-    nextStep: 'Gen đủ 6 Bộ Tài Sản Tiền Kỳ (--mode image / Banana AI) rồi chạy: node E:\\1studio\\TOOLS\\flow-ctl.mjs preprod-check "' + absDir + '"'
+    nextStep: `Gen đủ 6 Bộ Tài Sản Tiền Kỳ (--mode image / Banana AI) rồi chạy: node "${path.join(__dirname, 'flow-ctl.mjs')}" preprod-check "${absDir}"`
   };
 }
 
@@ -220,11 +283,12 @@ function verifyPreprodGate(projectDir) {
   const keyframeImgs = listValidImages(path.join(rootDir, 'assets', 'keyframes'));
   if (keyframeImgs.length < 1) missing.push('[Pack 5 - Storyboard Keyframes] Thiếu ảnh Keyframe mở đầu/kết thúc trong assets/keyframes/');
 
-  // Pack 6: Audio Bible, Runtime Math & Approval Lock
+  // Pack 6: Audio Bible, Runtime Math & Approval Lock (unified effectiveClipSec=7.35 per SOP V3.0)
   const rp = cfg.runtimePlan || {};
   const targetDur = Number(rp.targetDurationSec || 0);
   const expShots = Number(rp.expectedShots || 0);
-  const minRequiredShots = targetDur > 0 ? Math.ceil(targetDur / 7.5) : 1;
+  const effClipSec = Number(rp.effectiveClipSec || 7.35);
+  const minRequiredShots = targetDur > 0 && effClipSec > 0 ? Math.ceil(targetDur / effClipSec) : 1;
   if (targetDur <= 0 || expShots < minRequiredShots) {
     missing.push(`[Pack 6 - Runtime Plan] targetDurationSec=${targetDur}s yêu cầu tối thiểu ${minRequiredShots} shots 8s (hiện khai báo ${expShots}).`);
   }
@@ -291,6 +355,8 @@ function validateVideoPromptsNoMusic(prompts) {
 }
 
 function probeVideoFile(filePath) {
+  let binaryFound = false;
+  let lastErr = null;
   for (const bin of FFPROBE_CANDIDATES) {
     try {
       const out = execFileSync(bin, [
@@ -299,13 +365,23 @@ function probeVideoFile(filePath) {
         '-of', 'json',
         filePath
       ], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+      binaryFound = true;
       const j = JSON.parse(out);
       const v = (j.streams || []).find(s => s.codec_type === 'video');
       const dur = Number(j.format?.duration || 0);
       return { ok: !!v && dur >= 1.5, durationSec: Number(dur.toFixed(2)), width: v?.width || 0, height: v?.height || 0 };
-    } catch { /* try next candidate */ }
+    } catch (e) {
+      // ENOENT means binary not installed; any non-zero exit from an installed ffprobe means corrupt/invalid media!
+      if (e && e.code !== 'ENOENT') {
+        binaryFound = true;
+        lastErr = e.message || 'FFPROBE_DECODE_FAILED';
+      }
+    }
   }
-  return { ok: true, durationSec: null, skippedProbe: true };
+  if (binaryFound) {
+    return { ok: false, durationSec: 0, width: 0, height: 0, reason: lastErr || 'FFPROBE_DECODE_FAILED' };
+  }
+  return { ok: false, durationSec: null, skippedProbe: true, reason: 'FFPROBE_BINARY_NOT_FOUND' };
 }
 
 function detectExpectedShots(rootDir, explicitExpected) {
@@ -353,9 +429,43 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
     };
   }
 
-  // 1. Quét file SHOT_001.mp4 -> SHOT_NNN.mp4 trong clips/
+  // 1. Quét file SHOT_001.mp4 -> SHOT_NNN.mp4 trong clips/ (ưu tiên selected_takes.json APPROVED theo SOP V3.0!)
+  const selectedTakeMap = new Map();
+  const selectedTakesPath = path.join(absDir, 'selected_takes.json');
+  let hasSelectedTakesRegistry = false;
+  if (fs.existsSync(selectedTakesPath)) {
+    try {
+      const rawSel = JSON.parse(fs.readFileSync(selectedTakesPath, 'utf8').replace(/^\uFEFF/, ''));
+      const selArr = Array.isArray(rawSel) ? rawSel : (Array.isArray(rawSel?.takes) ? rawSel.takes : (Array.isArray(rawSel?.selected_takes) ? rawSel.selected_takes : []));
+      hasSelectedTakesRegistry = true;
+      for (const t of selArr) {
+        if (!t || (t.state !== 'APPROVED' && t.status !== 'APPROVED')) continue;
+        const lbl = String(t.legacy_alias || t.shot_label || '').toUpperCase();
+        if (!/^SHOT_\d{3}$/.test(lbl)) continue;
+        const relPath = t.artifact_path || t.file;
+        const absClip = relPath ? path.resolve(absDir, relPath) : null;
+        if (absClip && fs.existsSync(absClip)) {
+          selectedTakeMap.set(lbl, {
+            file: absClip,
+            name: path.basename(absClip),
+            size: fs.statSync(absClip).size,
+            takeId: t.take_id || t.selected_take_id || null,
+            expectedSha256: t.output_sha256 || null,
+            selectionMode: 'APPROVED_SELECTED_TAKE'
+          });
+        }
+      }
+    } catch (e) {
+      errors.push(`selected_takes.json lỗi cú pháp JSON: ${e.message}`);
+    }
+  } else if (opts.strictV3) {
+    errors.push('[SOP V3.0 strictV3] Thiếu selected_takes.json (cấm chọn take bằng dung lượng lớn nhất).');
+  }
+
   const foundMap = new Map();
-  if (fs.existsSync(clipsDir)) {
+  if (hasSelectedTakesRegistry) {
+    for (const [lbl, rec] of selectedTakeMap.entries()) foundMap.set(lbl, rec);
+  } else if (fs.existsSync(clipsDir)) {
     for (const f of fs.readdirSync(clipsDir)) {
       const m = f.match(/^SHOT_(\d{3})(?:_v\d+)?\.mp4$/i);
       if (!m) continue;
@@ -363,8 +473,12 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
       let sz = 0;
       try { sz = fs.statSync(full).size; } catch { continue; }
       const label = `SHOT_${m[1]}`;
+      // Deterministic lexical tie-break on canonical filename (prefer exact SHOT_NNN.mp4 over unverified variants)
       const prev = foundMap.get(label);
-      if (!prev || sz > prev.size) foundMap.set(label, { file: full, name: f, size: sz });
+      const isExact = f.toUpperCase() === `${label}.MP4`;
+      if (!prev || (isExact && prev.name.toUpperCase() !== `${label}.MP4`)) {
+        foundMap.set(label, { file: full, name: f, size: sz, selectionMode: 'LEGACY_FILENAME_FALLBACK' });
+      }
     }
   } else {
     errors.push(`Không tồn tại thư mục clips/: ${clipsDir}`);
@@ -381,19 +495,26 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
       missingShots.push(label);
       continue;
     }
+    if (rec.expectedSha256) {
+      const actualSha = sha256File(rec.file);
+      if (actualSha !== rec.expectedSha256) {
+        corruptShots.push({ label, file: rec.name, reason: `SHA-256 mismatch (expected ${rec.expectedSha256.slice(0, 12)}, got ${actualSha.slice(0, 12)})` });
+        continue;
+      }
+    }
     if (opts.probeMedia !== false) {
       const pr = probeVideoFile(rec.file);
       if (!pr.ok) {
-        corruptShots.push({ label, file: rec.name, reason: 'ffprobe không đọc được luồng video hợp lệ hoặc thời lượng < 1.5s' });
+        corruptShots.push({ label, file: rec.name, reason: pr.reason || 'ffprobe không đọc được luồng video hợp lệ hoặc thời lượng < 1.5s' });
         continue;
       }
-      verifiedShots.push({ label, file: rec.name, bytes: rec.size, durationSec: pr.durationSec, resolution: pr.width ? `${pr.width}x${pr.height}` : null });
+      verifiedShots.push({ label, file: rec.name, bytes: rec.size, durationSec: pr.durationSec, resolution: pr.width ? `${pr.width}x${pr.height}` : null, selectionMode: rec.selectionMode });
     } else {
-      verifiedShots.push({ label, file: rec.name, bytes: rec.size });
+      verifiedShots.push({ label, file: rec.name, bytes: rec.size, selectionMode: rec.selectionMode });
     }
   }
 
-  // 2. Check log gen video (từ flow-bridge /state truyền vào hoặc flow_queue_log.json trong project)
+  // 2. Check log gen video (từ flow-bridge /state truyền vào hoặc flow_queue_log.json trong project — hỗ trợ cả mảng batches!)
   const queueItems = [];
   const logSources = [];
   if (opts.bridgeState && opts.bridgeState.queue && Array.isArray(opts.bridgeState.queue.items)) {
@@ -404,12 +525,31 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
   if (fs.existsSync(localLogPath)) {
     try {
       const lj = JSON.parse(fs.readFileSync(localLogPath, 'utf8').replace(/^\uFEFF/, ''));
-      const items = Array.isArray(lj) ? lj : (Array.isArray(lj?.items) ? lj.items : (Array.isArray(lj?.queue?.items) ? lj.queue.items : []));
+      let items = [];
+      if (Array.isArray(lj)) {
+        items = lj;
+      } else if (Array.isArray(lj?.items)) {
+        items = lj.items;
+      } else if (Array.isArray(lj?.queue?.items)) {
+        items = lj.queue.items;
+      } else if (Array.isArray(lj?.batches)) {
+        for (const b of lj.batches) {
+          if (Array.isArray(b?.queue?.items)) items.push(...b.queue.items);
+          else if (Array.isArray(b?.items)) items.push(...b.items);
+        }
+      }
       if (items.length) {
         queueItems.push(...items);
         logSources.push('flow_queue_log.json');
+      } else if (opts.strictV3) {
+        errors.push('[SOP V3.0 strictV3] flow_queue_log.json không có bản ghi queue items hợp lệ.');
       }
-    } catch { /* ignore */ }
+    } catch (e) {
+      errors.push(`flow_queue_log.json bị hỏng/không đọc được JSON: ${e.message}`);
+    }
+  }
+  if (opts.strictV3 && logSources.length === 0) {
+    errors.push('[SOP V3.0 strictV3] Thiếu log gen video (flow-bridge:/state hoặc flow_queue_log.json) — fail closed.');
   }
 
   const verifiedSet = new Set(verifiedShots.map(v => v.label));
