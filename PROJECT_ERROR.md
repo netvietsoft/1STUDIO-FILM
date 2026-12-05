@@ -34,6 +34,7 @@
 | ERR-20261204-026 | RESOLVED | S1 HIGH | design-covers/reuse-overlap-devanagari | Reusing old catalog cover plates (`plate_55_cerulean_yacht.jpg` modern yacht on 1627 novel *La Nueva Atlántida*), top-left baked language badge colliding under Android `END` badge, and Pillow Devanagari matra inversion on Hindi covers | 2026-12-04 | ceo-1company |
 | ERR-20261204-027 | RESOLVED | S1 HIGH | content-pipeline/multilang-yt-ingest-audio | Multi-language YouTube ingestion traps: Nepali channel `@bulbuleachyut` mislabeled `hi`, Hindi videos serving `[en-US] dubbed-auto` audio track, mid-chapter spoken promos (`Booktime`, `50k`, `Giang Tuệ Mẫn`, `Top Ngôn Tình`, `Hit that subscribe button`), `silero-vad` 3.39 GiB STFT OOM on multi-hour WAV & single-IP YouTube `403`/`429` burst rate-limit | 2026-12-04 | ceo-1company |
 | ERR-20261205-028 | RESOLVED | S0 CRITICAL | ai-film/veo-flow-preprod-postprod | Jumping straight to Text-to-Video on Google Flow without Pre-Production 6-Pack Asset Lock, skipping/dropping failed shots (`SHOT_003/004/009`) during post-production without gen-log & shot-ID check, allowing BGM in video gen prompts instead of dialogue-only, jarring 8s/15s transitions & FFmpeg 8 `-vsync` removal | 2026-12-05 | ceo-1company |
+| ERR-20261205-029 | RESOLVED | S1 HIGH | ai-film/forensic-24fps-continuity | 24fps Forensic Audit (`4,412` frames) of EP01: "Paper Pre-Prod" T2V without attaching Ingredients/Start-Frame causing cabin flips & accessory drift, crowd count instability (`5 -> 0/1/4/6/7`), unprompted internal jump-cuts in 8s clips (`MAD 6.2x`), hero prop amnesia/duplication/hand-flip, `0.25s xfade` in-scene ghosting (`-19.3%` sharpness), inter-shot exposure/warmth whiplash (`ΔLuma -31.85`, `ΔWarmth +22.61`), 180-degree axis flip & wardrobe noun collision (`"bandana"`) | 2026-12-05 | ceo-1company |
 
 ---
 
@@ -1664,3 +1665,41 @@ Thiếu Cổng Khóa Tiền Kỳ cưỡng chế bằng code (`PREPROD_ASSET_LOCK
 * Mọi lệnh `flow-ctl.mjs push --mode video` và MCP `send_scenes_to_flow (mode="video")` tự động chặn cứng nếu: (1) thiếu `"no background music"` (`VIDEO_PROMPT_MUST_EXCLUDE_BGM` — gen video **chỉ có thoại, không nhạc nền**), hoặc (2) chưa vượt `preprod-check` đủ 6 bộ tài sản và `lockStatus: "LOCKED"` (`PREPROD_ASSET_LOCK_REQUIRED`).
 * Trước khi biên tập hậu kỳ Local, bắt buộc chạy `flow-ctl.mjs postprod-check "<project-dir>"` (đã nhúng thẳng vào `local-post-produce.mjs`): **check log gen video + check đủ 100% ID `SHOT_001 → SHOT_NNN`** — mọi shot lỗi trên Flow bắt buộc gen lại thay thế, **nghiêm cấm bỏ và ghép thiếu** (`POSTPROD_MISSING_SHOTS_BLOCKED`); chuyển cảnh cuối mọi đoạn 8s/15s phải mượt mà và nhạc nền ghép 100% ở hậu kỳ Local liền mạch cảm xúc.
 * Related ACQ-ID: `ACQ-20261205-030`
+
+---
+
+## ERR-20261205-029 — Trôi Nhất Quán Nhân Vật/Bối Cảnh Do "Tiền Kỳ Giấy" (T2V Không Kèm Ảnh Ref), Loạn Quân Số, Cắt Cảnh Ngầm 8s, Bóng Ma `xfade 0.25s` & Sốc Màu Liên Cảnh (`AF-ERR-88..95 / ENG-ERR-89..96`)
+
+- Status: RESOLVED
+- Severity: S1 HIGH
+- Component/Module: `PROJECTS/bruno-ep01-full-3min/forensic_audit_24fps/`, `PROJECTS/ai-film-knowledge-base/`, `PROJECTS/1studio-film-studio-spec/`, `TOOLS/ExtentionVideo/`
+- Environment: Windows 11, Google Flow Veo 3 (`1280x720` → `1920x1080` 24fps CFR), FFmpeg 8, Python 3.13 + NumPy
+- Version/Commit: 1STUDIO AI Film Engine V2.0 + `BRUNO & THE PIPS EP01 Full 3-Min Forensic 24fps Audit` (`2026-12-05`)
+- First seen: 2026-12-05T18:25:00+07:00
+- Last seen: 2026-12-05T18:35:00+07:00
+- Resolved at: 2026-12-05T18:45:00+07:00
+- Owner/Agent: `ceo-1company`
+- Recurrence count: 1
+- Tags: `ai-film`, `forensic-24fps`, `i2v-ingredients`, `character-drift`, `count-instability`, `internal-jump-cut`, `xfade-ghosting`, `color-matching`, `axis-180`, `wardrobe-collision`
+
+### Summary
+Khi băm toàn bộ bản Master 3 phút `BRUNO_AND_THE_PIPS_EP01_FULL_3MIN_1080p.mp4` thành **`4.412` khung hình (`24 fps`)**, chạy đo định lượng từng frame và soi trực tiếp toàn bộ `25/25` cảnh (`125` frame nội cảnh + `36` frame biên chuyển cảnh + `12` frame đột biến đối chiếu với `BOARD_1/2`), phát hiện 8 nhóm lỗi nhất quán & hậu kỳ có thật: (1) **"Tiền Kỳ Giấy"** — đã gen khóa đủ 26 sheet Tiền kỳ trên đĩa nhưng vẫn gửi Text-Only T2V sang Veo 3 không kèm ảnh `Ingredients / Start Frame` làm nội thất Cabin đảo trái↔phải (`~35%` cố định) và phụ kiện Bruno/Pips trôi thiết kế; (2) **Loạn quân số nhóm `N ≥ 4` & sụp tỉ lệ** (`5 Pips` nhảy `0/1/4/6/7`, thu nhỏ cỡ chuột `1/10` ở `SHOT_012/014`); (3) **AI tự cắt cảnh ngầm trong 8s** (`SHOT_003, 012 [MAD 6.2×], 013, 016 [MAD 3.3×], 024 [MAD 2.9×]`); (4) **Mất/nhân bản/đảo tay đạo cụ** (`SHOT_014` mất hẳn đũa, `SHOT_022` mọc 2 đũa, `001/002/013/016` đảo tay cầm); (5) **Bóng ma phơi sáng kép do rải `0.25s xfade` lên mọi vết cắt nội cảnh** (`-19.3%` độ nét, 4–6 frame chồng hình kiểu PowerPoint); (6) **Sốc sáng/nhiệt độ màu liên cảnh** (`ΔLuma = -31.85` ở `007→008`, `ΔWarmth = +22.61` ở `024→025`, `SHOT_018` ám lạnh `40.31`); (7) **Đảo trục 180°** (`SHOT_008` chỉ trái chạy phải, `SHOT_019→020` đảo chiều đẩy bóng); và (8) **Đụng độ từ khóa trang phục** (`"red bandana wristbands"` → bị từ `"bandana"` ép thành khăn đỏ quanh cổ trên 6 cảnh!).
+
+### Symptoms / Error signature
+`avgInSceneXfadeSharpnessDropPct = 19.3%`; `SHOT_012 f2014 MAD=16.33 (6.19x)`; `SHOT_016 f2726 MAD=16.46 (3.28x)`; `SHOT_024 f4231 MAD=15.56 (2.91x)`; `SHOT_007->008 lumaJump=-31.85`; `SHOT_024->025 warmthJump=+22.61`; `SHOT_014` thiếu đũa phép; `SHOT_005 f0800` thành 6 Pips; `SHOT_014 f2306` thành 7 Pips tí hon.
+
+### Root cause
+CONFIRMED (FACT): (1) Chưa nạp trực tiếp ảnh Tiền kỳ (`BOARD_1/2/3`, `keyframes/`) làm `Ingredients / Start Frame` khi bấm Generate trên Google Flow; (2) Prompt 8s nhồi đa nhịp hành động & dùng trùng danh từ `"bandana"` giữa 2 nhân vật; (3) Hậu kỳ dùng `0.25s xfade` đồng loạt cho mọi vết cắt nội cảnh và áp 1 filter `eq=` tĩnh mà thiếu Auto Per-Act Shot-Matching Color Grade.
+
+### Resolution / Mitigation
+1. Lập báo cáo kiểm toán đầy đủ theo từng số frame `f0001..f4412` tại `PROJECTS/bruno-ep01-full-3min/forensic_audit_24fps/FORENSIC_AUDIT_24FPS_EP01.md` kèm 7 bảng ảnh proof & bộ công cụ tái sử dụng `analyze_24fps_forensic.py`.
+2. Chưng cất & khóa cứng đồng bộ 8 mã lỗi mới **`AF-ERR-88 → AF-ERR-95`**, 3 Cấm Kỵ `#24–#26`, `Mục 8.7` vào Kho Tri Thức Phim AI (`09_SO_DEN_LOI`, `01_BO_TRI_THUC`, `README`), **`ENG-ERR-89 → ENG-ERR-96`** vào Master Spec V2.0 (`01_TRI_THUC`, `00_README`), cùng toàn bộ mirror skills `ai-film-director-1studio` và `flow-batch-video`.
+3. Định tuyến nâng cấp kỹ thuật ngay cho V2: `Claude to Flow v1.6.0` (auto-attach `referenceImages[]`), chuyển vết cắt nội cảnh sang `Hard Cut-on-Action (0-frame) + J/L-Cut`, bật Auto Per-Act Color Matching và nhúng 24fps Forensic Gate.
+
+### Verification
+- Test/command: `python E:\1studio\PROJECTS\bruno-ep01-full-3min\forensic_audit_24fps\analyze_24fps_forensic.py` + soi trực tiếp 7 bảng Forensic (`125` shot frames + `36` 24fps boundary frames + `12` spike frames + `BOARD_1/2`) + `node scripts/validate-project-memory.mjs`.
+- Result: Toàn bộ `4.412` frames @ 24fps được phân tích (`0` frozen frames, `8` intra-shot anomalies, toàn bộ 8 nhóm lệch sai đã xác minh bằng số frame chính xác) và chưng cất đồng bộ 100% vào hệ thống `1STUDIO`.
+
+### Prevention / Guardrail
+* Áp cứng 8 luật `AF-ERR-88 → AF-ERR-95` / `ENG-ERR-89 → ENG-ERR-96` và quy chuẩn kiểm định 24fps `ACQ-20261205-031` cho mọi tập phim sản xuất kế tiếp.
+* Related ACQ-ID: `ACQ-20261205-031`

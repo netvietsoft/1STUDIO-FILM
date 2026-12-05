@@ -5,11 +5,12 @@ description: Create multi-scene video scripts and send them automatically to the
 
 # Flow Batch Video & Pre-Production Asset Engine — 1STUDIO (`v1.5.0`)
 
-> **LUẬT CỨNG KHÔNG ĐƯỢC VI PHẠM (`AF-ERR-83..87 / ENG-ERR-86..88`):**
+> **LUẬT CỨNG KHÔNG ĐƯỢC VI PHẠM (`AF-ERR-83..95 / ENG-ERR-86..96`):**
 > 1. **CẤM TUYỆT ĐỐI nhảy thẳng sang Text-to-Video (`--mode video`) khi chưa vượt BƯỚC 0 — CỔNG TIỀN KỲ 6 BỘ TÀI SẢN (`PRE-PRODUCTION ASSET LOCK`)!**
-> 2. **Gen video CHỈ CÓ THOẠI, TUYỆT ĐỐI KHÔNG NHẠC NỀN (`no background music` bắt buộc trong 100% prompt video — code tự chặn nếu thiếu!).**
-> 3. **Các shot bị lỗi trên Flow BẮT BUỘC PHẢI GEN LẠI THAY THẾ — NGHIÊM CẤM BỎ & NGHIÊM CẤM GHÉP THIẾU!**
-> 4. **Trước khi hậu kỳ Local PHẢI chạy `flow-ctl.mjs postprod-check <project-dir>`**: check log gen video, check đủ đúng 100% ID `SHOT_001 → SHOT_NNN` (chưa đủ gửi gen bổ sung ngay), xử lý **nhạc nền 100% ở hậu kỳ** liền mạch cảm xúc xuyên nhiều đoạn & **chuyển cảnh mượt mà khi hết mọi đoạn 8s hoặc 15s**!
+> 2. **CẤM "TIỀN KỲ GIẤY" (`AF-ERR-88`):** Ảnh Nhân vật/Background/Keyframe Tiền kỳ PHẢI được nạp làm **`Ingredients` / `Start Frame (I2V)`** trên Flow cho phim sản xuất dài — KHÔNG dùng Text-Only T2V cho cảnh nhiều nhân vật (`N ≥ 4`) hoặc nội thất nhiều đồ vật!
+> 3. **Gen video CHỈ CÓ THOẠI, TUYỆT ĐỐI KHÔNG NHẠC NỀN (`no background music` bắt buộc trong 100% prompt video — code tự chặn nếu thiếu!).**
+> 4. **Các shot bị lỗi trên Flow BẮT BUỘC PHẢI GEN LẠI THAY THẾ — NGHIÊM CẤM BỎ & NGHIÊM CẤM GHÉP THIẾU!**
+> 5. **Trước khi hậu kỳ Local PHẢI chạy `flow-ctl.mjs postprod-check <project-dir>`**, cắt nội cảnh bằng **Cut-on-Action (0-frame) + J/L-Cut âm thanh** (chỉ dùng `xfade` cho cảnh có khói/chớp phép & `dissolve` khi đổi Hồi — diệt bóng ma `-19.3%` nét `AF-ERR-92`), bật **Auto Shot-Matching màu/sáng theo Hồi (`AF-ERR-93`)**, và chạy **Forensic 24 FPS** (`AF-ERR-90/91/94/95`) trước khi chốt Master!
 
 Quy trình tự động 2 Pha trên Google Flow (`Nano Banana 2.1` Image + `Veo 3` Video):
 - **Pha 1 (`--mode image` — Tiền kỳ Khóa Tài Sản):** Khởi tạo kho tiền kỳ bằng `flow-ctl.mjs preprod-init <project-dir>` → chạy batch sinh ảnh trên Google Flow (`Nano Banana 2.1`) hoặc `Banana AI` cho trọn bộ **6 Bộ Tài Sản Tiền Kỳ** → thu ảnh về kiểm duyệt & nạp làm **Ingredients (`Nhân vật` / `Cảnh` / `Thư viện`)** trên Flow → khóa `preprod_lock.json` (`status: "LOCKED"`).
@@ -119,9 +120,10 @@ Kiểm tra qua MCP tool `flow_bridge_status` (hoặc `python scripts/send_to_flo
 - Cổng này kiểm tra đồng thời:
   1. **Check log gen video** (`flow-bridge /state` / `flow_queue_log.json` / `corpus.jsonl`) xem còn shot nào `error` hoặc chưa chạy xong không.
   2. **Check đủ & đúng 100% chuỗi ID `SHOT_001.mp4 → SHOT_NNN.mp4`** (`0` lỗ hổng ID, `0` file hỏng). Nếu thiếu dù chỉ 1 shot (VD: `SHOT_003`, `SHOT_004`, `SHOT_009`) → **BẮT BUỘC bấm 🔁 Thử lại / gửi gen lại bổ sung đúng các ID thiếu cho đến khi `postprod-check` trả `PASS`!**
-- **Quy chuẩn hậu kỳ Local (khi `postprod-check PASS`):**
+- **Quy chuẩn hậu kỳ Local & Kiểm định Forensic 24 FPS (khi `postprod-check PASS`):**
   - Video gen đã sạch nhạc (`no background music`, chỉ thoại) → chuẩn hóa thoại đều mức (`Bus 1`), lót Room-Tone (`Bus 2`), và **ghép nhạc nền 100% ở hậu kỳ (`Bus 3`)** liên tục xuyên suốt nhiều đoạn video (auto-ducking `-8 dB`, `fade-out`/`acrossfade 1.5–3s` mượt khi đổi cảm xúc).
-  - **Chuyển cảnh khi hết mọi đoạn 8s hoặc 15s PHẢI mượt mà** (trim mép khựng `0.2–0.4s` + `Cut-on-Action` / `xfade` / `dissolve` + `J/L-Cut`), tuyệt đối không nhảy giật cục.
+  - **Chuyển cảnh chuẩn điện ảnh & Cân màu theo Hồi (`AF-ERR-92 / AF-ERR-93`):** Trim mép khựng `0.20s` → dùng **Hard Cut-on-Action (0-frame hình) + J/L-Cut âm thanh `0.25–0.40s`** cho các vết cắt đổi góc cùng bối cảnh (tránh bóng ma phơi sáng kép `-19.3%` của `xfade 0.25s`), chỉ dùng `xfade` khi có khói/chớp phép và `dissolve 0.5–0.7s` khi đổi Hồi; áp **Auto Per-Act Luma & White-Balance Matching** giữ `|ΔLuma| <= 12`, `|ΔWarmth| <= 12`.
+  - **Cổng Forensic 24 FPS (`AF-ERR-88..95`):** Băm 24fps quét `MAD spike > 3.0×` (bắt cắt cảnh ngầm `AF-ERR-90`), soi `5 frame/shot` kiểm đếm quân số (`AF-ERR-89`), tay cầm & `propCount === 1` (`AF-ERR-91`), trục hướng 180° (`AF-ERR-94`) và không trùng danh từ trang phục (`AF-ERR-95`)!
 - **Sửa cảnh hỏng nội dung (sai hình / như slideshow):** Chẩn theo mục 7 của `references/scene-writing.md`, viết lại ĐÚNG CẢNH ĐÓ (giữ nguyên Visual Theme + anchor + `no background music`) và gen thay thế đúng ID đó.
 
 ## Xử lý sự cố

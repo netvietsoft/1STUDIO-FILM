@@ -36,6 +36,7 @@
 | ACQ-20261204-028 | STANDARD | DESIGN | design-covers/bespoke-multilang-directwrite | 100% Bespoke Multi-Language Book Cover Standard: Per-Story AI Artwork (Zero Recycled Plates), Top-Corner Overlay-Free Safe Zones (Zero `END`/🎧 Collision), Windows DirectWrite Shaping for Devanagari/Indic Scripts & `/review` `?v=` Cache-Busting | 2026-12-04 | ceo-1company |
 | ACQ-20261204-029 | STANDARD | ARCHITECTURE | content-pipeline/multilang-1to1-continuity | Multi-Language Audiobook (`KO/ES/HI`) 1:1 Ingestion & Promo-Free Verification Standard: Transcript Language Forensic Gate, `ba[language^={lang}]` Anti-Auto-Dub Lock, 600s Chunked Whisper (`< 120 MB` RAM), Word-Level Mid-Ad Audio Excision, Full-Book `continuityReport` & Deep-Link `/review?batch=` Deck | 2026-12-04 | ceo-1company |
 | ACQ-20261205-030 | STANDARD | PROCESS | ai-film/preprod-6pack-and-local-post | 1STUDIO AI Film Hard Standard: Mandatory 6-Pack Pre-Production Asset Lock (`preprod-gate.cjs`), Dialogue-Only Video Gen (`VIDEO_PROMPT_MUST_EXCLUDE_BGM` — no BGM in Flow prompts), Zero-Skip Failed-Shot Law (`postprod-check` verifying gen-log + 100% `SHOT_001..N` completeness before post-prod), Smooth 8s/15s Transitions & Continuous Local 3-Bus Music Score (`-fps_mode cfr`, `-8 dB` auto-ducking, `-14 LUFS`) | 2026-12-05 | ceo-1company |
+| ACQ-20261205-031 | STANDARD | QA | ai-film/forensic-24fps-i2v-color | 24fps Forensic Video QA & Continuity Hard Standard (`AF-ERR-88..95 / ENG-ERR-89..96`): Ban "Paper Pre-Prod" (must attach `Ingredients / Start Frame I2V`), Lock Crowd Count & Hand/Prop/Axis-180, Single-Take 8s Prompt + `MAD > 3x` Cut-Detector, Zero Garment-Noun Collision, Replace In-Scene `0.25s xfade` Ghosting with Cut-on-Action (0-frame) + J/L-Cut Audio Bridge, and Auto Per-Act Luma/Warmth Shot-Matching Color Grade | 2026-12-05 | ceo-1company |
 
 ---
 
@@ -1647,3 +1648,42 @@ Chỉ được tạm bỏ qua bước khóa đầy đủ 6 bộ (bắt buộc kh
 ### Links
 - Related ERR-ID: `ERR-20261205-028`
 - Files: `TOOLS/preprod-gate.cjs`, `TOOLS/flow-ctl.mjs`, `TOOLS/ExtentionVideo/bridge/flow-bridge.js`, `TOOLS/ExtentionVideo/extension/manifest.json`, `PROJECTS/ai-film-knowledge-base/01_BO_TRI_THUC_CHUNG_LAM_PHIM_AI.md`, `PROJECTS/ai-film-knowledge-base/09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md`, `PROJECTS/1studio-film-studio-spec/01_TRI_THUC_VA_SO_DEN_LOI_CODE_WEB_APP_AI_VIDEO.md`
+
+---
+
+## ACQ-20261205-031 — Quy Chuẩn Kiểm Định Forensic 24 FPS, Diệt "Tiền Kỳ Giấy" (`I2V/Ingredients`), `Cut-on-Action` Chống Bóng Ma & Auto Shot-Matching Màu Cho Phim AI (`AF-ERR-88..95`)
+
+- Status: STANDARD
+- Category: QA
+- Component/Module: `PROJECTS/bruno-ep01-full-3min/forensic_audit_24fps/analyze_24fps_forensic.py`, `PROJECTS/ai-film-knowledge-base/`, `PROJECTS/1studio-film-studio-spec/`, `TOOLS/ExtentionVideo/`
+- Created at: 2026-12-05
+- Updated at: 2026-12-05
+- Owner/Agent: `ceo-1company`
+- Tags: `ai-film`, `forensic-24fps`, `i2v-ingredients`, `cut-on-action`, `color-matching`, `mad-spike-gate`, `continuity-qa`
+- Supersedes: None
+- Superseded by: None
+
+### Distilled knowledge
+1. **Diệt "Tiền Kỳ Giấy" (`AF-ERR-88 / ENG-ERR-89`):** Không bao giờ chỉ gen 6 bộ Tiền kỳ lưu trên đĩa rồi gửi prompt chữ trần (T2V) lên Veo/Kling/Seedance. Mọi shot sản xuất phải gắn ảnh **`Ingredients to Video` / `Start Frame (I2V)`** để khóa cứng khuôn mặt, phụ kiện, quân số nhóm (`N ≥ 4` — `AF-ERR-89`) và bố cục tường/cửa sổ nội thất (`AF-ERR-94`).
+2. **Luật Prompt 1 Nhịp + Khóa Tay Cầm + 0 Đụng Độ Từ Khóa (`AF-ERR-90 / 91 / 94 / 95`):**
+   - Mỗi clip 8s chỉ chứa **1 cú máy liền mạch** (`Single continuous unbroken take, no internal cuts, no scene changes`).
+   - Ghi rõ tay cầm & kích thước đạo cụ cố định (`held firmly in RIGHT paw throughout`) + vector hướng màn hình (`LEFT → RIGHT`).
+   - Cấm dùng chung danh từ trang phục cho 2 bộ phận khác nhau giữa các nhân vật (VD: dùng `red cloth wrist-cuffs` thay vì `red bandana wristbands` khi nhân vật khác đã có `green neck bandana`).
+3. **Chuyển Cảnh Chuẩn Điện Ảnh Chống Bóng Ma (`AF-ERR-92 / ENG-ERR-93`) & Auto Per-Act Shot-Matching Grade (`AF-ERR-93 / ENG-ERR-94`):**
+   - **Cắt nội cảnh đổi góc:** Dùng **Hard Cut-on-Action (0-frame hình)** + **J/L-Cut âm thanh `0.25–0.40s`** + Bus 2/3 liên tục (xóa sổ hoàn toàn 4–6 frame bóng ma `-19.3%` độ nét của `0.25s xfade`).
+   - **Chỉ dùng `xfade 0.15–0.25s`** khi có khói/chớp phép che nối; **chỉ dùng `dissolve 0.5–0.7s`** tại ranh giới đổi Hồi/Bối cảnh/Thời gian.
+   - Chạy bước **Auto Per-Act Luma & White-Balance Matching** trước khi nối để mọi vết cắt trong cùng Hồi thỏa `|ΔLuma| <= 12` và `|ΔWarmth| <= 12`.
+4. **Cổng Kiểm Định Forensic 24 FPS Bắt Buộc:** Băm toàn bộ video master ở `24 fps`, chạy `analyze_24fps_forensic.py` đo trên 100% frame (`frozenRuns === 0`, phát hiện cắt cảnh ngầm `MAD > 3.0×` median, độ sụt nét biên chuyển cảnh, `ΔLuma/ΔWarmth`) và dựng lưới `5 frame/shot` (`START/Q1/MID/Q3/END`) soi trực tiếp bằng `read_file` đối chiếu với `BOARD_1/2` trước khi chốt phát hành!
+
+### When to use
+Bắt buộc áp dụng cho mọi tập phim ngắn, hoạt hình 2D/3D, anime, TVC hoặc series nhiều cảnh xuất từ Google Flow (Veo 3), Seedance, Kling, LTX hay ComfyUI trước khi bàn giao hoặc làm tiền đề nâng cấp sang bản V2.
+
+### When not to use
+Không cần chạy băm 24fps full-timeline trên bản test kỹ thuật đơn lẻ 1 clip 5–8 giây (chỉ cần soi 3 frame `START/MID/END` + `ffprobe`).
+
+### Evidence / Verification
+- Thực chứng trên `4.412` khung hình 24fps của `BRUNO_AND_THE_PIPS_EP01_FULL_3MIN_1080p.mp4`: bắt chính xác 0 frozen frames, 8 intra-shot anomalies (`SHOT_012 f2014 MAD=16.33 [6.2×]`, `SHOT_016 f2726 MAD=16.46`, `SHOT_024 f4231 MAD=15.56`), `-19.3%` bóng ma `xfade`, `ΔLuma=-31.85`, `ΔWarmth=+22.61`, mất đũa `SHOT_014`, nhân đôi đũa `SHOT_022`, và lỗi đụng độ từ khóa `"bandana"`.
+
+### Links
+- Related ERR-ID: `ERR-20261205-029`
+- Files: `PROJECTS/bruno-ep01-full-3min/forensic_audit_24fps/FORENSIC_AUDIT_24FPS_EP01.md`, `PROJECTS/bruno-ep01-full-3min/forensic_audit_24fps/analyze_24fps_forensic.py`, `PROJECTS/ai-film-knowledge-base/09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md`, `PROJECTS/1studio-film-studio-spec/01_TRI_THUC_VA_SO_DEN_LOI_CODE_WEB_APP_AI_VIDEO.md`

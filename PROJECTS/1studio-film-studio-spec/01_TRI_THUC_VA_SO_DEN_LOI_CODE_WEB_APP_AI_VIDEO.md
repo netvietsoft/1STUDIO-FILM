@@ -623,7 +623,7 @@
 
 ---
 
-## Tầng 12 — Thanh Toán SaaS (VN & Quốc Tế), Supabase RLS, FastAPI 2026, Deploy 3-2-1, Hậu Kỳ Local 8s/15s & Cổng Khóa Tiền Kỳ / Hậu Kỳ (`ENG-ERR-78 → ENG-ERR-88`)
+## Tầng 12 — Thanh Toán SaaS (VN & Quốc Tế), Supabase RLS, FastAPI 2026, Deploy 3-2-1, Hậu Kỳ Local 8s/15s, Cổng Khóa Tiền Kỳ / Hậu Kỳ & Kiểm Định Forensic 24 FPS (`ENG-ERR-78 → ENG-ERR-96`)
 
 ### `ENG-ERR-78` — Webhook Thanh Toán Không Idempotent & Nhầm Thứ Tự Sự Kiện (`Out-of-Order`)
 - **Triệu chứng:** Stripe/Paddle/PayOS/SePay retry webhook làm cộng gấp 2–3 lần Credit/VIP; hoặc `payment_succeeded` đến trước `subscription_created` ghi đè sai trạng thái gói!
@@ -697,3 +697,46 @@
      - **Nếu thiếu dù chỉ 1 shot hoặc còn shot lỗi chưa thay thế → NGHIÊM CẤM BỎ & CHẶN GHÉP NGAY (`EXIT 1 — POSTPROD_MISSING_SHOTS_BLOCKED`)**, xuất danh sách chính xác `missingShots[]` để gửi gen lại bổ sung!
   3. **Khóa Chuyển Cảnh Mượt 8s/15s & Nhạc Nền Hậu Kỳ Liền Mạch:** Mọi điểm kết đoạn `8s/15s` bắt buộc trim mép khựng + chuyển cảnh mượt (`xfade` / `dissolve` + `J/L-Cut`), còn nhạc nền được ghép hoàn toàn ở hậu kỳ Local xuyên suốt nhiều đoạn video (`Bus 3` + auto-ducking `-8 dB` + `fade-out`/`acrossfade` mượt).
 - **Test xác minh:** (1) Gửi prompt video thiếu `no background music` → bị chặn `VIDEO_PROMPT_MUST_EXCLUDE_BGM`; (2) Chạy `flow-ctl.mjs postprod-check` trên thư mục chỉ có `SHOT_001, 002, 005` (thiếu `SHOT_003, 004`) → bị chặn `exit 1` trả `missingShots: ["SHOT_003", "SHOT_004"]`; (3) Bổ sung đủ `SHOT_001..N` + 0 shot lỗi → trả `exit 0 POSTPROD_READY_PASS`!
+
+### `ENG-ERR-89` — "Tiền Kỳ Giấy": Đã Khóa 6 Bộ Tài Sản Nhưng Cầu Nối / Extension Vẫn Bắn Text-Only T2V Không Upload `Ingredients / Start Frame` (`AF-ERR-88`)
+- **Triệu chứng:** Dự án vượt `preprod-check PASS` (26 ảnh sheet trên đĩa), nhưng khi gen video lại gửi thuần prompt text sang Veo 3 / Kling → nội thất đảo trái↔phải (`~35%` cố định), phụ kiện nhân vật biến dạng (khóa thắt lưng, khăn, dép, màu mắt).
+- **Phòng thủ bằng Code (`E:\1studio\TOOLS\ExtentionVideo`, `N11`, `CdpSessionManager`):** Bổ sung trường bắt buộc `referenceImages[]` / `startKeyframePath` vào schema job video của `flow-bridge` & Extension `Claude to Flow v1.6.0+` (tự bơm file qua `<input type="file">` / `DOM.setFileInputFiles` vào chế độ `Ingredients` hoặc `Frames to Video` trên Flow trước khi bấm Generate!).
+- **Test xác minh:** Gửi 1 shot sản xuất kèm `startKeyframePath` + `characterRefPaths` → DOM tab Flow xác nhận đủ thumbnail đính kèm trước khi bấm Generate.
+
+### `ENG-ERR-90` — Thiếu Khóa Quân Số Nhóm (`N ≥ 4`) & Tỉ Lệ Khổng Lồ–Tí Hon Bằng Start Keyframe (`AF-ERR-89`)
+- **Triệu chứng:** Cảnh có nhóm `≥ 4` nhân vật nhỏ đứng cạnh nhân vật lớn bị AI tự nhân bản/xóa bớt (`5 → 0/1/4/6/7`) hoặc thu nhỏ `1/10` kích thước thật.
+- **Phòng thủ bằng Code (`N08 Storyboard` + `N11 Video Gen` + `forensic-24fps`):** Tự động gắn cảnh báo `MULTI_CHAR_REQUIRES_I2V_KEYFRAME` trong Prompt Compiler khi phát hiện `castCount >= 4` hoặc chênh lệch chiều cao `> 2.5×`, ép sinh ảnh Start Keyframe khóa đúng quân số & tỉ lệ rồi mới chạy I2V; chạy bước soi `START/MID/END` đếm lại quân số.
+- **Test xác minh:** Truyền scene có `5 Pips + Bruno` không có Start Keyframe → Compiler yêu cầu chuyển sang `I2V_KEYFRAME_MODE`.
+
+### `ENG-ERR-91` — Thiếu Bộ Phát Hiện Cắt Cảnh Ngầm 24 FPS (`Unprompted Internal Jump-Cut MAD-Spike Gate` — `AF-ERR-90`)
+- **Triệu chứng:** Veo 3 tự cắt nhảy góc giữa clip 8s (`SHOT_003, 012, 013, 016, 024`, đỉnh `MAD = 16.46`, `6.2×` trung vị) do prompt chứa nhiều nhịp hành động, làm đảo bối cảnh/đạo cụ mà không có báo động nào trước khi ghép.
+- **Phòng thủ bằng Code (`packages/qa-forensic/` + `flow-ctl.mjs`):** (1) Prompt Linter chặn mẫu multi-beat (`"then cuts to..."`) và tự gắn khóa `Single continuous unbroken take, no internal cuts`; (2) Quét 24fps tự động đo `MAD` từng frame nội clip: phát hiện đỉnh `MAD > max(10, 3.0 × shotMedianMad)` ở cuối clip → gợi ý trim trước điểm cắt; ở giữa clip → đánh cờ `INTERNAL_JUMP_CUT_REJECT` yêu cầu gen lại!
+- **Test xác minh:** Chạy detector trên tập dữ liệu thật `bruno-ep01-full-3min` → bắt trúng 100% các cú cắt ngầm `SHOT_012 (f2014)`, `SHOT_016 (f2726)`, `SHOT_024 (f4231)`.
+
+### `ENG-ERR-92` — Thiếu Kiểm Định Đạo Cụ Chính (`propCount === 1`, Tay Cầm Cố Định) Qua 3 Mốc `START/MID/END` (`AF-ERR-91`)
+- **Triệu chứng:** Nhân vật bắn phép tay không (`SHOT_014` mất sạch đũa), mọc thêm cây đũa thứ 2 (`SHOT_022 f3832`), đảo đũa trái↔phải giữa shot (`SHOT_001/002/013/016`), hoặc biến dạng đầu đá hổ phách.
+- **Phòng thủ bằng Code (`Prompt Compiler` + `Visual QC Gate`):** Khóa trường `heroPropHand: 'LEFT' | 'RIGHT' | 'BOTH'` và `heroPropScaleCm` trong Shot Card; bộ Forensic sinh tự động lưới `5 frame/shot` (`START/Q1/MID/Q3/END`) kiểm tra `propCount === 1` trước khi duyệt vào dựng.
+- **Test xác minh:** Shot có `heroProp: 'magic_wand'` nhưng thiếu `heroPropHand` → Compiler cảnh báo bổ sung trước khi submit.
+
+### `ENG-ERR-93` — Lạm Dụng `xfade 0.25s` Cho Mọi Vết Cắt Nội Cảnh Gây Bóng Ma Phơi Sáng Kép `-19.3%` Độ Nét (`AF-ERR-92`)
+- **Triệu chứng:** Script ghép nối rải `xfade=transition=fade:duration=0.25` đều tay cho tất cả 24 điểm nối khiến mọi cú đổi góc trong cùng bối cảnh bị 4–6 frame chồng hình bóng ma (`FORENSIC_TRANSITIONS_24FPS.jpg`, sụt nét trung bình `-19.3%`).
+- **Phòng thủ bằng Code (`packages/timeline-engine/` + `local-post-produce`):** Chia rõ 3 loại `transitionType` theo dữ liệu từng ranh giới shot:
+  - `IN_SCENE_CUT` (mặc định cùng bối cảnh): **Hard Cut-on-Action (0-frame hình)** + **J/L-Cut âm thanh `0.25–0.40s`** + Bus 2/3 liên tục (`0%` bóng ma hình!).
+  - `VFX_MASKED_XFADE`: `xfade=0.15..0.25s` **chỉ bật** khi shot có khói/chớp phép/match-cut che mối nối (`SHOT_022→023`).
+  - `ACT_OR_LOCATION_DISSOLVE`: `dissolve=0.50..0.70s` **chỉ bật** ở ranh giới chuyển Hồi/Bối cảnh/Thời gian khớp nhịp nhạc 2.0s!
+- **Test xác minh:** Đo độ sắc nét biên chuyển cảnh 24fps trên các vết `IN_SCENE_CUT` → `0` frame chồng hình phơi sáng kép (`sharpnessDropPct <= 3%`).
+
+### `ENG-ERR-94` — Thiếu Bước `Auto Per-Act Shot-Matching Color Grade` Gây Sốc Sáng & Nhảy Nhiệt Độ Màu Liên Cảnh (`AF-ERR-93`)
+- **Triệu chứng:** Áp 1 chuỗi `eq=` cố định lên 25 clip AI khiến độ sáng nhảy đột ngột `-31.85` luma (`SHOT_007→008`) và nhiệt độ màu nhảy `+22.61` warmth (`SHOT_024→025`), `SHOT_018` bị ám xanh lạnh (`40.31`) giữa Hồi 3 hoàng hôn!
+- **Phòng thủ bằng Code (`packages/ffmpeg/colorMatch.ts` + `local-post-produce`):** Trước bước lắp ráp mỗi Hồi, tự động đo `lumaMean` & `R-B warmth` của từng clip, tính mục tiêu trung vị của Hồi (`actTargetLuma`, `actTargetWarmth`), và tự sinh tham số FFmpeg `eq=brightness=...` + `colorbalance=rs=...:bs=...` (giới hạn biên an toàn chống cháy sáng) để kéo toàn bộ clip ngoại lai (`|Δ| > 10`) về cùng một trục ánh sáng–màu sắc!
+- **Test xác minh:** Quét lại file master bằng `analyze_24fps_forensic.py` → mọi bước nhảy liên cảnh trong cùng 1 Hồi đều thỏa `|ΔLuma| <= 12` và `|ΔWarmth| <= 12`.
+
+### `ENG-ERR-95` — Thiếu Khóa Vector Hướng Màn Hình 180° (`screenDirectionVector`) & Khóa Bố Cục Nội Thất (`AF-ERR-94`)
+- **Triệu chứng:** Nhân vật chỉ trái chạy phải (`SHOT_008`), nhóm đẩy bóng đảo hướng `Phải→Trái` sang `Trái→Phải` giữa 2 shot liền kề (`SHOT_019→020`), tường cửa sổ nhà gỗ đảo trái↔phải.
+- **Phòng thủ bằng Code (`N07/N08 Shot Card Schema`):** Bổ sung trường bắt buộc `screenDirection: 'L_TO_R' | 'R_TO_L' | 'STATIC'` cho mọi shot hành động/rượt đuổi và tự động cảnh báo `AXIS_180_FLIP_WARNING` nếu 2 shot liên tiếp cùng cảnh đảo chiều nhau mà không có shot trung gian chuyển trục (`neutral shot`).
+- **Test xác minh:** Unit test truyền `SHOT_019 (R_TO_L)` tiếp nối `SHOT_020 (L_TO_R)` không có neutral shot → Validator bắn ngay `AXIS_180_FLIP_WARNING`.
+
+### `ENG-ERR-96` — Đụng Độ Từ Khóa Trang Phục Giữa Các Nhân Vật (`Wardrobe Keyword Collision Linter` — `AF-ERR-95`)
+- **Triệu chứng:** Hai nhân vật dùng chung danh từ trang phục cho 2 bộ phận khác nhau (Bruno: `green neck bandana`; Pips: `red bandana wristbands`) khiến model video ưu tiên vẽ khăn đỏ quanh cổ Pips sai hẳn `BOARD_1`.
+- **Phòng thủ bằng Code (`Prompt Compiler Wardrobe Linter`):** Xây dựng bảng kiểm `castWardrobeNouns` phát hiện danh từ trang phục trùng lặp giữa các nhân vật khác bộ phận (`bandana`, `scarf`, `hat`, `belt`, `boots`, `cloak`) và tự động gợi ý từ đơn nghĩa thay thế (`wrist-cuffs`, `sweatbands`, `anklets`) trước khi khóa `preprod_lock.json`!
+- **Test xác minh:** Truyền Cast Bible có `neck bandana` + `bandana wristbands` → Linter trả ngay cảnh báo `WARDROBE_KEYWORD_COLLISION`.
