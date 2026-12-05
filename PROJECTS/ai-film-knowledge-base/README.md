@@ -9,7 +9,7 @@
 
 ---
 
-## 1. BẢN ĐỒ 9 TÀI LIỆU CỐT LÕI (HOÀN THIỆN 100% — TRA CỨU THEO NHU CẦU)
+## 1. BẢN ĐỒ 10 TÀI LIỆU CỐT LÕI (HOÀN THIỆN 100% — TRA CỨU THEO NHU CẦU)
 
 | # | Tài liệu | Khi nào đọc? | Nội dung trọng tâm |
 | :-: | :--- | :--- | :--- |
@@ -21,7 +21,8 @@
 | **06** | **[06_PHAN_TICH_21_REPO_HE_SINH_THAI_AI_FILM.md](file:///e:/1studio/PROJECTS/ai-film-knowledge-base/06_PHAN_TICH_21_REPO_HE_SINH_THAI_AI_FILM.md)** | Khi cần **tra cứu xếp hạng & pháp lý 25 Repo Hệ sinh thái** | Xếp hạng S+/A/B/C/F, kiểm toán `LICENSE` thực tế (cảnh báo AGPL-3.0, ELv2, EU/UK/KR ban, Non-Commercial weights, Remotion >3 người, NVIDIA Guardrail Termination) và phân tích tận code 25 repo (21 đợt 1 + 4 đợt 2) |
 | **07** | **[07_KIEN_TRUC_WEB_FLOW_VA_STACK_LOCAL_CLOUD_1STUDIO.md](file:///e:/1studio/PROJECTS/ai-film-knowledge-base/07_KIEN_TRUC_WEB_FLOW_VA_STACK_LOCAL_CLOUD_1STUDIO.md)** | Khi muốn **Fork/Xây Web Studio Nối Flow, 3D Previs & Local GPU Stack** | Phán quyết **Fork `Toonflow-app` (MIT) + Node `3D Camera Director` (`sirioberati` 137 templates Pure Three.js) + `Motion Previs Studio` + `OpenFilm` (`overrides`/NLE Export) + `HyperFrames` + `ComfyUI`/`LightX2V` Sidecar + `AI-Toolkit` + `Blender/DaVinci MCP`**, bảng GPU Windows 6GB→32GB & né 9 bẫy bản quyền |
 | **08** | **[08_HE_SINH_THAI_BO_SUNG_100_PHAN_TRAM_VA_HUGGINGFACE.md](file:///e:/1studio/PROJECTS/ai-film-knowledge-base/08_HE_SINH_THAI_BO_SUNG_100_PHAN_TRAM_VA_HUGGINGFACE.md)** | **Đọc để đóng kín 100% & lọc Weights sạch trên Hugging Face** | Kiểm toán **31 Repo Đợt 3** + **Bản đồ Top 35+ Hugging Face Weights (12/2026)** phân 3 cột 🟢/🟡/🔴, **Local Audio Spine 100% Sạch** (`Fun-CosyVoice3` + `VieNeu-TTS` + `InfiniteTalk` + `MOSS-SFX` + `ACE-Step 1.5` thay Suno), **Chuỗi 3D→Rig→Blender MCP→DaVinci MCP**, **`SeedVR2` vs `FlashVSR+`**, **`Netflix VOID`**, **`WanGP`**, **`LightX2V`**, **`Cosmos 3` (`OpenMDW-1.1`)** |
-| **09** | **[09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md](file:///e:/1studio/PROJECTS/ai-film-knowledge-base/09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md)** | **BẮT BUỘC ĐỌC TRƯỚC MỌI LƯỢT RENDER & PHÁT HÀNH** | **Sổ Đen 95 Mã Lỗi Thực Chiến (`AF-ERR-01` → `AF-ERR-95`)** + **26 Cấm Kỵ Tuyệt Đối** (bao gồm **Cổng Tiền Kỳ 6 Bộ Tài Sản `AF-ERR-85/86`**, **Cấm Bỏ Shot Lỗi & Gen Chỉ Thoại + Check Log Hậu Kỳ `AF-ERR-87`**, **Hậu Kỳ Local Mượt 8s/15s `AF-ERR-83/84`** & **8 Luật Forensic 24 FPS chống Tiền Kỳ Giấy / Loạn Quân Số / Cắt Cảnh Ngầm / Bóng Ma Xfade / Sốc Màu `AF-ERR-88..95`**) + **Cây Chẩn Đoán `L1–L7` & 8 Lỗi Bất Khả Kháng** |
+| **09** | **[09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md](file:///e:/1studio/PROJECTS/ai-film-knowledge-base/09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md)** | **BẮT BUỘC ĐỌC TRƯỚC MỌI LƯỢT RENDER & PHÁT HÀNH** | **Sổ Đen 101 Mã Lỗi Thực Chiến (`AF-ERR-01` → `AF-ERR-101`)** + **Cấm Kỵ Tuyệt Đối** (Tiền Kỳ 6 Bộ `AF-ERR-85/86`, Cấm Bỏ Shot & Chỉ Thoại `AF-ERR-87`, 8 Luật Forensic 24fps `AF-ERR-88..95`, & **6 Luật V3.0 Turbo/FlowKit/Creator `AF-ERR-96..101`**) + **Cây Chẩn Đoán `L1–L7`** |
+| **10** | **[10_CHUNG_CAT_SOP_V3_FLOWKIT_VA_2_KENH_YOUTUBE.md](file:///e:/1studio/PROJECTS/ai-film-knowledge-base/10_CHUNG_CAT_SOP_V3_FLOWKIT_VA_2_KENH_YOUTUBE.md)** | **Khi nâng cấp dây chuyền V3.0 & tăng tốc 3–4×** | Chưng cất toàn văn **`Tailieunangcap`** (`Distillation Factory V1.0` + `SOP V3.0`: 10 Stages, 9 Gates, World State Engine, 25 Offline Tests `T01–T25`, `Cost_per_approved_minute`, Series 11 cấp), mổ xẻ **`crisng95/flowkit`** (Two-Tier Concurrency, Pre-Upload, Circuit Breaker, Dynamic Divisor QC, `h264_qsv` `3.02×` benchmark + Premiere `.xml`) và 2 kênh **`@dankieft`** (Claude+Blender MCP 3D Pre-Vis, Draft-First) + **`@zero-to-ai3`** (Shorts Hook 1s + SFX Sync) |
 
 ---
 

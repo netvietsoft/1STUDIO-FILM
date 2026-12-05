@@ -740,3 +740,34 @@
 - **Triệu chứng:** Hai nhân vật dùng chung danh từ trang phục cho 2 bộ phận khác nhau (Bruno: `green neck bandana`; Pips: `red bandana wristbands`) khiến model video ưu tiên vẽ khăn đỏ quanh cổ Pips sai hẳn `BOARD_1`.
 - **Phòng thủ bằng Code (`Prompt Compiler Wardrobe Linter`):** Xây dựng bảng kiểm `castWardrobeNouns` phát hiện danh từ trang phục trùng lặp giữa các nhân vật khác bộ phận (`bandana`, `scarf`, `hat`, `belt`, `boots`, `cloak`) và tự động gợi ý từ đơn nghĩa thay thế (`wrist-cuffs`, `sweatbands`, `anklets`) trước khi khóa `preprod_lock.json`!
 - **Test xác minh:** Truyền Cast Bible có `neck bandana` + `bandana wristbands` → Linter trả ngay cảnh báo `WARDROBE_KEYWORD_COLLISION`.
+
+### `ENG-ERR-97` — Nghẽn Gen Tuần Tự 1 Tài Khoản, Upload Lẻ Từng Ảnh & Nén CPU Lặp 3 Lượt Ở Hậu Kỳ (`AF-ERR-96`)
+- **Triệu chứng:** Chạy nối tiếp `delay 105s` trên 1 profile, upload lẻ 18 ảnh Tiền kỳ trong lúc chạy cảnh và re-encode CPU `libx264 medium` 3 lần trong `local-post-produce` khiến 1 tập phim 3 phút mất tới `89 phút` (`72p` gen + `16m16s` hậu kỳ).
+- **Phòng thủ bằng Code (`TOOLS/ExtentionVideo/` v1.7.0, `TOOLS/run-dual-turbo.mjs`, `local-post-produce-ep01-v2.mjs` V2.5 Turbo):**
+  1. **`preupload_assets` (`multiple: true`):** Bắn 1 phát toàn bộ ảnh Tiền kỳ duy nhất (~25s) vào kho `Tệp tải lên` trước khi chạy batch.
+  2. **`batchesByProject` + `run-dual-turbo.mjs`:** Chia đôi danh sách cảnh chạy song song trên 2 Profile Chrome (`delay 45s`, ~`15–20p` cho 25 cảnh).
+  3. **Hậu kỳ V2.5 Turbo:** Tự dò hardware encoder (`h264_nvenc` → `h264_qsv` → `libx264 veryfast`), conform song song `3` worker, dùng **`-f concat -safe 0 -c copy`** cho toàn bộ chuỗi Hard Cut (0s nén lại) và tự xuất kèm **Premiere/Resolve FCP7 `.xml` + 3 WAV Stems**.
+- **Test xác minh:** Benchmark thật trên 25 clip 1080p tại máy Intel UHD 630: hậu kỳ giảm `976s → 322.92s` (**`3.02×`**), `DECODE_EXIT=0`, `-14.09 LUFS`, sinh đầy đủ `.xml` & 3 WAV Stems.
+
+### `ENG-ERR-98` — Retry Mù Khi Gặp `UNUSUAL_ACTIVITY` / Hết Quota & Nhầm `"polling timeout"` Với Mất `media_id` (`AF-ERR-97` — từ `flowkit`)
+- **Triệu chứng:** Tự động retry liên tiếp khi Google Flow cảnh báo hoạt động bất thường gây kéo dài lệnh khóa nick; hoặc chuỗi `"Polling timeout: Media not found"` khớp nhầm regex `"not found"` làm ghi đè `media_id` thật.
+- **Phòng thủ bằng Code (`flow-bridge.js`, `background.js` v1.7.0):**
+  1. **Disk-Persisted Circuit Breaker (`flow_generation_hold.json`):** Gặp `/unusual activity|hoạt động bất thường|quota reached|hết tín dụng/i` → gọi `POST /hold` khóa mọi `/push` mới trong `3600s` (hold ngắn không ghi đè hold dài), dừng hàng đợi ngay lập tức; chỉ mở lại qua `POST /clear-hold` sau khi xác minh thủ công.
+  2. Tách chặt lỗi timeout (`and "polling timeout" not in err`), lưu `operation_id` để re-poll không nộp trùng. **Cấm tuyệt đối** mọi mã vượt reCAPTCHA/anti-bot.
+- **Test xác minh:** Kích hoạt `/hold` → `POST /push` trả `HTTP 429 CIRCUIT_BREAKER_HOLD`; `/clear-hold` khôi phục bình thường.
+
+### `ENG-ERR-99` — Ô Lưới Trống Trên Contact Sheet Vision QC Gây Bịa Lỗi Đen Hình (`AF-ERR-98` — từ `flowkit`)
+- **Triệu chứng:** Lưới kiểm tra có ô thừa màu đen/trắng làm mô hình Vision báo giả lỗi khung hình đen/vỡ video.
+- **Phòng thủ bằng Code (`packages/qa-forensic/`):** Tính `cols_eff = max(c for c in 1..4 if len(frames) % c == 0)` để bảng QC không bao giờ có ô trống; bắt buộc mọi trục chấm có giá trị thật, cấm mặc định `5.0` khi rỗng.
+
+### `ENG-ERR-100` — Cấm `"Unsure = PASS"`, Chọn File Nặng Nhất Thay `selected_take_id` & Gate Fail-Open (`AF-ERR-99` — từ `SOP V3.0`)
+- **Triệu chứng:** QC không chắc chắn nhưng trả `PASS`; hậu kỳ chọn file dung lượng lớn hơn thay vì take đã duyệt; vắng log gen vẫn ghép master (regression pilot 7/10 shot `ok=true`).
+- **Phòng thủ bằng Code (`TOOLS/FilmOS/runtime/`, `preprod-gate.cjs`):** Mọi Gate chỉ trả `PASS | FAIL | REVIEW | BLOCKED` (`UNCERTAIN -> REVIEW`); hậu kỳ fail-closed bắt buộc đối soát 100% `selected_take_id` (`APPROVED`) + artifact hash + full log; **Stop Rule 2 lần cùng lỗi** (`L1→L7`); tính kinh tế học **`Cost_per_approved_minute`** (master lỗi = `0` phút); bắt buộc vượt 25 offline regression tests **`T01–T25`**.
+
+### `ENG-ERR-101` — Thiếu 3D Pre-Vis (`Claude + Blender MCP`) & Draft-First (`360p/480p`) Cho Cảnh Camera Phức Tạp (`AF-ERR-100` — `@dankieft` + `flowkit`)
+- **Triệu chứng:** Đốt credit độ phân giải cao cho cảnh chuyển động camera khó rồi hỏng quỹ đạo; ép cứng 25 clip `8s` thay vì độ dài linh hoạt `3–15s`.
+- **Phòng thủ bằng Code (`N07 Previs` + `N11 Provider Router`):** Cho phép nhánh `3D Clay Pre-Vis` (`Blender MCP`) và chế độ nháp rẻ `360p/480p` khóa blocking trước khi nâng `720p/1080p/4K`; hỗ trợ `duration_s` động (`3–15s` trên Omni 1.2 Flash).
+
+### `ENG-ERR-102` — Thiếu Khung 4 Trụ Thương Mại Shorts/Ads (Hook 1s + SFX Sync Theo Vết Cắt — `AF-ERR-101` — `@zero-to-ai3`)
+- **Triệu chứng:** Video ngắn/Ads mở đầu chậm, vết cắt khô không có âm thanh chuyển động/SFX đồng bộ.
+- **Phòng thủ bằng Code (`Prompt Compiler` + `Audio Spine`):** Bổ sung template `SHORTS_VIRAL_4PILLAR` (Hook hình ảnh 0–1s + Consistency Sheet + Camera-Action Table + điểm SFX *whoosh/pop/boing/riser* khớp mốc cắt & phụ đề ASS nhấn từ khóa).

@@ -83,6 +83,8 @@ PROJECTS/bruno-ep01-full-3min/v2_master/post_work/
 PROJECTS/bruno-ep01-full-3min/v2_master/_batches/
 PROJECTS/bruno-ep01-full-3min/v2_master/output/*.mp4
 PROJECTS/bruno-ep01-full-3min/v2_master/output/qc_frames/
+PROJECTS/bruno-ep01-full-3min/v2_master/output/nle_export/*.wav
+PROJECTS/yt-ai-filmmaking-distill/channels_dec2026/
 
 # Large Binary Archives & Installers
 *.ipa

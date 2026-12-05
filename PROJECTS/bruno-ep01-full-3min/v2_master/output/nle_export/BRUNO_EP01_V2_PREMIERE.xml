@@ -1,0 +1,561 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE xmeml>
+<xmeml version="4">
+  <sequence id="seq_bruno_ep01_v2">
+    <name>BRUNO_AND_THE_PIPS_EP01_V2_3MIN_1080p</name>
+    <duration>4542</duration>
+    <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+    <media>
+      <video>
+        <format>
+          <samplecharacteristics>
+            <width>1920</width><height>1080</height>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+          </samplecharacteristics>
+        </format>
+        <track>
+          <clipitem id="clip_v_1">
+            <name>SHOT_001.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>0</start>
+            <end>183</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_1">
+              <name>v2_c_001.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_001.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_2">
+            <name>SHOT_002.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>183</start>
+            <end>366</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_2">
+              <name>v2_c_002.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_002.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_3">
+            <name>SHOT_003.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>366</start>
+            <end>549</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_3">
+              <name>v2_c_003.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_003.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_4">
+            <name>SHOT_004.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>549</start>
+            <end>732</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_4">
+              <name>v2_c_004.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_004.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_5">
+            <name>SHOT_005.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>732</start>
+            <end>915</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_5">
+              <name>v2_c_005.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_005.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_6">
+            <name>SHOT_006.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>915</start>
+            <end>1098</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_6">
+              <name>v2_c_006.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_006.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_7">
+            <name>SHOT_007.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>1098</start>
+            <end>1281</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_7">
+              <name>v2_c_007.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_007.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_8">
+            <name>SHOT_008.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>1281</start>
+            <end>1464</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_8">
+              <name>v2_c_008.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_008.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_9">
+            <name>SHOT_009.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>1448</start>
+            <end>1631</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_9">
+              <name>v2_c_009.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_009.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_10">
+            <name>SHOT_010.mp4</name>
+            <duration>184</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>1631</start>
+            <end>1815</end>
+            <in>0</in>
+            <out>184</out>
+            <file id="file_v_10">
+              <name>v2_c_010.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_010.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>184</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_11">
+            <name>SHOT_011.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>1815</start>
+            <end>1998</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_11">
+              <name>v2_c_011.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_011.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_12">
+            <name>SHOT_012.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>1998</start>
+            <end>2181</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_12">
+              <name>v2_c_012.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_012.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_13">
+            <name>SHOT_013.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>2181</start>
+            <end>2364</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_13">
+              <name>v2_c_013.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_013.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_14">
+            <name>SHOT_014.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>2364</start>
+            <end>2547</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_14">
+              <name>v2_c_014.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_014.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_15">
+            <name>SHOT_015.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>2547</start>
+            <end>2730</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_15">
+              <name>v2_c_015.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_015.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_16">
+            <name>SHOT_016.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>2730</start>
+            <end>2913</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_16">
+              <name>v2_c_016.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_016.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_17">
+            <name>SHOT_017.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>2913</start>
+            <end>3096</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_17">
+              <name>v2_c_017.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_017.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_18">
+            <name>SHOT_018.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>3080</start>
+            <end>3263</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_18">
+              <name>v2_c_018.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_018.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_19">
+            <name>SHOT_019.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>3263</start>
+            <end>3446</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_19">
+              <name>v2_c_019.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_019.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_20">
+            <name>SHOT_020.mp4</name>
+            <duration>184</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>3446</start>
+            <end>3630</end>
+            <in>0</in>
+            <out>184</out>
+            <file id="file_v_20">
+              <name>v2_c_020.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_020.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>184</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_21">
+            <name>SHOT_021.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>3630</start>
+            <end>3813</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_21">
+              <name>v2_c_021.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_021.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_22">
+            <name>SHOT_022.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>3813</start>
+            <end>3996</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_22">
+              <name>v2_c_022.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_022.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_23">
+            <name>SHOT_023.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>3991</start>
+            <end>4174</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_23">
+              <name>v2_c_023.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_023.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_24">
+            <name>SHOT_024.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>4174</start>
+            <end>4357</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_24">
+              <name>v2_c_024.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_024.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+
+          <clipitem id="clip_v_25">
+            <name>SHOT_025.mp4</name>
+            <duration>183</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>4357</start>
+            <end>4540</end>
+            <in>0</in>
+            <out>183</out>
+            <file id="file_v_25">
+              <name>v2_c_025.mov</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/post_work/v2_c_025.mov</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>183</duration>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+              </media>
+            </file>
+          </clipitem>
+        </track>
+      </video>
+      <audio>
+        <numOutputChannels>2</numOutputChannels>
+
+        <track>
+          <clipitem id="clip_a_1">
+            <name>Bus1_Dialogue</name>
+            <duration>4542</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>0</start>
+            <end>4542</end>
+            <in>0</in>
+            <out>4542</out>
+            <file id="file_a_1">
+              <name>Bus1_Dialogue.wav</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/output/nle_export/Bus1_Dialogue.wav</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>4542</duration>
+              <media>
+                <audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics><channelcount>2</channelcount></audio>
+              </media>
+            </file>
+          </clipitem>
+        </track>
+
+        <track>
+          <clipitem id="clip_a_2">
+            <name>Bus2_Ambience</name>
+            <duration>4542</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>0</start>
+            <end>4542</end>
+            <in>0</in>
+            <out>4542</out>
+            <file id="file_a_2">
+              <name>Bus2_Ambience.wav</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/output/nle_export/Bus2_Ambience.wav</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>4542</duration>
+              <media>
+                <audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics><channelcount>2</channelcount></audio>
+              </media>
+            </file>
+          </clipitem>
+        </track>
+
+        <track>
+          <clipitem id="clip_a_3">
+            <name>Bus3_Music3Act</name>
+            <duration>4542</duration>
+            <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+            <start>0</start>
+            <end>4542</end>
+            <in>0</in>
+            <out>4542</out>
+            <file id="file_a_3">
+              <name>Bus3_Music3Act.wav</name>
+              <pathurl>file://localhost/E:/1studio/PROJECTS/bruno-ep01-full-3min/v2_master/output/nle_export/Bus3_Music3Act.wav</pathurl>
+              <rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+              <duration>4542</duration>
+              <media>
+                <audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics><channelcount>2</channelcount></audio>
+              </media>
+            </file>
+          </clipitem>
+        </track>
+      </audio>
+    </media>
+  </sequence>
+</xmeml>

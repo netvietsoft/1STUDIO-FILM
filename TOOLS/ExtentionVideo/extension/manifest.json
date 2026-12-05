@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Claude to Flow — 1STUDIO Asset & Video Engine",
-  "version": "1.6.17",
+  "version": "1.7.0",
   "description": "1STUDIO Pre-Production Asset Image Batch (Nano Banana 2.1) + Image-Anchored Veo 3 Video Batch (Auto Ingredients/Start-Frame Attach) với Cổng Khóa Tiền Kỳ 6 Bộ Tài Sản trên Google Flow",
   "permissions": ["storage", "scripting", "alarms", "debugger"],
   "host_permissions": [

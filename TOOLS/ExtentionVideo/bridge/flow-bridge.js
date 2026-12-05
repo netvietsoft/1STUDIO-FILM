@@ -23,12 +23,32 @@ const PORT = parseInt(process.env.FLOW_BRIDGE_PORT || '8765', 10);
 const CORPUS_PATH = process.env.FLOW_CORPUS_PATH ||
   path.join(__dirname, '..', '..', 'FilmOS', 'Docs', 'superpowers', 'research', 'corpus', 'corpus.jsonl');
 
-let pending = null;        // batch đang chờ extension nhận: {id, prompts[], delaySeconds?, autoStart, createdAt}
+let pending = null;        // batch mặc định chờ extension nhận: {id, prompts[], delaySeconds?, autoStart, createdAt}
+const pendingByProject = new Map(); // Dual-Profile Turbo (v1.7.0): mỗi Flow projectId giữ 1 slot batch độc lập!
 let pendingCommand = null; // lệnh điều khiển từ xa: {id, action: 'start'|'stop'|'retry_errors'|'clear', createdAt}
 let extensionState = null; // trạng thái live do extension POST /state: {version, updatedAt, flowTabs[], queue}
 let lastPollAt = null;     // lần cuối extension gọi /pending
 let lastAck = null;        // id batch cuối được extension xác nhận đã nhận
 let httpMode = 'server';   // 'client' nếu port bận (đã có instance khác) → forward qua HTTP
+const HOLD_FILE = path.join(__dirname, 'flow_generation_hold.json'); // Circuit breaker chống khóa tài khoản (chưng cất từ flowkit #67)
+
+function readHoldState() {
+  try {
+    const j = JSON.parse(fs.readFileSync(HOLD_FILE, 'utf8'));
+    if (j && j.untilMs && Date.now() < j.untilMs) return j;
+  } catch {}
+  return null;
+}
+
+function writeHoldState(reason, durationSec = 3600) {
+  const existing = readHoldState();
+  const nextUntil = Date.now() + Math.max(60, Number(durationSec || 3600)) * 1000;
+  // Hold ngắn không bao giờ ghi đè hold dài hơn (luật flowkit circuit breaker!)
+  const untilMs = existing && existing.untilMs > nextUntil ? existing.untilMs : nextUntil;
+  const obj = { reason: String(reason || 'UNUSUAL_ACTIVITY'), setAt: new Date().toISOString(), untilMs, untilIso: new Date(untilMs).toISOString() };
+  fs.writeFileSync(HOLD_FILE, JSON.stringify(obj, null, 2), 'utf8');
+  return obj;
+}
 
 // ===== Corpus =====
 let corpusWritten = 0;      // số dòng ghi được trong đời process này
@@ -150,7 +170,7 @@ function makeBatch(prompts, delaySeconds, autoStart, opts = {}) {
 // ===== HTTP cho extension =====
 const VALID_COMMANDS = new Set([
   'start', 'stop', 'retry_errors', 'clear', 'reload_tab', 'reload',
-  'inspect_tab', 'open_project', 'new_project', 'test_attach',
+  'inspect_tab', 'open_project', 'new_project', 'test_attach', 'preupload_assets',
   'harvest_videos', 'harvest_images', 'set_mode'
 ]);
 const SAVE_CLIPS_DIR = process.env.FLOW_CLIPS_DIR || 'E:\\1studio\\PROJECTS\\flow-pilot-ep01\\clips';
@@ -182,7 +202,12 @@ const server = http.createServer((req, res) => {
       pendingCommand = null;
     }
     const payload = pending ? { ...pending } : { empty: true };
+    if (pendingByProject.size > 0) {
+      payload.batchesByProject = Object.fromEntries(pendingByProject.entries());
+    }
     if (pendingCommand) payload.command = pendingCommand;
+    const hold = readHoldState();
+    if (hold) payload.hold = hold;
     res.end(JSON.stringify(payload));
   } else if (req.method === 'GET' && req.url.startsWith('/read-file?')) {
     try {
@@ -273,16 +298,30 @@ const server = http.createServer((req, res) => {
         res.end(JSON.stringify({ error: e.message }));
       }
     });
-  } else if (req.method === 'POST' && (req.url === '/ack' || req.url === '/push' || req.url === '/corpus' || req.url === '/command' || req.url === '/state')) {
+  } else if (req.method === 'POST' && (req.url === '/ack' || req.url === '/push' || req.url === '/corpus' || req.url === '/command' || req.url === '/state' || req.url === '/hold' || req.url === '/clear-hold')) {
     let body = '';
     req.on('data', c => { body += c; });
     req.on('end', async () => {
       try {
         const data = JSON.parse(body || '{}');
-        if (req.url === '/ack') {
+        if (req.url === '/hold') {
+          const h = writeHoldState(data.reason || 'UNUSUAL_ACTIVITY', data.durationSec || 3600);
+          console.error(`[flow-bridge] CIRCUIT BREAKER HOLD until ${h.untilIso}: ${h.reason}`);
+          res.end(JSON.stringify({ ok: true, hold: h }));
+        } else if (req.url === '/clear-hold') {
+          try { fs.unlinkSync(HOLD_FILE); } catch {}
+          console.error('[flow-bridge] CIRCUIT BREAKER CLEARED');
+          res.end(JSON.stringify({ ok: true, cleared: true }));
+        } else if (req.url === '/ack') {
           if (pending && data.id === pending.id) {
             lastAck = pending.id;
             pending = null;
+          }
+          for (const [pid, b] of pendingByProject.entries()) {
+            if (b && b.id === data.id) {
+              lastAck = b.id;
+              pendingByProject.delete(pid);
+            }
           }
           if (pendingCommand && data.commandId === pendingCommand.id && !pendingCommand.broadcastUntil) {
             pendingCommand = null;
@@ -322,7 +361,13 @@ const server = http.createServer((req, res) => {
           const written = await appendCorpus(events);
           res.end(JSON.stringify({ ok: true, written, path: CORPUS_PATH }));
         } else {
-          pending = makeBatch(data.prompts, data.delaySeconds, data.autoStart, {
+          const activeHold = readHoldState();
+          if (activeHold) {
+            res.statusCode = 429;
+            res.end(JSON.stringify({ error: `CIRCUIT_BREAKER_HOLD (${activeHold.reason}) đến ${activeHold.untilIso} — gỡ bằng POST /clear-hold sau khi kiểm tra tài khoản.`, hold: activeHold }));
+            return;
+          }
+          const created = makeBatch(data.prompts, data.delaySeconds, data.autoStart, {
             mode: data.mode,
             aspectRatio: data.aspectRatio,
             labelPrefix: data.labelPrefix,
@@ -333,8 +378,13 @@ const server = http.createServer((req, res) => {
             preprodLockPath: data.preprodLockPath,
             allowDraftT2v: data.allowDraftT2v
           });
-          console.error(`[flow-bridge] /push [${pending.mode}]: ${pending.prompts.length} mục (id ${pending.id})`);
-          res.end(JSON.stringify({ ok: true, id: pending.id, mode: pending.mode }));
+          if (created.projectId) {
+            pendingByProject.set(created.projectId, created);
+          } else {
+            pending = created;
+          }
+          console.error(`[flow-bridge] /push [${created.mode}]${created.projectId ? ` [proj:${created.projectId.slice(0,8)}]` : ''}: ${created.prompts.length} mục (id ${created.id})`);
+          res.end(JSON.stringify({ ok: true, id: created.id, mode: created.mode, projectId: created.projectId }));
         }
       } catch (e) {
         res.statusCode = 400;

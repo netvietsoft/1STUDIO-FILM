@@ -35,6 +35,7 @@
 | ERR-20261204-027 | RESOLVED | S1 HIGH | content-pipeline/multilang-yt-ingest-audio | Multi-language YouTube ingestion traps: Nepali channel `@bulbuleachyut` mislabeled `hi`, Hindi videos serving `[en-US] dubbed-auto` audio track, mid-chapter spoken promos (`Booktime`, `50k`, `Giang Tuệ Mẫn`, `Top Ngôn Tình`, `Hit that subscribe button`), `silero-vad` 3.39 GiB STFT OOM on multi-hour WAV & single-IP YouTube `403`/`429` burst rate-limit | 2026-12-04 | ceo-1company |
 | ERR-20261205-028 | RESOLVED | S0 CRITICAL | ai-film/veo-flow-preprod-postprod | Jumping straight to Text-to-Video on Google Flow without Pre-Production 6-Pack Asset Lock, skipping/dropping failed shots (`SHOT_003/004/009`) during post-production without gen-log & shot-ID check, allowing BGM in video gen prompts instead of dialogue-only, jarring 8s/15s transitions & FFmpeg 8 `-vsync` removal | 2026-12-05 | ceo-1company |
 | ERR-20261205-029 | RESOLVED | S1 HIGH | ai-film/forensic-24fps-continuity | 24fps Forensic Audit (`4,412` frames) of EP01: "Paper Pre-Prod" T2V without attaching Ingredients/Start-Frame causing cabin flips & accessory drift, crowd count instability (`5 -> 0/1/4/6/7`), unprompted internal jump-cuts in 8s clips (`MAD 6.2x`), hero prop amnesia/duplication/hand-flip, `0.25s xfade` in-scene ghosting (`-19.3%` sharpness), inter-shot exposure/warmth whiplash (`ΔLuma -31.85`, `ΔWarmth +22.61`), 180-degree axis flip & wardrobe noun collision (`"bandana"`) | 2026-12-05 | ceo-1company |
+| ERR-20261205-030 | RESOLVED | S1 HIGH | ai-film/turbo-speed-qsv-ipv6 | 3-min V2 production took 89 min due to sequential single-profile `105s` delay + per-shot asset upload (`72m`) & 3× redundant CPU `libx264 medium` post-prod re-encodes (`16m 16s`); plus Windows IPv6 blackhole causing 25s+ timeouts on `yt-dlp` YouTube channel scraping without `--force-ipv4` | 2026-12-05 | ceo-1company |
 
 ---
 
@@ -1703,3 +1704,41 @@ CONFIRMED (FACT): (1) Chưa nạp trực tiếp ảnh Tiền kỳ (`BOARD_1/2/3`
 ### Prevention / Guardrail
 * Áp cứng 8 luật `AF-ERR-88 → AF-ERR-95` / `ENG-ERR-89 → ENG-ERR-96` và quy chuẩn kiểm định 24fps `ACQ-20261205-031` cho mọi tập phim sản xuất kế tiếp.
 * Related ACQ-ID: `ACQ-20261205-031`
+
+---
+
+## ERR-20261205-030 — Tắc Nghẽn Tốc Độ 89 Phút (Gen Tuần Tự 105s + Nén CPU Lặp 3 Lần) & Treo IPv6 Khi Quét Kênh YouTube (`AF-ERR-96..101 / ENG-ERR-97..102`)
+
+- Status: RESOLVED
+- Severity: S1 HIGH
+- Component/Module: `TOOLS/ExtentionVideo/` (`v1.7.0`), `TOOLS/run-dual-turbo.mjs`, `PROJECTS/bruno-ep01-full-3min/v2_master/local-post-produce-ep01-v2.mjs`, `PROJECTS/yt-ai-filmmaking-distill/fetch_channels.py`
+- Environment: Windows 11, Intel UHD Graphics 630 (`h264_qsv`), FFmpeg 8, Node.js 20, Python 3.13, Chrome Dual Profiles
+- Version/Commit: 1STUDIO V2.5 Turbo + SOP V3.0 / FlowKit Distillation (`2026-12-05`)
+- First seen: 2026-12-05T20:18:00+07:00
+- Last seen: 2026-12-05T22:28:00+07:00
+- Resolved at: 2026-12-05T22:35:00+07:00
+- Owner/Agent: `ceo-1company`
+- Recurrence count: 1
+- Tags: `ai-film`, `performance`, `h264_qsv`, `dual-profile-turbo`, `preupload-assets`, `circuit-breaker`, `ipv4-yt-dlp`, `premiere-xml`
+
+### Summary
+Phân tích thời gian chạy tập V2 3 phút 09 giây (`89 phút` tổng) chỉ ra 4 nút thắt: (1) chạy tuần tự 1 profile `delay 105s` (`~44p`), (2) hậu kỳ nén lặp 3 lần bằng CPU `libx264 medium` (`16m 16s = 976s`), (3) chia 5 lô nhỏ + chờ dư giữa lô (`~15p`), (4) upload lẻ 18 ảnh Tiền kỳ trong từng cảnh (`~11p`). Ngoài ra khi quét kênh YouTube bằng `yt-dlp` mà thiếu `--force-ipv4`, Windows rơi vào hố đen IPv6 gây timeout 25–30s mỗi kết nối.
+
+### Symptoms / Error signature
+Total 3-min V2 turnaround `89 min` (`71m 54s` gen + `16m 16s` CPU post-prod); `subprocess.TimeoutExpired` on `yt-dlp` without `--force-ipv4`.
+
+### Root cause
+CONFIRMED (FACT): Chưa bật Intel Quick Sync (`h264_qsv`), chưa dùng `-f concat -c copy` cho đoạn Hard Cut Hồi 1 & 2, chưa hỗ trợ `batchesByProject` + `preupload_assets` (`multiple: true`) để chạy song song 2 Profile Chrome, và chưa truyền `--force-ipv4` cho `yt-dlp`.
+
+### Resolution / Mitigation
+1. Nâng cấp hậu kỳ lên **V2.5 Turbo** (`local-post-produce-ep01-v2.mjs`): tự dò `h264_nvenc` / `h264_qsv` (Intel UHD 630), conform song song 3 worker, `-f concat -safe 0 -c copy` cho đoạn Hard Cut và tự xuất kèm **Adobe Premiere/DaVinci Resolve FCP7 `.xml` + 3 WAV Stems**.
+2. Nâng cấp **`Claude to Flow v1.7.0`** + `flow-bridge.js` + `TOOLS/run-dual-turbo.mjs`: bổ sung `preupload_assets` (1 phát upload toàn bộ ảnh Tiền kỳ `multiple: true`), `batchesByProject` cho chạy song song 2 Profile Chrome (`delay 45s`, dự kiến `~11–18p` cho 25 cảnh) và Disk Circuit Breaker (`flow_generation_hold.json`, chưng cất từ `crisng95/flowkit`).
+3. Bắt buộc `--force-ipv4` cho `yt-dlp` (quét sạch 47 video `@dankieft` + `@zero-to-ai3` chỉ trong `6 giây`) và chưng cất toàn bộ `Tailieunangcap` (`Factory V1.0` + `SOP V3.0`), `flowkit`, `@dankieft`, `@zero-to-ai3` vào `10_CHUNG_CAT_SOP_V3_FLOWKIT_VA_2_KENH_YOUTUBE.md` + `AF-ERR-96..101` / `ENG-ERR-97..102`.
+
+### Verification
+- Test/command: Benchmark thực tế `node local-post-produce-ep01-v2.mjs` trên 25 clip V2 + `node --check` 3 file v1.7.0 + `node TOOLS/run-dual-turbo.mjs --dry-run` + `node scripts/validate-project-memory.mjs`.
+- Result: Hậu kỳ 3 phút giảm từ **`976s (16m 16s)` → `322.92s (5m 23s)`** (**nhanh gấp `3.02×`**), `DECODE_EXIT=0`, `-14.09 LUFS`, `1920×1080 24/1 CFR`, xuất đủ `BRUNO_EP01_V2_PREMIERE.xml` + 3 WAV Stems; `run-dual-turbo.mjs --dry-run` tách sạch `13 + 12` cảnh ước tính `~11–18p`.
+
+### Prevention / Guardrail
+* Luôn chạy hậu kỳ bằng encoder phần cứng (`h264_qsv`/`h264_nvenc`) + `-c copy` Hard Cuts; gen phim 3 phút dùng `run-dual-turbo.mjs --preupload --delay 45`; mọi lệnh `yt-dlp` / `curl` trên Windows bắt buộc thêm `--force-ipv4` / `-4`.
+* Related ACQ-ID: `ACQ-20261205-032`

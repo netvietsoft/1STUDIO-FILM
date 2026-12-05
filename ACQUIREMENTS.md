@@ -37,6 +37,7 @@
 | ACQ-20261204-029 | STANDARD | ARCHITECTURE | content-pipeline/multilang-1to1-continuity | Multi-Language Audiobook (`KO/ES/HI`) 1:1 Ingestion & Promo-Free Verification Standard: Transcript Language Forensic Gate, `ba[language^={lang}]` Anti-Auto-Dub Lock, 600s Chunked Whisper (`< 120 MB` RAM), Word-Level Mid-Ad Audio Excision, Full-Book `continuityReport` & Deep-Link `/review?batch=` Deck | 2026-12-04 | ceo-1company |
 | ACQ-20261205-030 | STANDARD | PROCESS | ai-film/preprod-6pack-and-local-post | 1STUDIO AI Film Hard Standard: Mandatory 6-Pack Pre-Production Asset Lock (`preprod-gate.cjs`), Dialogue-Only Video Gen (`VIDEO_PROMPT_MUST_EXCLUDE_BGM` — no BGM in Flow prompts), Zero-Skip Failed-Shot Law (`postprod-check` verifying gen-log + 100% `SHOT_001..N` completeness before post-prod), Smooth 8s/15s Transitions & Continuous Local 3-Bus Music Score (`-fps_mode cfr`, `-8 dB` auto-ducking, `-14 LUFS`) | 2026-12-05 | ceo-1company |
 | ACQ-20261205-031 | STANDARD | QA | ai-film/forensic-24fps-i2v-color | 24fps Forensic Video QA & Continuity Hard Standard (`AF-ERR-88..95 / ENG-ERR-89..96`): Ban "Paper Pre-Prod" (must attach `Ingredients / Start Frame I2V`), Lock Crowd Count & Hand/Prop/Axis-180, Single-Take 8s Prompt + `MAD > 3x` Cut-Detector, Zero Garment-Noun Collision, Replace In-Scene `0.25s xfade` Ghosting with Cut-on-Action (0-frame) + J/L-Cut Audio Bridge, and Auto Per-Act Luma/Warmth Shot-Matching Color Grade | 2026-12-05 | ceo-1company |
+| ACQ-20261205-032 | STANDARD | PERFORMANCE | ai-film/v3-turbo-sop-flowkit | 1STUDIO V2.5 Turbo + SOP V3.0 & FlowKit/Creator Standard (`AF-ERR-96..101 / ENG-ERR-97..102`): `3.02×` faster post-prod (`h264_qsv`/`nvenc` + 3 workers + `-c copy` Hard Cuts + Premiere FCP7 `.xml` & 3 WAV stems), Dual-Profile Turbo (`batchesByProject` + `preupload_assets` multi-file CDP + `delay 45s` + `3600s` Account Circuit Breaker), SOP V3.0 Fail-Closed Gates (`UNCERTAIN -> REVIEW`, `selected_take_id`, 2-strike Retake Ladder `L1-L7`, `T01-T25`, `Cost_per_approved_minute`) & 3D Clay Pre-Vis / Shorts 4-Pillar SFX Sync | 2026-12-05 | ceo-1company |
 
 ---
 
@@ -1687,3 +1688,43 @@ Không cần chạy băm 24fps full-timeline trên bản test kỹ thuật đơn
 ### Links
 - Related ERR-ID: `ERR-20261205-029`
 - Files: `PROJECTS/bruno-ep01-full-3min/forensic_audit_24fps/FORENSIC_AUDIT_24FPS_EP01.md`, `PROJECTS/bruno-ep01-full-3min/forensic_audit_24fps/analyze_24fps_forensic.py`, `PROJECTS/ai-film-knowledge-base/09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md`, `PROJECTS/1studio-film-studio-spec/01_TRI_THUC_VA_SO_DEN_LOI_CODE_WEB_APP_AI_VIDEO.md`
+
+---
+
+## ACQ-20261205-032 — Chuẩn Tăng Tốc V2.5 Turbo (`3.02×` Hậu Kỳ + Dual-Profile Flow), `SOP V3.0` Fail-Closed & Chưng Cất `flowkit` / `@dankieft` / `@zero-to-ai3` (`AF-ERR-96..101`)
+
+- Status: STANDARD
+- Category: PERFORMANCE
+- Component/Module: `TOOLS/ExtentionVideo/` (`v1.7.0`), `TOOLS/run-dual-turbo.mjs`, `PROJECTS/bruno-ep01-full-3min/v2_master/local-post-produce-ep01-v2.mjs`, `PROJECTS/ai-film-knowledge-base/10_CHUNG_CAT_SOP_V3_FLOWKIT_VA_2_KENH_YOUTUBE.md`
+- Created at: 2026-12-05
+- Updated at: 2026-12-05
+- Owner/Agent: `ceo-1company`
+- Tags: `ai-film`, `turbo-pipeline`, `h264_qsv`, `dual-profile`, `preupload-assets`, `circuit-breaker`, `sop-v3`, `flowkit`, `premiere-xml`, `blender-previs`
+- Supersedes: None
+- Superseded by: None
+
+### Distilled knowledge
+1. **Tăng tốc Hậu Kỳ Local `3.02×` + Xuất Hybrid Premiere/CapCut (`AF-ERR-96 / ENG-ERR-97`):** Tự dò phần cứng (`h264_nvenc` → `h264_qsv` trên Intel UHD 630 → `libx264 veryfast`), chạy `3` worker conform song song với fast input-seek (`-ss` trước `-i`), ghép toàn bộ đoạn Hard Cut bằng `-f concat -safe 0 -c copy` (0s nén lại), đồng thời tự sinh **FCP7 `.xml` (mở trực tiếp Adobe Premiere Pro / DaVinci Resolve)** + **3 file WAV Stems tách rời** (`Bus1_Dialogue`, `Bus2_Ambience`, `Bus3_Music3Act`).
+2. **Tăng tốc Gen 25 Cảnh Trên Flow (`72p → ~15–20p`, `v1.7.0` + `run-dual-turbo.mjs`):**
+   - `preupload_assets`: upload 1 phát cả 18 ảnh Tiền kỳ duy nhất qua `DOM.setFileInputFiles` (`multiple: true`, ~25s) trước khi vào hàng đợi.
+   - `batchesByProject` + Dual-Profile Chrome: chia đôi danh sách cảnh chạy song song 2 Profile (`delay 45s`) không đè queue của nhau.
+   - **Account-Safety Circuit Breaker (`AF-ERR-97`, từ `flowkit`):** Lưu `flow_generation_hold.json` khóa cứng submit `3600s` ngay khi gặp `UNUSUAL_ACTIVITY` / hết quota (cấm retry mù; cấm vượt reCAPTCHA/anti-bot).
+3. **Chuẩn `SOP V3.0` + `Distillation Factory V1.0` (`Tailieunangcap` — `AF-ERR-98/99`):**
+   - Tách `Knowledge Plane` ≠ `Production Plane`, thang tín nhiệm nguồn `S → E`, 7 lớp bản quyền tách biệt.
+   - Mọi Gate (`Gate A → I`) chỉ trả `PASS | FAIL | REVIEW | BLOCKED` — **xóa bỏ `"Unsure = PASS"` → `REVIEW`**.
+   - Hậu kỳ fail-closed ghép đúng `selected_take_id` (`APPROVED`, cấm chọn file nặng nhất), Stop Rule 2 lần cùng lỗi (`L1–L7`), Rubric 100 điểm (`>=85` & mọi trục `>=70`), kinh tế học `Cost_per_approved_minute`, World State Engine (`STORY ≠ EDIT ≠ GEN ORDER`), bộ 25 offline tests `T01–T25` và Contact Sheet `Dynamic Divisor Tiling` (0 ô trống).
+4. **Pre-Vis 3D & Thương Mại Hóa Kênh (`@dankieft` + `@zero-to-ai3` — `AF-ERR-100/101`, `Tier D`):** Dùng `Claude + Blender MCP` 3D Clay Pre-Vis & Draft-First (`360p/480p`) + độ dài linh hoạt `3–15s` (Omni 1.2) trước khi render đắt; Shorts/Ads khóa 4 trụ: Hook 1 giây đầu, Consistency Sheet, bảng Camera-Action, và SFX Sync (*whoosh/pop/boing/riser*) đúng từng vết cắt.
+
+### When to use
+Mọi tập phim 3 phút trở lên, series nhiều tập, TVC và dây chuyền Shorts/Reels tại `1STUDIO` nhằm tối ưu chi phí/phút phim được duyệt (`Cost_per_approved_minute`) và rút thời gian sản xuất xuống `~25–30 phút/tập 3 phút`.
+
+### When not to use
+Không sử dụng các đoạn mã vượt reCAPTCHA/anti-bot (`hijack_bypass.js`) của bên thứ 3 — 1STUDIO tuyệt đối tuân thủ cơ chế phiên đăng nhập trình duyệt hợp lệ.
+
+### Evidence / Verification
+- Benchmark thực tế trên `BRUNO_AND_THE_PIPS_EP01_V2_3MIN_1080p.mp4` (`Intel UHD Graphics 630`): hậu kỳ giảm từ **`976s (16m 16s)` → `322.92s (5m 23s)`** (`speedupFactor: 3.02`), `189.25s`, `1920×1080`, `24/1 CFR`, `-14.09 LUFS`, `-1.39 dBTP`, `DECODE_EXIT=0`, kèm `BRUNO_EP01_V2_PREMIERE.xml` + 3 WAV Stems.
+- `run-dual-turbo.mjs --dry-run` chia sạch `13 + 12` cảnh trên 2 Profile Chrome (`estimatedGenMinutes: 11–18m`).
+
+### Links
+- Related ERR-ID: `ERR-20261205-030`
+- Files: `PROJECTS/ai-film-knowledge-base/10_CHUNG_CAT_SOP_V3_FLOWKIT_VA_2_KENH_YOUTUBE.md`, `TOOLS/run-dual-turbo.mjs`, `TOOLS/ExtentionVideo/bridge/flow-bridge.js`, `TOOLS/ExtentionVideo/extension/background.js`, `PROJECTS/bruno-ep01-full-3min/v2_master/local-post-produce-ep01-v2.mjs`

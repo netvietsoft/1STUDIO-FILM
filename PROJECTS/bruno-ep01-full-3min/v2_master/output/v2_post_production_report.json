@@ -1,7 +1,25 @@
 {
   "ok": true,
-  "version": "V2_IMAGE_ANCHORED_CINEMA_MASTER",
-  "lawsEnforced": "AF-ERR-67 / AF-ERR-83..95 / ENG-ERR-86..96",
+  "version": "V2.5_TURBO_IMAGE_ANCHORED_CINEMA_MASTER",
+  "lawsEnforced": "AF-ERR-67 / AF-ERR-83..95 / ENG-ERR-86..96 / SOP-V3-HYBRID-NLE",
+  "turboBenchmark": {
+    "encoderUsed": "h264_qsv",
+    "conformWorkers": 3,
+    "colorMeasureSec": 6.2,
+    "parallelConformSec": 136.9,
+    "timelineAssembleSec": 76.5,
+    "totalPostProdSec": 322.92,
+    "baselineCpuPostProdSec": 976,
+    "speedupFactor": 3.02
+  },
+  "nleHybridExport": {
+    "premiereResolveXml": "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\nle_export\\BRUNO_EP01_V2_PREMIERE.xml",
+    "audioStems": [
+      "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\nle_export\\Bus1_Dialogue.wav",
+      "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\nle_export\\Bus2_Ambience.wav",
+      "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\nle_export\\Bus3_Music3Act.wav"
+    ]
+  },
   "shotsVerified": 25,
   "actColorTargets": {
     "1": {
@@ -21,6 +39,7 @@
     {
       "orig": "SHOT_001.mp4",
       "shotNum": 1,
+      "act": 1,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 73.89,
@@ -34,6 +53,7 @@
     {
       "orig": "SHOT_002.mp4",
       "shotNum": 2,
+      "act": 1,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 95.52,
@@ -47,6 +67,7 @@
     {
       "orig": "SHOT_003.mp4",
       "shotNum": 3,
+      "act": 1,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 68.8,
@@ -60,6 +81,7 @@
     {
       "orig": "SHOT_004.mp4",
       "shotNum": 4,
+      "act": 1,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 63.35,
@@ -73,6 +95,7 @@
     {
       "orig": "SHOT_005.mp4",
       "shotNum": 5,
+      "act": 1,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 79.94,
@@ -86,6 +109,7 @@
     {
       "orig": "SHOT_006.mp4",
       "shotNum": 6,
+      "act": 1,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 72.7,
@@ -99,6 +123,7 @@
     {
       "orig": "SHOT_007.mp4",
       "shotNum": 7,
+      "act": 1,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 96.23,
@@ -112,6 +137,7 @@
     {
       "orig": "SHOT_008.mp4",
       "shotNum": 8,
+      "act": 1,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 61.47,
@@ -125,6 +151,7 @@
     {
       "orig": "SHOT_009.mp4",
       "shotNum": 9,
+      "act": 2,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 114.53,
@@ -138,6 +165,7 @@
     {
       "orig": "SHOT_010.mp4",
       "shotNum": 10,
+      "act": 2,
       "trimmedDurSec": 7.67,
       "gradeApplied": {
         "origLuma": 97.6,
@@ -151,6 +179,7 @@
     {
       "orig": "SHOT_011.mp4",
       "shotNum": 11,
+      "act": 2,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 101.82,
@@ -164,6 +193,7 @@
     {
       "orig": "SHOT_012.mp4",
       "shotNum": 12,
+      "act": 2,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 105.29,
@@ -177,6 +207,7 @@
     {
       "orig": "SHOT_013.mp4",
       "shotNum": 13,
+      "act": 2,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 99.18,
@@ -190,6 +221,7 @@
     {
       "orig": "SHOT_014.mp4",
       "shotNum": 14,
+      "act": 2,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 103.28,
@@ -203,6 +235,7 @@
     {
       "orig": "SHOT_015.mp4",
       "shotNum": 15,
+      "act": 2,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 116.72,
@@ -216,6 +249,7 @@
     {
       "orig": "SHOT_016.mp4",
       "shotNum": 16,
+      "act": 2,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 109.23,
@@ -229,6 +263,7 @@
     {
       "orig": "SHOT_017.mp4",
       "shotNum": 17,
+      "act": 2,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 94.52,
@@ -242,6 +277,7 @@
     {
       "orig": "SHOT_018.mp4",
       "shotNum": 18,
+      "act": 3,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 76.91,
@@ -255,6 +291,7 @@
     {
       "orig": "SHOT_019.mp4",
       "shotNum": 19,
+      "act": 3,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 93.69,
@@ -268,6 +305,7 @@
     {
       "orig": "SHOT_020.mp4",
       "shotNum": 20,
+      "act": 3,
       "trimmedDurSec": 7.67,
       "gradeApplied": {
         "origLuma": 98.9,
@@ -281,6 +319,7 @@
     {
       "orig": "SHOT_021.mp4",
       "shotNum": 21,
+      "act": 3,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 95.96,
@@ -294,6 +333,7 @@
     {
       "orig": "SHOT_022.mp4",
       "shotNum": 22,
+      "act": 3,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 96.49,
@@ -307,6 +347,7 @@
     {
       "orig": "SHOT_023.mp4",
       "shotNum": 23,
+      "act": 3,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 96.12,
@@ -320,6 +361,7 @@
     {
       "orig": "SHOT_024.mp4",
       "shotNum": 24,
+      "act": 3,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 90.5,
@@ -333,6 +375,7 @@
     {
       "orig": "SHOT_025.mp4",
       "shotNum": 25,
+      "act": 3,
       "trimmedDurSec": 7.63,
       "gradeApplied": {
         "origLuma": 88.48,
@@ -365,9 +408,9 @@
     "colorSpace": "bt709",
     "sampleRate": 48000,
     "audioBitrateKbps": 256,
-    "sizeMB": 212.77,
-    "loudnessIntegratedLUFS": -14.1,
-    "loudnessTruePeakDBTP": -1.24,
+    "sizeMB": 164.14,
+    "loudnessIntegratedLUFS": -14.09,
+    "loudnessTruePeakDBTP": -1.39,
     "loudnessLRA": 6.5,
     "fullStreamDecodeExit": 0,
     "fullStreamDecodeOk": true

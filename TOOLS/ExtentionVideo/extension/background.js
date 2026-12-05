@@ -608,6 +608,146 @@ async function attachFilesViaChooser(tabId, filePaths) {
   };
 }
 
+// v1.7.0 TURBO: Upload hàng loạt TOÀN BỘ ảnh Tiền kỳ (10-25 ảnh) trong 1 phát gọi CDP DOM.setFileInputFiles
+// tận dụng <input type="file" multiple> sẵn có của Google Flow (~20-30s cho cả tập phim thay vì 11 phút upload lẻ!)
+async function preuploadAssetsBatch(tabId, filePaths) {
+  const uniqueFiles = [...new Set((Array.isArray(filePaths) ? filePaths : []).filter(Boolean))];
+  if (!uniqueFiles.length) return { ok: true, uploaded: 0, skipped: 0 };
+
+  await dbgCmd(tabId, 'DOM.enable', {}).catch(() => {});
+  await sendToContent(tabId, { action: 'closeAddPopoverIfOpen' }).catch(() => {});
+  await sleep(300);
+
+  // Bước 1: Quét danh sách file đã tồn tại trong tab "Tệp tải lên" để bỏ qua (idempotent)
+  const [scanRes] = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: 'MAIN',
+    func: async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+      const findTab = (re) => [...document.querySelectorAll('button, [role="tab"], [role="menuitem"], [role="button"]')].find(b => {
+        const r = b.getBoundingClientRect();
+        return r.width > 12 && r.height > 12 && r.top > 140 && r.top < window.innerHeight - 60 && re.test(norm((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')));
+      });
+      let upTab = findTab(/Tệp tải lên|Uploads/i);
+      if (!upTab) {
+        const addBtn = [...document.querySelectorAll('button, [role="button"]')].find(b =>
+          /Thêm thành phần|Add ingredient|Add frame|Add to prompt/i.test(b.getAttribute('aria-label') || '')
+        );
+        if (addBtn) { addBtn.click(); await sleep(800); upTab = findTab(/Tệp tải lên|Uploads/i); }
+      }
+      if (!upTab) return { existing: [] };
+      upTab.click();
+      await sleep(1600);
+      const found = new Set();
+      const grab = () => {
+        for (const el of document.querySelectorAll('[role="option"]')) {
+          const t = norm(el.innerText || '').toLowerCase();
+          if (t && !/đang tải lên|uploading/i.test(t)) found.add(t);
+        }
+      };
+      grab();
+      const sc = document.querySelector('[role="listbox"]');
+      if (sc && sc.scrollHeight > sc.clientHeight + 20) {
+        for (let y = 0; y <= sc.scrollHeight; y += 300) { sc.scrollTop = y; await sleep(150); grab(); }
+      }
+      return { existing: [...found] };
+    }
+  });
+  const existingTexts = (scanRes && scanRes.result && scanRes.result.existing) || [];
+  const missingFiles = uniqueFiles.filter(fp => {
+    const fn = String(fp).split(/[\\/]/).pop().toLowerCase();
+    const stem = fn.replace(/\.[^.]+$/, '');
+    return !existingTexts.some(t => t.includes(fn) || t.includes(stem));
+  });
+  if (!missingFiles.length) {
+    await sendToContent(tabId, { action: 'closeAddPopoverIfOpen' }).catch(() => {});
+    return { ok: true, uploaded: 0, skipped: uniqueFiles.length, total: uniqueFiles.length };
+  }
+
+  // Bước 2: Bẫy <input type="file">.click() 1 lần và truyền cả mảng missingFiles (multiple:true!)
+  const [trapRes] = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: 'MAIN',
+    func: async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      for (const old of document.querySelectorAll('[data-1studio-caught="1"]')) {
+        old.removeAttribute('data-1studio-caught');
+        if (old.getAttribute('data-1studio-appended') === '1') old.remove();
+      }
+      const origClick = HTMLInputElement.prototype.click;
+      let caught = false;
+      let isMultiple = false;
+      HTMLInputElement.prototype.click = function (...args) {
+        if (this && this.type === 'file') {
+          this.setAttribute('data-1studio-caught', '1');
+          if (!this.isConnected) {
+            this.setAttribute('data-1studio-appended', '1');
+            this.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none;';
+            document.body.appendChild(this);
+          }
+          caught = true;
+          isMultiple = !!this.multiple;
+          return;
+        }
+        return origClick.apply(this, args);
+      };
+      try {
+        const upBtn = [...document.querySelectorAll('button, [role="menuitem"], [role="button"]')].find(b => {
+          const r = b.getBoundingClientRect();
+          if (r.width < 12 || r.height < 12 || r.top < 150) return false;
+          const t = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
+          return /Tải nội dung nghe nhìn lên|Upload media|Upload image|Tải lên/i.test(t) && !/Tệp tải lên/i.test(t);
+        });
+        if (!upBtn) return { ok: false, error: 'no_upload_btn' };
+        upBtn.click();
+        await sleep(300);
+        return { ok: caught, isMultiple };
+      } finally {
+        HTMLInputElement.prototype.click = origClick;
+      }
+    }
+  });
+  const trap = trapRes && trapRes.result;
+  if (!trap || !trap.ok) return { ok: false, error: 'preupload_trap_failed', trap };
+
+  const doc = await dbgCmd(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
+  const q = await dbgCmd(tabId, 'DOM.querySelector', { nodeId: doc.root.nodeId, selector: '[data-1studio-caught="1"]' });
+  if (!q || !q.nodeId) return { ok: false, error: 'preupload_nodeId_0' };
+
+  const toSend = trap.isMultiple ? missingFiles : [missingFiles[0]];
+  await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q.nodeId, files: toSend });
+
+  // Bước 3: Tự bấm "Tôi đồng ý" nếu hiện + chờ sạch hết trạng thái "Đang tải lên" (tối đa 45s cho lô 18 ảnh!)
+  const t0 = Date.now();
+  let uploadingCount = toSend.length;
+  while (Date.now() - t0 < 45000) {
+    await sleep(1500);
+    const [chk] = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => {
+        const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+        const agree = [...document.querySelectorAll('button, [role="button"]')].find(b => {
+          const r = b.getBoundingClientRect();
+          return r.width >= 20 && r.height >= 16 && /^(Tôi đồng ý|I agree|Đồng ý|Agree)$/i.test(norm(b.innerText || ''));
+        });
+        if (agree) { agree.click(); return { clickedAgree: true, uploading: 1 }; }
+        const opts = [...document.querySelectorAll('[role="option"]')];
+        const up = opts.filter(el => /đang tải lên|uploading/i.test(norm(el.innerText || ''))).length;
+        return { clickedAgree: false, totalOpts: opts.length, uploading: up };
+      }
+    }).catch(() => [null]);
+    const r = chk && chk.result;
+    if (r && !r.clickedAgree) {
+      uploadingCount = r.uploading;
+      if (Date.now() - t0 > 5000 && r.uploading === 0 && r.totalOpts >= toSend.length) break;
+    }
+  }
+  await sendToContent(tabId, { action: 'closeAddPopoverIfOpen' }).catch(() => {});
+  return { ok: true, uploaded: toSend.length, skipped: uniqueFiles.length - missingFiles.length, total: uniqueFiles.length, remainingUploading: uploadingCount, elapsedSec: Math.round((Date.now() - t0) / 1000) };
+}
+
 async function trustedFill(tabId, prompt, opts = {}) {
   const mode = opts && opts.mode === 'image' ? 'image' : 'video';
   const aspectRatio = (opts && opts.aspectRatio) || '16:9';
@@ -684,8 +824,21 @@ async function trustedFill(tabId, prompt, opts = {}) {
     await dbgClick(tabId, btn.rect.x, btn.rect.y);
     await sleep(1500);
 
-    // Tín hiệu phụ: Flow xóa composer sau khi nhận lệnh
+    // Tín hiệu phụ: Flow xóa composer sau khi nhận lệnh + kiểm tra cảnh báo khóa/hết tín dụng (Circuit Breaker)
     const st = await sendToContent(tabId, { action: 'composerStatus' }).catch(() => null);
+    const attAfter = await sendToContent(tabId, { action: 'inspectComposerAttachments' }).catch(() => null);
+    const alertJoined = (attAfter && Array.isArray(attAfter.alerts)) ? attAfter.alerts.join(' | ') : '';
+    if (/unusual activity|hoạt động bất thường|quota reached|hết tín dụng|daily limit/i.test(alertJoined)) {
+      const settings = await getSettings();
+      const base = (settings.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/$/, '');
+      await fetch(base + '/hold', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: alertJoined.slice(0, 160), durationSec: 3600 })
+      }).catch(() => {});
+      await handlers.stopQueue().catch(() => {});
+      return { submitted: false, error: 'CIRCUIT_BREAKER_TRIPPED: ' + alertJoined.slice(0, 140) };
+    }
     const cleared = !st || !st.text || !st.text.includes(prompt.slice(0, 30).replace(/\s+/g, ' '));
     return { submitted: true, cleared };
   } finally {
@@ -970,7 +1123,7 @@ async function pullFromBridge(manual) {
   if (batch && batch.command && batch.command.id && batch.command.action) {
     const cmd = batch.command;
     // Nếu có nhiều profile Chrome cùng chạy extension: chỉ profile ĐANG MỞ tab Flow (và khớp projectId nếu có) mới nhận lệnh!
-    const needsTab = ['start', 'stop', 'retry_errors', 'clear', 'inspect_tab', 'reload_tab', 'harvest_videos', 'harvest_images', 'set_mode', 'open_project', 'new_project', 'test_attach'].includes(cmd.action);
+    const needsTab = ['start', 'stop', 'retry_errors', 'clear', 'inspect_tab', 'reload_tab', 'harvest_videos', 'harvest_images', 'set_mode', 'open_project', 'new_project', 'test_attach', 'preupload_assets'].includes(cmd.action);
     const tabsNow = needsTab ? (await chrome.tabs.query({ url: FLOW_TAB_PATTERNS })).filter(t => isFlowUrl(t.url)) : [];
     const reqProj = (cmd.args && cmd.args.projectId) ? String(cmd.args.projectId) : '';
     if (needsTab && tabsNow.length === 0) {
@@ -1088,6 +1241,29 @@ async function pullFromBridge(manual) {
           }
         } else {
           lastInspect = { action: 'test_attach', commandId: cmd.id, error: 'missing_flow_tab_or_files' };
+        }
+      } else if (cmd.action === 'preupload_assets') {
+        const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
+        const ft = (reqProj && tabs.find(t => (t.url || '').includes(reqProj))) || tabs.find(t => isFlowUrl(t.url));
+        const files = (cmd.args && Array.isArray(cmd.args.files)) ? cmd.args.files : [];
+        if (ft && files.length) {
+          try {
+            if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
+            await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
+            await sleep(500);
+            await dbgAttach(ft.id);
+            try {
+              await sleep(900);
+              const preRes = await preuploadAssetsBatch(ft.id, files);
+              lastInspect = { action: 'preupload_assets', commandId: cmd.id, tabUrl: ft.url, result: preRes };
+            } finally {
+              await dbgDetach(ft.id);
+            }
+          } catch (e) {
+            lastInspect = { action: 'preupload_assets', commandId: cmd.id, error: e.message };
+          }
+        } else {
+          lastInspect = { action: 'preupload_assets', commandId: cmd.id, error: 'missing_flow_tab_or_files' };
         }
       } else if (cmd.action === 'harvest_videos') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
@@ -1282,13 +1458,27 @@ async function pullFromBridge(manual) {
     reportStateToBridge().catch(() => {});
   }
 
-  if (!batch || batch.empty || !Array.isArray(batch.prompts) || !batch.prompts.length) {
+  // v1.7.0 Dual-Profile Turbo: ưu tiên chọn đúng batch dành riêng cho projectId đang mở trong Profile Chrome này!
+  const flowTabsHere = (await chrome.tabs.query({ url: FLOW_TAB_PATTERNS })).filter(t => isFlowUrl(t.url));
+  let matchedBatch = null;
+  if (batch && batch.batchesByProject && typeof batch.batchesByProject === 'object') {
+    for (const [pid, projBatch] of Object.entries(batch.batchesByProject)) {
+      if (flowTabsHere.some(t => (t.url || '').includes(pid))) {
+        matchedBatch = projBatch;
+        break;
+      }
+    }
+  }
+  if (!matchedBatch && batch && !batch.empty && Array.isArray(batch.prompts) && batch.prompts.length) {
+    matchedBatch = batch;
+  }
+  if (!matchedBatch || !Array.isArray(matchedBatch.prompts) || !matchedBatch.prompts.length) {
     return { success: true, imported: false, reason: 'chưa có kịch bản chờ' };
   }
+  batch = matchedBatch;
 
   // Nếu có nhiều profile Chrome cùng poll :8765: CHỈ profile ĐANG MỞ tab Flow (và khớp batch.projectId nếu có) mới được nhận batch!
   if (!manual) {
-    const flowTabsHere = (await chrome.tabs.query({ url: FLOW_TAB_PATTERNS })).filter(t => isFlowUrl(t.url));
     if (flowTabsHere.length === 0) {
       return { success: true, imported: false, reason: 'skip_batch_no_flow_tab_in_this_profile' };
     }
