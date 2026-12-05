@@ -72,6 +72,11 @@ PROJECTS/flow-pilot-ep01/playwright-runs/
 PROJECTS/flow-pilot-ep01/reference/
 PROJECTS/flow-pilot-ep01/output/*.mp4
 PROJECTS/flow-pilot-ep01/output/qc_frames/
+PROJECTS/bruno-ep01-full-3min/clips/
+PROJECTS/bruno-ep01-full-3min/post_work/
+PROJECTS/bruno-ep01-full-3min/output/*.mp4
+PROJECTS/bruno-ep01-full-3min/output/qc_frames/
+PROJECTS/bruno-ep01-full-3min/_batches/
 
 # Large Binary Archives & Installers
 *.ipa

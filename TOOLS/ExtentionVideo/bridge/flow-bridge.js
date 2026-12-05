@@ -120,6 +120,8 @@ function makeBatch(prompts, delaySeconds, autoStart, opts = {}) {
     mode,
     aspectRatio: (opts && opts.aspectRatio) || '16:9',
     labelPrefix: (opts && opts.labelPrefix) || (mode === 'image' ? 'ASSET' : 'SHOT'),
+    labels: (opts && Array.isArray(opts.labels)) ? opts.labels : undefined,
+    projectId: (opts && opts.projectId) ? String(opts.projectId) : undefined,
     prompts: prompts.map(p => p.trim()),
     delaySeconds: Number.isFinite(delaySeconds) ? Math.max(minDelay, delaySeconds) : undefined,
     autoStart: !!autoStart,
@@ -286,6 +288,8 @@ const server = http.createServer((req, res) => {
             mode: data.mode,
             aspectRatio: data.aspectRatio,
             labelPrefix: data.labelPrefix,
+            labels: data.labels,
+            projectId: data.projectId,
             projectDir: data.projectDir,
             preprodLockPath: data.preprodLockPath,
             allowDraftT2v: data.allowDraftT2v

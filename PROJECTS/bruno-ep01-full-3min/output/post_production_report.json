@@ -1,0 +1,174 @@
+{
+  "ok": true,
+  "standard": "1STUDIO_FULL_3MIN_POSTPROD_V2 (AF-ERR-67 / AF-ERR-83..87 / ENG-ERR-86..88)",
+  "shotsVerified": 25,
+  "clipsUsed": [
+    {
+      "orig": "SHOT_001.mp4",
+      "shotNum": 1,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_002.mp4",
+      "shotNum": 2,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_003.mp4",
+      "shotNum": 3,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_004.mp4",
+      "shotNum": 4,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_005.mp4",
+      "shotNum": 5,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_006.mp4",
+      "shotNum": 6,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_007.mp4",
+      "shotNum": 7,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_008.mp4",
+      "shotNum": 8,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_009.mp4",
+      "shotNum": 9,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_010.mp4",
+      "shotNum": 10,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_011.mp4",
+      "shotNum": 11,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_012.mp4",
+      "shotNum": 12,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_013.mp4",
+      "shotNum": 13,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_014.mp4",
+      "shotNum": 14,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_015.mp4",
+      "shotNum": 15,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_016.mp4",
+      "shotNum": 16,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_017.mp4",
+      "shotNum": 17,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_018.mp4",
+      "shotNum": 18,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_019.mp4",
+      "shotNum": 19,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_020.mp4",
+      "shotNum": 20,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_021.mp4",
+      "shotNum": 21,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_022.mp4",
+      "shotNum": 22,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_023.mp4",
+      "shotNum": 23,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_024.mp4",
+      "shotNum": 24,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_025.mp4",
+      "shotNum": 25,
+      "trimmedDurSec": 7.63
+    }
+  ],
+  "actDurationsSec": {
+    "act1Cabin": 59.25,
+    "act2Forest": 66.63,
+    "act3Finale": 59.25
+  },
+  "actBoundariesSec": {
+    "act1ToAct2Dissolve": 58.93,
+    "act2ToAct3Dissolve": 124.9
+  },
+  "outputMaster": "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\BRUNO_AND_THE_PIPS_EP01_FULL_3MIN_1080p.mp4",
+  "qcContactSheet": "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\QC_MASTER_3MIN_12FRAMES.jpg",
+  "masterMetadata": {
+    "durationSec": 183.83,
+    "durationFormatted": "3m 04s",
+    "resolution": "1920x1080",
+    "fps": "24/1",
+    "avgFps": "24/1",
+    "pixFmt": "yuv420p",
+    "colorSpace": "bt709",
+    "sampleRate": 48000,
+    "audioBitrateKbps": 256,
+    "sizeMB": 191.72,
+    "loudnessIntegratedLUFS": -14.07,
+    "loudnessTruePeakDBTP": -1.21,
+    "loudnessLRA": 6.5,
+    "fullStreamDecodeExit": 0,
+    "fullStreamDecodeOk": true
+  },
+  "qcFrames": [
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_01_7.7s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_02_23.0s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_03_38.3s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_04_53.6s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_05_68.9s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_06_84.3s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_07_99.6s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_08_114.9s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_09_130.2s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_10_145.5s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_11_160.9s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\output\\qc_frames\\qc_12_176.2s.jpg"
+  ]
+}

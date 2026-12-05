@@ -254,6 +254,8 @@ async function cmdPush(flags) {
     mode,
     aspectRatio: flags.ratio || '16:9',
     labelPrefix: flags.prefix || (mode === 'image' ? 'ASSET' : 'SHOT'),
+    labels: flags.labels ? String(flags.labels).split(',').map(s => s.trim()).filter(Boolean) : undefined,
+    projectId: flags['project-id'] ? String(flags['project-id']) : undefined,
     projectDir,
     allowDraftT2v
   };
@@ -281,6 +283,11 @@ async function cmdControl(action, flags) {
   if (flags && flags.mode) args.mode = flags.mode;
   if (flags && flags.ratio) args.aspectRatio = flags.ratio;
   if (flags && flags['save-dir']) args.saveDir = path.resolve(flags['save-dir']);
+  if (flags && flags['exclude-file']) {
+    const rawEx = fs.readFileSync(path.resolve(flags['exclude-file']), 'utf8').replace(/^\uFEFF/, '');
+    const parsedEx = JSON.parse(rawEx);
+    args.excludeSrcs = Array.isArray(parsedEx) ? parsedEx : (parsedEx.allSrcs || []);
+  }
   if (Object.keys(args).length) body.args = args;
   const res = await reqJson('POST', '/command', body);
   console.log(JSON.stringify(res, null, 2));

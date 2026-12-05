@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "1.0.0",
+  "standard": "1STUDIO_PREPROD_6_PACK_GATE (AF-ERR-85 / AF-ERR-86 / ENG-ERR-87)",
+  "episodeTitle": "BRUNO & THE PIPS — Tập 01 (Full 3 Phút): Cây Đũa Phép Phản Chủ",
+  "lockStatus": "LOCKED",
+  "approvedBy": "Chủ tịch Tony (/goal)",
+  "approvedAt": "2026-12-05T16:34:00+07:00",
+  "runtimePlan": {
+    "targetDurationSec": 180,
+    "clipDurationSec": 8,
+    "effectiveClipSec": 7.35,
+    "expectedShots": 25,
+    "minFlowDelaySec": 90,
+    "maxBatchSize": 5
+  },
+  "characters": [
+    {
+      "id": "bruno",
+      "name": "Bruno (Gấu Kiểm Lâm)",
+      "visualAnchor": "a huge chunky chestnut-brown 3D cartoon bear with fluffy fur, tan snout, bushy eyebrows, a green ranger neck bandana, a brown leather utility belt with brass buckle, and dark-brown leather ranger boots",
+      "voiceAnchor": "deep gruff playful male Vietnamese cartoon voice",
+      "requiredPacks": [
+        "turnaround_360",
+        "expressions",
+        "wardrobe_footwear_props"
+      ]
+    },
+    {
+      "id": "the_pips",
+      "name": "The Pips (5 Chú Sóc Xanh)",
+      "visualAnchor": "five tiny plump teal-blue 3D cartoon forest rodents with cream-white bellies, bright yellow eyes, buck-toothed grins, tiny red bandana wristbands, and miniature woven bark sandals",
+      "voiceAnchor": "squeaky mischievous high-pitched Vietnamese cartoon voices",
+      "requiredPacks": [
+        "turnaround_360",
+        "expressions",
+        "wardrobe_footwear_props"
+      ]
+    }
+  ],
+  "backgrounds": [
+    {
+      "id": "ranger_cabin",
+      "name": "Nhà Gỗ Kiểm Lâm (Ranger Cabin)",
+      "spatialAnchors": [
+        "Left wall green-curtained forest windows with morning sunbeams",
+        "Central honey-oak wooden dining table with wooden fruit bowl",
+        "Back wall gray stone fireplace with hanging lantern",
+        "Right corner iron-bound wooden treasure chest beside wooden staircase",
+        "Entry door area with straw broom and wooden chair"
+      ],
+      "requiredAngles": [
+        "establishing_3_4",
+        "reverse_180",
+        "side_left_right",
+        "high_angle",
+        "detail_closeup"
+      ]
+    },
+    {
+      "id": "pine_clearing",
+      "name": "Bãi Cỏ Rừng Thông (Pine Forest Clearing)",
+      "spatialAnchors": [
+        "Far-left background wooden ranger cabin porch silhouette",
+        "Central sunlit dirt trail through golden wildflower grass",
+        "Right foreground mossy fallen pine log",
+        "Left midground large smooth gray boulder",
+        "Surrounding tall golden-lit pine tree ring"
+      ],
+      "requiredAngles": [
+        "establishing_3_4",
+        "reverse_180",
+        "side_left_right",
+        "high_angle",
+        "detail_closeup"
+      ]
+    }
+  ],
+  "props": [
+    { "id": "magic_wand", "name": "Gnarled wooden magic wand with glowing amber crystal tip" },
+    { "id": "treasure_chest", "name": "Iron-bound wooden treasure chest" },
+    { "id": "honey_cake", "name": "Tall glazed honey cake" },
+    { "id": "blue_barrels", "name": "Five tiny blue wooden barrels" },
+    { "id": "pink_star_ball", "name": "Giant pink rubber ball covered in yellow stars" }
+  ],
+  "lookdevActs": [
+    "act1_cabin_morning",
+    "act2_clearing_midday",
+    "act3_climax_goldenhour"
+  ],
+  "audioBible": {
+    "docPath": "assets/audio_bible/AUDIO_BIBLE_EP01.md",
+    "voiceCastLocked": true,
+    "musicMotifLocked": true,
+    "localPostProdOnly": true
+  }
+}

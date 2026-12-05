@@ -1,0 +1,489 @@
+{
+  "updatedAt": "2026-12-05T11:00:56.502Z",
+  "batches": [
+    {
+      "batchName": "batch_01",
+      "ts": "2026-12-05T09:55:14.302Z",
+      "tabUrl": "https://flow.google.com/project/e5e14018-c59c-4ffb-991a-548e62c2d411",
+      "queue": {
+        "batchId": "q1796463642340",
+        "running": false,
+        "mediaMode": "video",
+        "aspectRatio": "16:9",
+        "delaySeconds": 95,
+        "tabId": 1123141738,
+        "counts": {
+          "total": 5,
+          "pending": 0,
+          "submitting": 0,
+          "sent": 0,
+          "error": 5
+        },
+        "items": [
+          {
+            "id": 0,
+            "label": "SHOT_001",
+            "status": "error",
+            "error": "Click vào composer nhưng focus không vào (tọa độ lệch?). Thử lại hoặc cài inputSelector."
+          },
+          {
+            "id": 1,
+            "label": "SHOT_002",
+            "status": "error",
+            "error": "Click vào composer nhưng focus không vào (tọa độ lệch?). Thử lại hoặc cài inputSelector."
+          },
+          {
+            "id": 2,
+            "label": "SHOT_003",
+            "status": "error",
+            "error": "Click vào composer nhưng focus không vào (tọa độ lệch?). Thử lại hoặc cài inputSelector."
+          },
+          {
+            "id": 3,
+            "label": "SHOT_004",
+            "status": "error",
+            "error": "Click vào composer nhưng focus không vào (tọa độ lệch?). Thử lại hoặc cài inputSelector."
+          },
+          {
+            "id": 4,
+            "label": "SHOT_005",
+            "status": "error",
+            "error": "Click vào composer nhưng focus không vào (tọa độ lệch?). Thử lại hoặc cài inputSelector."
+          }
+        ]
+      },
+      "newFound": 0,
+      "savedCount": 0
+    },
+    {
+      "batchName": "batch_01",
+      "ts": "2026-12-05T09:58:56.722Z",
+      "tabUrl": "https://flow.google.com/project/7f7de031-931a-4b20-b497-7ade080761ae",
+      "queue": {
+        "batchId": "q1796463883468",
+        "running": false,
+        "mediaMode": "video",
+        "aspectRatio": "16:9",
+        "delaySeconds": 95,
+        "tabId": 1123141581,
+        "counts": {
+          "total": 5,
+          "pending": 0,
+          "submitting": 0,
+          "sent": 5,
+          "error": 0
+        },
+        "items": [
+          {
+            "id": 0,
+            "label": "SHOT_001",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 1,
+            "label": "SHOT_002",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 2,
+            "label": "SHOT_003",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 3,
+            "label": "SHOT_004",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 4,
+            "label": "SHOT_005",
+            "status": "sent",
+            "error": null
+          }
+        ]
+      },
+      "newFound": 5,
+      "savedCount": 5
+    },
+    {
+      "batchName": "batch_02",
+      "ts": "2026-12-05T10:09:47.482Z",
+      "tabUrl": "https://flow.google.com/project/7f7de031-931a-4b20-b497-7ade080761ae",
+      "queue": {
+        "batchId": "q1796464783599",
+        "running": false,
+        "mediaMode": "video",
+        "aspectRatio": "16:9",
+        "delaySeconds": 95,
+        "tabId": 1123141581,
+        "counts": {
+          "total": 5,
+          "pending": 0,
+          "submitting": 0,
+          "sent": 5,
+          "error": 0
+        },
+        "items": [
+          {
+            "id": 0,
+            "label": "SHOT_006",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 1,
+            "label": "SHOT_007",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 2,
+            "label": "SHOT_008",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 3,
+            "label": "SHOT_009",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 4,
+            "label": "SHOT_010",
+            "status": "sent",
+            "error": null
+          }
+        ]
+      },
+      "newFound": 5,
+      "savedCount": 5
+    },
+    {
+      "batchName": "batch_02",
+      "ts": "2026-12-05T10:15:54.190Z",
+      "tabUrl": "https://flow.google.com/project/7f7de031-931a-4b20-b497-7ade080761ae",
+      "queue": {
+        "batchId": "q1796464783599",
+        "running": false,
+        "mediaMode": "video",
+        "aspectRatio": "16:9",
+        "delaySeconds": 95,
+        "tabId": 1123141581,
+        "counts": {
+          "total": 5,
+          "pending": 0,
+          "submitting": 0,
+          "sent": 5,
+          "error": 0
+        },
+        "items": [
+          {
+            "id": 0,
+            "label": "SHOT_006",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 1,
+            "label": "SHOT_007",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 2,
+            "label": "SHOT_008",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 3,
+            "label": "SHOT_009",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 4,
+            "label": "SHOT_010",
+            "status": "sent",
+            "error": null
+          }
+        ]
+      },
+      "savedCount": 0
+    },
+    {
+      "batchName": "batch_02_rest",
+      "ts": "2026-12-05T10:20:00.104Z",
+      "tabUrl": "https://flow.google.com/project/7f7de031-931a-4b20-b497-7ade080761ae",
+      "queue": {
+        "batchId": "q1796464783599",
+        "running": false,
+        "mediaMode": "video",
+        "aspectRatio": "16:9",
+        "delaySeconds": 95,
+        "tabId": 1123141581,
+        "counts": {
+          "total": 5,
+          "pending": 0,
+          "submitting": 0,
+          "sent": 5,
+          "error": 0
+        },
+        "items": [
+          {
+            "id": 0,
+            "label": "SHOT_006",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 1,
+            "label": "SHOT_007",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 2,
+            "label": "SHOT_008",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 3,
+            "label": "SHOT_009",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 4,
+            "label": "SHOT_010",
+            "status": "sent",
+            "error": null
+          }
+        ]
+      },
+      "newFound": 6,
+      "savedCount": 6
+    },
+    {
+      "batchName": "batch_03",
+      "ts": "2026-12-05T10:31:27.144Z",
+      "tabUrl": "https://flow.google.com/project/7f7de031-931a-4b20-b497-7ade080761ae",
+      "queue": {
+        "batchId": "q1796466044805",
+        "running": false,
+        "mediaMode": "video",
+        "aspectRatio": "16:9",
+        "delaySeconds": 95,
+        "tabId": 1123141581,
+        "counts": {
+          "total": 5,
+          "pending": 0,
+          "submitting": 0,
+          "sent": 5,
+          "error": 0
+        },
+        "items": [
+          {
+            "id": 0,
+            "label": "SHOT_011",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 1,
+            "label": "SHOT_012",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 2,
+            "label": "SHOT_013",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 3,
+            "label": "SHOT_014",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 4,
+            "label": "SHOT_015",
+            "status": "sent",
+            "error": null
+          }
+        ]
+      },
+      "newFound": 5,
+      "savedCount": 5
+    },
+    {
+      "batchName": "batch_04",
+      "ts": "2026-12-05T10:44:16.621Z",
+      "tabUrl": "https://flow.google.com/project/7f7de031-931a-4b20-b497-7ade080761ae",
+      "queue": {
+        "batchId": "q1796466734816",
+        "running": false,
+        "mediaMode": "video",
+        "aspectRatio": "16:9",
+        "delaySeconds": 95,
+        "tabId": 1123141581,
+        "counts": {
+          "total": 5,
+          "pending": 0,
+          "submitting": 0,
+          "sent": 5,
+          "error": 0
+        },
+        "items": [
+          {
+            "id": 0,
+            "label": "SHOT_016",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 1,
+            "label": "SHOT_017",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 2,
+            "label": "SHOT_018",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 3,
+            "label": "SHOT_019",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 4,
+            "label": "SHOT_020",
+            "status": "sent",
+            "error": null
+          }
+        ]
+      },
+      "savedCount": 0
+    },
+    {
+      "batchName": "batch_04",
+      "ts": "2026-12-05T10:48:41.938Z",
+      "tabUrl": "https://flow.google.com/project/7f7de031-931a-4b20-b497-7ade080761ae",
+      "queue": {
+        "batchId": "q1796466734816",
+        "running": false,
+        "mediaMode": "video",
+        "aspectRatio": "16:9",
+        "delaySeconds": 95,
+        "tabId": 1123141581,
+        "counts": {
+          "total": 5,
+          "pending": 0,
+          "submitting": 0,
+          "sent": 5,
+          "error": 0
+        },
+        "items": [
+          {
+            "id": 0,
+            "label": "SHOT_016",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 1,
+            "label": "SHOT_017",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 2,
+            "label": "SHOT_018",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 3,
+            "label": "SHOT_019",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 4,
+            "label": "SHOT_020",
+            "status": "sent",
+            "error": null
+          }
+        ]
+      },
+      "newFound": 5,
+      "savedCount": 5
+    },
+    {
+      "batchName": "batch_05",
+      "ts": "2026-12-05T11:00:56.502Z",
+      "tabUrl": "https://flow.google.com/project/7f7de031-931a-4b20-b497-7ade080761ae",
+      "queue": {
+        "batchId": "q1796467815159",
+        "running": false,
+        "mediaMode": "video",
+        "aspectRatio": "16:9",
+        "delaySeconds": 95,
+        "tabId": 1123141581,
+        "counts": {
+          "total": 5,
+          "pending": 0,
+          "submitting": 0,
+          "sent": 5,
+          "error": 0
+        },
+        "items": [
+          {
+            "id": 0,
+            "label": "SHOT_021",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 1,
+            "label": "SHOT_022",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 2,
+            "label": "SHOT_023",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 3,
+            "label": "SHOT_024",
+            "status": "sent",
+            "error": null
+          },
+          {
+            "id": 4,
+            "label": "SHOT_025",
+            "status": "sent",
+            "error": null
+          }
+        ]
+      },
+      "newFound": 5,
+      "savedCount": 5
+    }
+  ]
+}

@@ -154,11 +154,11 @@ async function setQueue(queue) {
   reportStateToBridge(queue).catch(() => {});
 }
 
-function buildQueueItems(prompts, labelPrefix = 'SHOT') {
+function buildQueueItems(prompts, labelPrefix = 'SHOT', customLabels = null) {
   const safePrefix = String(labelPrefix || 'SHOT').replace(/[^A-Za-z0-9_-]/g, '') || 'SHOT';
   return prompts.map((p, i) => ({
     id: i,
-    label: `${safePrefix}_${String(i + 1).padStart(3, '0')}`,
+    label: (Array.isArray(customLabels) && customLabels[i]) ? String(customLabels[i]).trim() : `${safePrefix}_${String(i + 1).padStart(3, '0')}`,
     prompt: String(p).trim(),
     status: 'pending'
   }));
@@ -173,8 +173,9 @@ async function replaceQueue(prompts, delaySeconds, opts = {}) {
   const mediaMode = opts && opts.mode === 'image' ? 'image' : 'video';
   const aspectRatio = (opts && opts.aspectRatio) || '16:9';
   const labelPrefix = (opts && opts.labelPrefix) || (mediaMode === 'image' ? 'ASSET' : 'SHOT');
+  const customLabels = (opts && Array.isArray(opts.labels)) ? opts.labels : null;
   const queue = {
-    items: buildQueueItems(prompts, labelPrefix),
+    items: buildQueueItems(prompts, labelPrefix, customLabels),
     index: 0,
     running: false,
     mediaMode,
@@ -642,11 +643,15 @@ async function pullFromBridge(manual) {
   // Xử lý lệnh điều khiển từ xa từ 1STUDIO Agent
   if (batch && batch.command && batch.command.id && batch.command.action) {
     const cmd = batch.command;
-    // Nếu có nhiều profile Chrome cùng chạy extension: chỉ profile ĐANG MỞ tab Flow mới nhận lệnh tác động tab
-    const needsTab = ['inspect_tab', 'reload_tab', 'harvest_videos', 'harvest_images', 'set_mode'].includes(cmd.action);
+    // Nếu có nhiều profile Chrome cùng chạy extension: chỉ profile ĐANG MỞ tab Flow (và khớp projectId nếu có) mới nhận lệnh!
+    const needsTab = ['start', 'stop', 'retry_errors', 'clear', 'inspect_tab', 'reload_tab', 'harvest_videos', 'harvest_images', 'set_mode', 'open_project'].includes(cmd.action);
     const tabsNow = needsTab ? (await chrome.tabs.query({ url: FLOW_TAB_PATTERNS })).filter(t => isFlowUrl(t.url)) : [];
+    const reqProj = (cmd.args && cmd.args.projectId) ? String(cmd.args.projectId) : '';
     if (needsTab && tabsNow.length === 0) {
       return { success: true, imported: false, reason: 'skip_tab_cmd_no_flow_tab_in_this_profile' };
+    }
+    if (reqProj && !tabsNow.some(t => (t.url || '').includes(reqProj))) {
+      return { success: true, imported: false, reason: 'skip_tab_cmd_wrong_project_profile' };
     }
     try {
       await fetch(base + '/ack', {
@@ -680,28 +685,38 @@ async function pullFromBridge(manual) {
       } else if (cmd.action === 'open_project') {
         const targetUrl = (cmd.args && cmd.args.url) || FLOW_URL;
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        let ft = tabs.find(t => t.url && t.url.startsWith(targetUrl));
+        let ft = tabs.find(t => isFlowUrl(t.url));
         if (!ft) {
           ft = await chrome.tabs.create({ url: targetUrl, active: true });
           await waitTabComplete(ft.id);
           await sleep(4000);
         } else {
           if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
-          await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
+          if (ft.url !== targetUrl) {
+            await chrome.tabs.update(ft.id, { url: targetUrl, active: true });
+            await waitTabComplete(ft.id);
+            await sleep(4000);
+          } else {
+            await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
+          }
         }
-        lastInspect = { action: 'open_project', tabId: ft.id, url: ft.url || targetUrl };
+        const refreshed = await chrome.tabs.get(ft.id).catch(() => ft);
+        lastInspect = { action: 'open_project', tabId: ft.id, url: refreshed.url || targetUrl };
       } else if (cmd.action === 'harvest_videos') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        const ft = tabs.find(t => isFlowUrl(t.url));
+        const ft = (reqProj && tabs.find(t => (t.url || '').includes(reqProj))) || tabs.find(t => isFlowUrl(t.url));
         if (ft) {
           try {
             if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
             await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
           } catch {}
           await sleep(800);
-          // 1. Trinh sát URL & nhãn SHOT từ content.js (có thể kèm fetch trong tab hoặc tải từ background)
-          const scan = await sendToContent(ft.id, { action: 'scanVideos' }, 90000).catch(err => ({ error: err.message }));
+          // 1. Trinh sát URL & nhãn SHOT từ content.js (có thể truyền excludeSrcs & maxCards để chỉ mở 6-8 thẻ mới nhất trên đỉnh lưới!)
+          const excludeSet = new Set((cmd.args && Array.isArray(cmd.args.excludeSrcs)) ? cmd.args.excludeSrcs : []);
+          const maxCards = Number((cmd.args && cmd.args.maxCards) || 8);
+          const scan = await sendToContent(ft.id, { action: 'scanVideos', maxCards }, 90000).catch(err => ({ error: err.message }));
           if (scan && Array.isArray(scan.videos)) {
+            const targetVideos = excludeSet.size ? scan.videos.filter(v => !excludeSet.has(v.src)) : scan.videos;
             const saved = [];
             const errors = [];
             const capturedMedia = new Map(); // origUrl -> { finalUrl, contentType }
@@ -732,9 +747,11 @@ async function pullFromBridge(manual) {
               attached = true;
               chrome.debugger.onEvent.addListener(onDbgEvent);
               await dbgCmd(ft.id, 'Network.enable', {});
-              // Bắn no-cors probe cho tất cả URL video tìm được để Chrome theo 302 redirect và lộ signed URL
-              await sendToContent(ft.id, { action: 'probeMediaRedirects', urls: scan.videos.map(v => v.src) }, 45000).catch(() => {});
-              await sleep(1200);
+              // Bắn no-cors probe cho các URL video cần tải để Chrome theo 302 redirect và lộ signed URL
+              if (targetVideos.length) {
+                await sendToContent(ft.id, { action: 'probeMediaRedirects', urls: targetVideos.map(v => v.src) }, 60000).catch(() => {});
+                await sleep(1400);
+              }
             } catch (dbgErr) {
               errors.push({ filename: '_debugger', error: dbgErr.message });
             } finally {
@@ -742,10 +759,10 @@ async function pullFromBridge(manual) {
               if (attached) await dbgDetach(ft.id);
             }
 
-            // Tải từng video bằng Node.js (/download-url — 0 giới hạn CORS!) từ signed URL vừa bắt được
-            for (let idx = 0; idx < scan.videos.length; idx++) {
-              const v = scan.videos[idx];
-              const fname = v.filename || `RAW_${String(idx + 1).padStart(3, '0')}.mp4`;
+            // Tải từng video mới bằng Node.js (/download-url — 0 giới hạn CORS!) từ signed URL vừa bắt được
+            for (let idx = 0; idx < targetVideos.length; idx++) {
+              const v = targetVideos[idx];
+              const fname = `RAW_${String(idx + 1).padStart(3, '0')}.mp4`;
               const mapped = capturedMedia.get(v.src);
               const dlUrl = (mapped && mapped.finalUrl) || v.src;
               try {
@@ -761,15 +778,18 @@ async function pullFromBridge(manual) {
                 });
                 const uj = await up.json();
                 if (!up.ok) throw new Error(uj.error || 'download-url lỗi');
-                saved.push({ filename: uj.filename, bytes: uj.bytes, contentType: uj.contentType, shot: v.shot || null });
+                saved.push({ filename: uj.filename, bytes: uj.bytes, contentType: uj.contentType, src: v.src, shot: v.shot || null });
               } catch (err) {
-                errors.push({ filename: fname, error: err.message, mapped: !!(mapped && mapped.finalUrl), dlPreview: dlUrl.slice(0, 90) });
+                errors.push({ filename: fname, error: err.message, src: v.src, mapped: !!(mapped && mapped.finalUrl), dlPreview: dlUrl.slice(0, 90) });
               }
             }
             lastInspect = {
               action: 'harvest_videos',
+              commandId: cmd.id,
               tabUrl: ft.url,
               totalFound: scan.videos.length,
+              newFound: targetVideos.length,
+              allSrcs: scan.videos.map(v => v.src),
               capturedRedirects: capturedMedia.size,
               saved,
               errors,
@@ -777,7 +797,7 @@ async function pullFromBridge(manual) {
               debug: scan.debug || null
             };
           } else {
-            lastInspect = { action: 'harvest_videos', tabUrl: ft.url, scan };
+            lastInspect = { action: 'harvest_videos', commandId: cmd.id, tabUrl: ft.url, scan };
           }
         } else {
           lastInspect = { action: 'harvest_videos', error: 'no_flow_tab' };
@@ -879,6 +899,17 @@ async function pullFromBridge(manual) {
     return { success: true, imported: false, reason: 'chưa có kịch bản chờ' };
   }
 
+  // Nếu có nhiều profile Chrome cùng poll :8765: CHỈ profile ĐANG MỞ tab Flow (và khớp batch.projectId nếu có) mới được nhận batch!
+  if (!manual) {
+    const flowTabsHere = (await chrome.tabs.query({ url: FLOW_TAB_PATTERNS })).filter(t => isFlowUrl(t.url));
+    if (flowTabsHere.length === 0) {
+      return { success: true, imported: false, reason: 'skip_batch_no_flow_tab_in_this_profile' };
+    }
+    if (batch.projectId && !flowTabsHere.some(t => (t.url || '').includes(String(batch.projectId)))) {
+      return { success: true, imported: false, reason: 'skip_batch_wrong_project_profile' };
+    }
+  }
+
   const existing = await getQueue();
   if (existing && existing.running) {
     // Không đè queue đang chạy — batch nằm lại bridge, vòng poll sau (khi xong) sẽ nhận
@@ -888,7 +919,8 @@ async function pullFromBridge(manual) {
   const queue = await withLock(() => replaceQueue(batch.prompts, batch.delaySeconds, {
     mode: batch.mode,
     aspectRatio: batch.aspectRatio,
-    labelPrefix: batch.labelPrefix
+    labelPrefix: batch.labelPrefix,
+    labels: batch.labels
   }));
   try {
     await fetch(base + '/ack', {

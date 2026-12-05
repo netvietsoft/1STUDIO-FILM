@@ -8,9 +8,9 @@
 // trên trang (dễ trúng "New project"/"play_arrow" của video cũ).
 
 (() => {
-  // Guard: file có thể bị inject lần 2 qua chrome.scripting.executeScript (retry của background)
-  if (window.__claudeFlowInjected) return;
-  window.__claudeFlowInjected = true;
+  // Guard theo version: cho phép tự động nâng cấp nóng content.js mà không cần reload tab!
+  if (window.__claudeFlowVersion === '1.5.6') return;
+  window.__claudeFlowVersion = '1.5.6';
 
   // Từ khóa mạnh: gần như chắc chắn là nút gửi — được phép match ở phạm vi cả trang.
   // 'submit' KHÔNG nằm đây: Google hay có dialog "Submit feedback" → chỉ cho match gần ô nhập.
@@ -615,7 +615,8 @@
     },
 
     // Quét toàn bộ video đã render trong trang dự án Google Flow (kể cả thẻ preview <img> cần click/mở để lộ <video src>)
-    async scanVideos() {
+    async scanVideos(request) {
+      const maxCards = Number((request && request.maxCards) || 8);
       const SHOT_HINTS = [
         ['SHOT_001', /SHOT_001|Hô biến|Đũa phép xịn|wooden chest/i],
         ['SHOT_002', /SHOT_002|Ái chà|Bánh mật ong|green apple|honey cake/i],
@@ -659,81 +660,88 @@
         await new Promise(r => setTimeout(r, 1500));
       }
 
+      const scanDeadline = Date.now() + 35000;
+      const topOnly = maxCards <= 12;
+
+      // Đảm bảo không bị mở modal chi tiết cũ che lưới
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+      await new Promise(r => setTimeout(r, 200));
+
       collectVideos();
 
-      // Cuộn toàn bộ container cuộn được xuống hết đáy để nạp đủ mọi thẻ video (9-10+ cảnh)
+      // Với thu theo lô (maxCards <= 12): chỉ quét đỉnh lưới (y = 0..1400) nơi chứa 6-10 clip mới nhất (< 2 giây!)
       const scrollables = [document.scrollingElement, ...document.querySelectorAll('main, div')]
         .filter(el => el && el.scrollHeight > el.clientHeight + 120)
-        .slice(0, 6);
-      const cardImgsSet = new Set();
+        .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight))
+        .slice(0, 1);
+      const cardImgsBySrc = new Map();
       const grabImgs = () => {
         for (const img of document.querySelectorAll('img')) {
           const r = img.getBoundingClientRect();
-          if (r.width >= 120 && r.height >= 70 && !/googleusercontent\.com\/a\//.test(img.src || '')) {
-            cardImgsSet.add(img);
+          const s = img.src || '';
+          if (r.width >= 120 && r.height >= 70 && s && !/googleusercontent\.com\/a\//.test(s) && !cardImgsBySrc.has(s)) {
+            cardImgsBySrc.set(s, img);
           }
         }
         collectVideos();
       };
-      grabImgs();
       for (const sc of scrollables) {
-        const max = Math.min(sc.scrollHeight, 5000);
-        for (let y = 0; y <= max; y += 450) {
+        sc.scrollTop = 0;
+        await new Promise(r => setTimeout(r, 200));
+        grabImgs();
+        const max = topOnly ? Math.min(sc.scrollHeight, 1400) : Math.min(sc.scrollHeight, 12000);
+        for (let y = 450; y <= max && Date.now() < scanDeadline; y += 450) {
           sc.scrollTop = y;
-          await new Promise(r => setTimeout(r, 350));
+          await new Promise(r => setTimeout(r, 180));
           grabImgs();
         }
         sc.scrollTop = 0;
-        await new Promise(r => setTimeout(r, 300));
+        await new Promise(r => setTimeout(r, 200));
       }
-      const cardImgs = [...cardImgsSet];
+      if (!scrollables.length) grabImgs();
+      const cardImgs = [...cardImgsBySrc.values()];
 
-      const cardSummaries = cardImgs.slice(0, 20).map(img => {
+      const cardSummaries = cardImgs.slice(0, 10).map(img => {
         const r = img.getBoundingClientRect();
-        let parent = img.parentElement;
-        let txt = img.alt || '';
-        for (let d = 0; d < 5 && parent; d++) {
-          const t = norm(parent.innerText || '');
-          if (t.length > txt.length && t.length < 600) txt = t;
-          parent = parent.parentElement;
-        }
         return {
           src: (img.src || '').slice(0, 140),
           alt: (img.alt || '').slice(0, 80),
           w: Math.round(r.width),
           h: Math.round(r.height),
           x: Math.round(r.x),
-          y: Math.round(r.y),
-          txt: txt.slice(0, 140)
+          y: Math.round(r.y)
         };
       });
 
-      // Hover từng card để mount <video> thật
-      for (const img of cardImgs.slice(0, 20)) {
+      // Hover tối đa top maxCards thẻ mới nhất ở đỉnh lưới (có cứng scanDeadline 35s chống timeout tuyệt đối!)
+      const topCards = cardImgs.slice(0, maxCards);
+      for (const img of topCards) {
+        if (Date.now() >= scanDeadline) break;
+        if (!img.isConnected) continue;
         img.scrollIntoView({ block: 'center' });
         img.dispatchEvent(new MouseEvent('pointerenter', { bubbles: true }));
         img.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
         img.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-        await new Promise(r => setTimeout(r, 450));
+        await new Promise(r => setTimeout(r, 250));
         collectVideos(img.alt || '');
       }
-
-      // Kiểm tra thêm nút download / click mở chi tiết nếu chưa đủ video
-      if (byUrl.size < cardImgs.length && cardImgs.length > 0) {
-        for (const img of cardImgs.slice(0, 20)) {
+      // Click mở chi tiết chỉ khi hover chưa đủ <video> và vẫn còn thời gian trong scanDeadline 35s
+      if (byUrl.size < Math.min(topCards.length + 1, 5) && topCards.length > 0 && Date.now() < scanDeadline - 4000) {
+        for (const img of topCards) {
+          if (Date.now() >= scanDeadline) break;
+          if (!img.isConnected) continue;
           try {
             img.scrollIntoView({ block: 'center' });
-            await new Promise(r => setTimeout(r, 200));
+            await new Promise(r => setTimeout(r, 120));
             img.click();
-            await new Promise(r => setTimeout(r, 1200));
-            const bodyTxt = norm(document.body.innerText || '').slice(0, 2500);
-            collectVideos(bodyTxt);
+            await new Promise(r => setTimeout(r, 700));
+            collectVideos('');
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
             const backBtn = [...document.querySelectorAll('button')].find(b =>
               isVisible(b) && /^(close|arrow_back)$/i.test(norm(b.innerText || '')) && b.getBoundingClientRect().y < 140
             );
             if (backBtn) backBtn.click();
-            await new Promise(r => setTimeout(r, 500));
+            await new Promise(r => setTimeout(r, 250));
           } catch { /* continue */ }
         }
       }
