@@ -1,0 +1,389 @@
+{
+  "ok": true,
+  "version": "V2_IMAGE_ANCHORED_CINEMA_MASTER",
+  "lawsEnforced": "AF-ERR-67 / AF-ERR-83..95 / ENG-ERR-86..96",
+  "shotsVerified": 25,
+  "actColorTargets": {
+    "1": {
+      "targetLuma": 73.89,
+      "targetWarmth": 63.37
+    },
+    "2": {
+      "targetLuma": 103.28,
+      "targetWarmth": 43.21
+    },
+    "3": {
+      "targetLuma": 95.96,
+      "targetWarmth": 73.11
+    }
+  },
+  "clipsUsed": [
+    {
+      "orig": "SHOT_001.mp4",
+      "shotNum": 1,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 73.89,
+        "origWarmth": 68.49,
+        "targetLuma": 73.89,
+        "targetWarmth": 63.37,
+        "brightness": 0,
+        "wb": -0.0131
+      }
+    },
+    {
+      "orig": "SHOT_002.mp4",
+      "shotNum": 2,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 95.52,
+        "origWarmth": 74,
+        "targetLuma": 73.89,
+        "targetWarmth": 63.37,
+        "brightness": -0.0611,
+        "wb": -0.0271
+      }
+    },
+    {
+      "orig": "SHOT_003.mp4",
+      "shotNum": 3,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 68.8,
+        "origWarmth": 63.2,
+        "targetLuma": 73.89,
+        "targetWarmth": 63.37,
+        "brightness": 0.0144,
+        "wb": 0.0004
+      }
+    },
+    {
+      "orig": "SHOT_004.mp4",
+      "shotNum": 4,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 63.35,
+        "origWarmth": 61.21,
+        "targetLuma": 73.89,
+        "targetWarmth": 63.37,
+        "brightness": 0.0298,
+        "wb": 0.0055
+      }
+    },
+    {
+      "orig": "SHOT_005.mp4",
+      "shotNum": 5,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 79.94,
+        "origWarmth": 63.37,
+        "targetLuma": 73.89,
+        "targetWarmth": 63.37,
+        "brightness": -0.0171,
+        "wb": 0
+      }
+    },
+    {
+      "orig": "SHOT_006.mp4",
+      "shotNum": 6,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 72.7,
+        "origWarmth": 56.74,
+        "targetLuma": 73.89,
+        "targetWarmth": 63.37,
+        "brightness": 0.0034,
+        "wb": 0.0169
+      }
+    },
+    {
+      "orig": "SHOT_007.mp4",
+      "shotNum": 7,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 96.23,
+        "origWarmth": 64.24,
+        "targetLuma": 73.89,
+        "targetWarmth": 63.37,
+        "brightness": -0.0631,
+        "wb": -0.0022
+      }
+    },
+    {
+      "orig": "SHOT_008.mp4",
+      "shotNum": 8,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 61.47,
+        "origWarmth": 56.48,
+        "targetLuma": 73.89,
+        "targetWarmth": 63.37,
+        "brightness": 0.0351,
+        "wb": 0.0176
+      }
+    },
+    {
+      "orig": "SHOT_009.mp4",
+      "shotNum": 9,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 114.53,
+        "origWarmth": 43.21,
+        "targetLuma": 103.28,
+        "targetWarmth": 43.21,
+        "brightness": -0.0318,
+        "wb": 0
+      }
+    },
+    {
+      "orig": "SHOT_010.mp4",
+      "shotNum": 10,
+      "trimmedDurSec": 7.67,
+      "gradeApplied": {
+        "origLuma": 97.6,
+        "origWarmth": 41.9,
+        "targetLuma": 103.28,
+        "targetWarmth": 43.21,
+        "brightness": 0.016,
+        "wb": 0.0033
+      }
+    },
+    {
+      "orig": "SHOT_011.mp4",
+      "shotNum": 11,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 101.82,
+        "origWarmth": 37.43,
+        "targetLuma": 103.28,
+        "targetWarmth": 43.21,
+        "brightness": 0.0041,
+        "wb": 0.0147
+      }
+    },
+    {
+      "orig": "SHOT_012.mp4",
+      "shotNum": 12,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 105.29,
+        "origWarmth": 57.84,
+        "targetLuma": 103.28,
+        "targetWarmth": 43.21,
+        "brightness": -0.0057,
+        "wb": -0.0373
+      }
+    },
+    {
+      "orig": "SHOT_013.mp4",
+      "shotNum": 13,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 99.18,
+        "origWarmth": 41.59,
+        "targetLuma": 103.28,
+        "targetWarmth": 43.21,
+        "brightness": 0.0116,
+        "wb": 0.0041
+      }
+    },
+    {
+      "orig": "SHOT_014.mp4",
+      "shotNum": 14,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 103.28,
+        "origWarmth": 44.4,
+        "targetLuma": 103.28,
+        "targetWarmth": 43.21,
+        "brightness": 0,
+        "wb": -0.003
+      }
+    },
+    {
+      "orig": "SHOT_015.mp4",
+      "shotNum": 15,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 116.72,
+        "origWarmth": 43.21,
+        "targetLuma": 103.28,
+        "targetWarmth": 43.21,
+        "brightness": -0.0379,
+        "wb": 0
+      }
+    },
+    {
+      "orig": "SHOT_016.mp4",
+      "shotNum": 16,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 109.23,
+        "origWarmth": 48.27,
+        "targetLuma": 103.28,
+        "targetWarmth": 43.21,
+        "brightness": -0.0168,
+        "wb": -0.0129
+      }
+    },
+    {
+      "orig": "SHOT_017.mp4",
+      "shotNum": 17,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 94.52,
+        "origWarmth": 55.19,
+        "targetLuma": 103.28,
+        "targetWarmth": 43.21,
+        "brightness": 0.0247,
+        "wb": -0.0305
+      }
+    },
+    {
+      "orig": "SHOT_018.mp4",
+      "shotNum": 18,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 76.91,
+        "origWarmth": 53.07,
+        "targetLuma": 95.96,
+        "targetWarmth": 73.11,
+        "brightness": 0.0538,
+        "wb": 0.0511
+      }
+    },
+    {
+      "orig": "SHOT_019.mp4",
+      "shotNum": 19,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 93.69,
+        "origWarmth": 51.95,
+        "targetLuma": 95.96,
+        "targetWarmth": 73.11,
+        "brightness": 0.0064,
+        "wb": 0.0539
+      }
+    },
+    {
+      "orig": "SHOT_020.mp4",
+      "shotNum": 20,
+      "trimmedDurSec": 7.67,
+      "gradeApplied": {
+        "origLuma": 98.9,
+        "origWarmth": 48.82,
+        "targetLuma": 95.96,
+        "targetWarmth": 73.11,
+        "brightness": -0.0083,
+        "wb": 0.0619
+      }
+    },
+    {
+      "orig": "SHOT_021.mp4",
+      "shotNum": 21,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 95.96,
+        "origWarmth": 74.46,
+        "targetLuma": 95.96,
+        "targetWarmth": 73.11,
+        "brightness": 0,
+        "wb": -0.0034
+      }
+    },
+    {
+      "orig": "SHOT_022.mp4",
+      "shotNum": 22,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 96.49,
+        "origWarmth": 73.11,
+        "targetLuma": 95.96,
+        "targetWarmth": 73.11,
+        "brightness": -0.0015,
+        "wb": 0
+      }
+    },
+    {
+      "orig": "SHOT_023.mp4",
+      "shotNum": 23,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 96.12,
+        "origWarmth": 77.18,
+        "targetLuma": 95.96,
+        "targetWarmth": 73.11,
+        "brightness": -0.0005,
+        "wb": -0.0104
+      }
+    },
+    {
+      "orig": "SHOT_024.mp4",
+      "shotNum": 24,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 90.5,
+        "origWarmth": 58.86,
+        "targetLuma": 95.96,
+        "targetWarmth": 73.11,
+        "brightness": 0.0154,
+        "wb": 0.0363
+      }
+    },
+    {
+      "orig": "SHOT_025.mp4",
+      "shotNum": 25,
+      "trimmedDurSec": 7.63,
+      "gradeApplied": {
+        "origLuma": 88.48,
+        "origWarmth": 83.95,
+        "targetLuma": 95.96,
+        "targetWarmth": 73.11,
+        "brightness": 0.0211,
+        "wb": -0.0276
+      }
+    }
+  ],
+  "actDurationsSec": {
+    "act1Cabin": 61,
+    "act2Forest": 68.67,
+    "act3Finale": 60.88
+  },
+  "actBoundariesSec": {
+    "act1ToAct2Dissolve": 60.68,
+    "act2ToAct3Dissolve": 128.69
+  },
+  "outputMaster": "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\BRUNO_AND_THE_PIPS_EP01_V2_3MIN_1080p.mp4",
+  "qcContactSheet": "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\QC_V2_MASTER_3MIN_12FRAMES.jpg",
+  "masterMetadata": {
+    "durationSec": 189.25,
+    "durationFormatted": "3m 09s",
+    "resolution": "1920x1080",
+    "fps": "24/1",
+    "avgFps": "24/1",
+    "pixFmt": "yuv420p",
+    "colorSpace": "bt709",
+    "sampleRate": 48000,
+    "audioBitrateKbps": 256,
+    "sizeMB": 212.77,
+    "loudnessIntegratedLUFS": -14.1,
+    "loudnessTruePeakDBTP": -1.24,
+    "loudnessLRA": 6.5,
+    "fullStreamDecodeExit": 0,
+    "fullStreamDecodeOk": true
+  },
+  "qcFrames": [
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_01_7.9s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_02_23.7s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_03_39.4s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_04_55.2s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_05_71.0s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_06_86.7s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_07_102.5s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_08_118.3s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_09_134.1s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_10_149.8s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_11_165.6s.jpg",
+    "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\v2_master\\output\\qc_frames\\v2_qc_12_181.4s.jpg"
+  ]
+}

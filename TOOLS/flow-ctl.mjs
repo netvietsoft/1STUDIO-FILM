@@ -196,10 +196,26 @@ async function cmdPostprodCheck(projectDir, flags) {
 
 async function cmdPush(flags) {
   let prompts = [];
+  let referenceImages = undefined;
+  let embeddedLabels = undefined;
   if (flags.file) {
     const raw = fs.readFileSync(flags.file, 'utf8').replace(/^\uFEFF/, '');
     const parsed = JSON.parse(raw);
-    prompts = Array.isArray(parsed) ? parsed : (parsed.prompts || []);
+    const arr = Array.isArray(parsed) ? parsed : (parsed.prompts || parsed.scenes || []);
+    if (arr.length && typeof arr[0] === 'object' && arr[0] !== null) {
+      prompts = arr.map(x => String(x.prompt || '').trim());
+      if (arr.some(x => Array.isArray(x.refs) && x.refs.length)) {
+        referenceImages = arr.map(x => Array.isArray(x.refs) ? x.refs : []);
+      }
+      if (arr.some(x => x.label)) {
+        embeddedLabels = arr.map((x, idx) => x.label || `SHOT_${String(idx + 1).padStart(3, '0')}`);
+      }
+    } else {
+      prompts = arr;
+    }
+    if (!referenceImages && parsed && Array.isArray(parsed.referenceImages)) {
+      referenceImages = parsed.referenceImages;
+    }
   } else if (flags.prompt) {
     prompts = [String(flags.prompt)];
   } else {
@@ -254,7 +270,8 @@ async function cmdPush(flags) {
     mode,
     aspectRatio: flags.ratio || '16:9',
     labelPrefix: flags.prefix || (mode === 'image' ? 'ASSET' : 'SHOT'),
-    labels: flags.labels ? String(flags.labels).split(',').map(s => s.trim()).filter(Boolean) : undefined,
+    labels: flags.labels ? String(flags.labels).split(',').map(s => s.trim()).filter(Boolean) : embeddedLabels,
+    referenceImages,
     projectId: flags['project-id'] ? String(flags['project-id']) : undefined,
     projectDir,
     allowDraftT2v

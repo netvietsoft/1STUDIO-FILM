@@ -115,12 +115,30 @@ function makeBatch(prompts, delaySeconds, autoStart, opts = {}) {
     }
   }
   const minDelay = mode === 'image' ? 30 : 30;
+  let cleanRefImages;
+  if (opts && Array.isArray(opts.referenceImages)) {
+    cleanRefImages = opts.referenceImages.map(list => {
+      if (!Array.isArray(list)) return [];
+      return list.map(fp => {
+        const resolved = path.resolve(String(fp || ''));
+        const rel = path.relative(ALLOWED_PROJECTS_ROOT, resolved);
+        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+          throw new Error('referenceImage phải nằm trong thư mục PROJECTS của 1STUDIO: ' + fp);
+        }
+        if (!fs.existsSync(resolved)) {
+          throw new Error('Không tìm thấy file ảnh tham chiếu: ' + resolved);
+        }
+        return resolved;
+      });
+    });
+  }
   return {
     id: 'b' + Date.now(),
     mode,
     aspectRatio: (opts && opts.aspectRatio) || '16:9',
     labelPrefix: (opts && opts.labelPrefix) || (mode === 'image' ? 'ASSET' : 'SHOT'),
     labels: (opts && Array.isArray(opts.labels)) ? opts.labels : undefined,
+    referenceImages: cleanRefImages,
     projectId: (opts && opts.projectId) ? String(opts.projectId) : undefined,
     prompts: prompts.map(p => p.trim()),
     delaySeconds: Number.isFinite(delaySeconds) ? Math.max(minDelay, delaySeconds) : undefined,
@@ -132,7 +150,8 @@ function makeBatch(prompts, delaySeconds, autoStart, opts = {}) {
 // ===== HTTP cho extension =====
 const VALID_COMMANDS = new Set([
   'start', 'stop', 'retry_errors', 'clear', 'reload_tab', 'reload',
-  'inspect_tab', 'open_project', 'harvest_videos', 'harvest_images', 'set_mode'
+  'inspect_tab', 'open_project', 'new_project', 'test_attach',
+  'harvest_videos', 'harvest_images', 'set_mode'
 ]);
 const SAVE_CLIPS_DIR = process.env.FLOW_CLIPS_DIR || 'E:\\1studio\\PROJECTS\\flow-pilot-ep01\\clips';
 const ALLOWED_PROJECTS_ROOT = path.resolve(process.env.FLOW_PROJECTS_ROOT || path.join(__dirname, '..', '..', '..', 'PROJECTS'));
@@ -165,6 +184,25 @@ const server = http.createServer((req, res) => {
     const payload = pending ? { ...pending } : { empty: true };
     if (pendingCommand) payload.command = pendingCommand;
     res.end(JSON.stringify(payload));
+  } else if (req.method === 'GET' && req.url.startsWith('/read-file?')) {
+    try {
+      const u = new URL(req.url, `http://127.0.0.1:${PORT}`);
+      const reqPath = u.searchParams.get('path') || '';
+      const resolved = path.resolve(reqPath);
+      const rel = path.relative(ALLOWED_PROJECTS_ROOT, resolved);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error('path phải nằm trong thư mục PROJECTS của 1STUDIO');
+      }
+      if (!fs.existsSync(resolved)) throw new Error('Không tìm thấy file: ' + resolved);
+      const ext = path.extname(resolved).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+      const buf = fs.readFileSync(resolved);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: true, filename: path.basename(resolved), mime, bytes: buf.length, base64: buf.toString('base64') }));
+    } catch (e) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: e.message }));
+    }
   } else if (req.method === 'GET' && req.url === '/state') {
     res.end(JSON.stringify(extensionState || { connected: false, extensionLastPoll: lastPollAt ? new Date(lastPollAt).toISOString() : null }));
   } else if (req.method === 'POST' && req.url === '/download-url') {
@@ -289,6 +327,7 @@ const server = http.createServer((req, res) => {
             aspectRatio: data.aspectRatio,
             labelPrefix: data.labelPrefix,
             labels: data.labels,
+            referenceImages: data.referenceImages,
             projectId: data.projectId,
             projectDir: data.projectDir,
             preprodLockPath: data.preprodLockPath,

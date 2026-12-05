@@ -1,0 +1,294 @@
+{
+  "schemaVersion": "2.0.0",
+  "title": "BRUNO & THE PIPS — EP01 V2 (3-Minute Image-Anchored Studio Master)",
+  "lawsApplied": [
+    "AF-ERR-83/84 (Dialogue-Only Video Gen + Continuous 3-Act Local Score)",
+    "AF-ERR-85/86 (Pre-Prod 6-Pack LOCKED)",
+    "AF-ERR-87 (Zero-Skip Failed Shots + 25/25 Post-Prod Gate)",
+    "AF-ERR-88 (Image-Anchored Ingredients-to-Video on 25/25 shots — Zero Paper Pre-Prod)",
+    "AF-ERR-89 (Locked 5 Pips / 5 Barrels Count & Consistent 1/3 Scale)",
+    "AF-ERR-90 (Single Continuous Unbroken Take — Zero Internal Jump-Cuts)",
+    "AF-ERR-91 (Locked Right-Paw 40cm Amber-Crystal Wand — Zero Amnesia/Duplication)",
+    "AF-ERR-92 (Cut-on-Action 0-Frame In-Scene Edits + VFX Masked Xfade + Act Dissolve)",
+    "AF-ERR-93 (Auto Per-Act Luma & White-Balance Shot-Matching Grade)",
+    "AF-ERR-94 (Strict 180-Degree Left-to-Right Axis & Locked Cabin Spatial Anchors)",
+    "AF-ERR-95 (Zero Garment-Noun Collision: red cloth wrist-cuffs ONLY, no neck scarves)"
+  ],
+  "scenes": [
+    {
+      "label": "SHOT_001",
+      "act": 1,
+      "transitionIn": "FADE_IN",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_001_cabin_wand.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\ranger_cabin\\establishing_3_4\\cabin_establishing_3_4.jpg"
+      ],
+      "prompt": "Medium push-in shot inside the warm sunlit wooden ranger cabin matching the reference layout (two green-curtain windows strictly on the LEFT wall, oak dining table center, stone fireplace center-back, wooden staircase right). Bruno, a huge chunky chestnut-brown 3D cartoon bear with fluffy fur, knotted green neck bandana, brown leather utility belt with simple rectangular brass buckle, and dark-brown lace-up boots, opens an iron-bound wooden chest on the right and lifts exactly one 40cm gnarled wooden magic wand with a glowing amber crystal tip firmly in his RIGHT paw throughout the entire shot as golden sparkles drift around it. Bruno speaks enthusiastically in a deep gruff playful male Vietnamese cartoon voice: \"Hô biến! Đũa phép xịn đây rồi!\" Vibrant 3D Pixar-grade animated comedy style, warm morning sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and subtle wood creak sound only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_002",
+      "act": 1,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\ranger_cabin\\detail_closeup\\cabin_table_chest_closeup.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "Medium close-up at the oak dining table inside the sunlit wooden ranger cabin matching the reference (two green-curtain windows strictly on the LEFT wall, stone fireplace in back). Bruno (chunky chestnut-brown 3D cartoon bear, knotted green neck bandana, brown utility belt with simple rectangular brass buckle) holds exactly one 40cm gnarled amber-crystal magic wand firmly in his RIGHT paw throughout the shot and waves it over a single green apple on a plate; golden sparks swirl smoothly transforming the apple into a tall glazed honey cake dripping with golden honey as Bruno grins wide-eyed. Bruno exclaims happily in a deep gruff playful male Vietnamese cartoon voice: \"Ái chà! Bánh mật ong siêu to!\" Vibrant 3D animated comedy style, warm morning sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and gentle magic chime sound only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_003",
+      "act": 1,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\ranger_cabin\\establishing_3_4\\cabin_establishing_3_4.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "Medium wide locked shot inside the sunlit wooden ranger cabin matching the reference (two green-curtain windows strictly on the LEFT wall, tall glazed honey cake staying on the oak dining table center, stone fireplace center-back, wooden staircase right). Bruno (chunky chestnut-brown bear, knotted green neck bandana, rectangular brass belt buckle, dark-brown boots) holds exactly one 40cm gnarled amber-crystal magic wand firmly in his RIGHT paw throughout the shot, waves it at a plain wooden chair on the left-center transforming it in a puff of golden sparks into a plush red velvet armchair, then plops happily onto the red armchair. Bruno chuckles proudly in a deep gruff playful male Vietnamese cartoon voice: \"Đúng chuẩn ông hoàng rừng xanh luôn!\" Vibrant 3D animated comedy style, warm morning sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and cozy cushion bounce sound only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_004",
+      "act": 1,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\ranger_cabin\\establishing_3_4\\cabin_establishing_3_4.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "Wide locked shot inside the sunlit wooden ranger cabin matching the reference (two green-curtain windows strictly on the LEFT wall, plush red velvet armchair left-center, oak table with tall glazed honey cake center, stone fireplace center-back, wooden door far right). Bruno (chunky chestnut-brown bear, knotted green neck bandana, rectangular brass belt buckle, dark-brown boots) stands cheerfully holding exactly one 40cm glowing amber-crystal wand firmly in his RIGHT paw throughout the shot and flicks golden sparks at ONE single straw broom near the right door, making the single straw broom lift off and sweep the wooden floor by itself. Bruno laughs relaxedly in a deep gruff playful male Vietnamese cartoon voice: \"Khỏe re! Khỏi cần dọn nhà nữa!\" Vibrant 3D animated comedy style, warm morning sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and soft broom swish sound only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_005",
+      "act": 1,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_005_pips_plot.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\ranger_cabin\\detail_closeup\\cabin_table_chest_closeup.jpg"
+      ],
+      "prompt": "Eye-level medium close-up at the oak dining table inside the sunlit wooden ranger cabin matching the reference (green-curtain windows on LEFT, glazed honey cake and 40cm gnarled amber-crystal wand resting on the table right). Peeking mischievously from behind the wooden fruit bowl are EXACTLY FIVE plump teal-blue 3D cartoon forest rodents with cream-white bellies, bright yellow eyes, buck-toothed grins, tiny red cloth wrist-cuffs on their wrists (absolutely no neck scarves), and miniature woven bark sandals. All five rodents stay in place whispering excitedly while pointing at the glowing amber wand. The Pips whisper gleefully in squeaky mischievous high-pitched Vietnamese cartoon voices: \"Ê tụi bây, cây đũa xịn quá, lấy liền!\" Vibrant 3D animated comedy style, warm morning sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_006",
+      "act": 1,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\ranger_cabin\\reverse_180\\cabin_reverse_180.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "Medium shot inside the warm sunlit wooden ranger cabin matching the reference (sunlit green-curtain windows on LEFT, oak dining table foreground). Bruno (chunky chestnut-brown bear, knotted green neck bandana, rectangular brass belt buckle) leans back lazily into the plush red velvet armchair right beside the oak table, yawns contentedly, sets his 40cm glowing amber-crystal wand down horizontally beside the tall glazed honey cake plate on the table, and gently closes his eyes to nap. Bruno mumbles sleepily in a deep gruff playful male Vietnamese cartoon voice: \"Ngủ một giấc rồi ăn bánh tiếp...\" Vibrant 3D animated comedy style, warm morning sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and soft sleepy sigh only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_007",
+      "act": 1,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\ranger_cabin\\side_left_right\\cabin_side_profile.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_005_pips_plot.jpg"
+      ],
+      "prompt": "Smooth side-profile tracking shot moving RIGHT to LEFT across the oak dining table inside the sunlit ranger cabin matching the reference (green-curtain windows on LEFT, glazed honey cake on table, sleeping Bruno blurred in background). EXACTLY FIVE plump teal-blue 3D cartoon forest rodents (consistent medium height, cream bellies, bright yellow eyes, tiny red cloth wrist-cuffs on wrists with no neck scarves, miniature woven bark sandals) tiptoe together in sync carefully lifting the 40cm gnarled glowing amber-crystal wand off the table and creeping LEFT toward the open sunlit window. The Pips whisper nervously in squeaky mischievous high-pitched Vietnamese cartoon voices: \"Nhẹ thôi, đừng đánh thức ông gấu!\" Vibrant 3D animated comedy style, warm morning sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and tiny footsteps only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_008",
+      "act": 1,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\ranger_cabin\\establishing_3_4\\cabin_establishing_3_4.jpg"
+      ],
+      "prompt": "Wide locked shot inside the sunlit wooden ranger cabin matching the reference (two wide-open green-curtain windows strictly on the LEFT wall, oak table with honey cake center, plush red velvet armchair right-center). A green apple rolls off the table bonking Bruno's snout; Bruno (chunky chestnut-brown bear, knotted green bandana, rectangular brass belt buckle, dark-brown boots) jolts wide awake, spots EXACTLY FIVE teal-blue rodents (yellow eyes, red cloth wrist-cuffs, no neck scarves) leaping OUT through the LEFT open window carrying his glowing amber wand, and Bruno lunges furiously to the LEFT chasing straight toward the LEFT window! Bruno shouts furiously in a deep gruff playful male Vietnamese cartoon voice: \"Á đứng lại! Trả cây đũa cho ta!\" Vibrant 3D animated comedy style, warm morning sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and chair scrape only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_009",
+      "act": 2,
+      "transitionIn": "ACT_DISSOLVE",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_009_forest_chase.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg"
+      ],
+      "prompt": "Wide side-tracking chase shot in the bright midday sunlit pine forest clearing matching the reference (wooden ranger cabin back-left, dirt path center, large grey boulder left, mossy fallen log right). Moving strictly LEFT to RIGHT across the dirt path, EXACTLY FIVE plump teal-blue 3D cartoon rodents (one-third Bruno's height, bright yellow eyes, red cloth wrist-cuffs on wrists with no neck scarves, miniature woven bark sandals) sprint together holding up the 40cm glowing amber-crystal wand while chunky brown bear Bruno (green neck bandana, rectangular brass buckle, brown boots) thunders right behind them kicking up golden dust. The Pips taunt gleefully in squeaky mischievous high-pitched Vietnamese cartoon voices: \"Lêu lêu! Đố ông gấu bắt kịp tụi tui!\" Vibrant 3D animated comedy style, bright midday sunlight. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and running footsteps only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_010",
+      "act": 2,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\pine_clearing\\establishing_3_4\\clearing_establishing_3_4.jpg"
+      ],
+      "prompt": "Low-angle wide shot in the bright midday sunlit pine forest clearing matching the reference (wooden cabin back-left, large grey boulder left, mossy log right). On the LEFT stand EXACTLY FIVE plump teal-blue cartoon rodents (one-third Bruno height, bright yellow eyes, red cloth wrist-cuffs on wrists with no neck scarves, woven bark sandals) as their leader aims the 40cm glowing amber-crystal wand shooting a sparkling golden beam onto Bruno's dark-brown lace-up ranger boots on the RIGHT; Bruno's boots immediately start tap-dancing wildly on their own as Bruno waves his arms in shock! Bruno yells comically in a deep gruff playful male Vietnamese cartoon voice: \"Ủa cái gì vậy? Đôi ủng phản chủ rồi!\" Vibrant 3D animated comedy style, bright midday sunlight. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and tap-dance dust thumps only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_011",
+      "act": 2,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\pine_clearing\\establishing_3_4\\clearing_establishing_3_4.jpg"
+      ],
+      "prompt": "Wide locked shot in the bright midday sunlit pine forest clearing matching the reference (large grey boulder left, mossy fallen log right, wooden cabin back-left). On the left-center, chunky brown bear Bruno (green neck bandana, rectangular brass buckle, dark-brown boots) twirls helplessly in a goofy slapstick ballet dance before plopping dizzy onto the dirt path, while on the right near the mossy log EXACTLY FIVE plump teal-blue rodents (one-third Bruno height, bright yellow eyes, red cloth wrist-cuffs with no neck scarves, bark sandals) hold their bellies laughing hysterically with the glowing amber wand resting beside them. The Pips laugh joyfully in squeaky mischievous high-pitched Vietnamese cartoon voices: \"Ha ha ha! Ông gấu nhảy đẹp quá!\" Vibrant 3D animated comedy style, bright midday sunlight. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and comic thud only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_012",
+      "act": 2,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\pine_clearing\\detail_closeup\\clearing_dirt_log_closeup.jpg"
+      ],
+      "prompt": "Medium-wide side shot beside the mossy fallen pine log on the RIGHT of the bright midday sunlit clearing matching the reference. While EXACTLY FIVE plump teal-blue cartoon rodents (consistent one-third Bruno height, bright yellow eyes, red cloth wrist-cuffs with no neck scarves, bark sandals) laugh on the left, chunky brown bear Bruno (knotted green bandana, rectangular brass buckle, dark-brown boots) lunges in cleanly and snatches exactly one 40cm gnarled glowing amber-crystal wand firmly into his RIGHT paw, raising it triumphantly as all five rodents freeze in shock! Bruno cheers boldly in a deep gruff playful male Vietnamese cartoon voice: \"Bắt được rồi! Tới lượt ta phản công!\" Vibrant 3D animated comedy style, bright midday sunlight. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_013",
+      "act": 2,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\pine_clearing\\establishing_3_4\\clearing_establishing_3_4.jpg"
+      ],
+      "prompt": "Dynamic low-angle medium-wide shot in the bright midday sunlit pine forest clearing matching the reference (wooden cabin back-left, grey boulder left, mossy log right). On the RIGHT stands chunky brown bear Bruno (knotted green neck bandana, simple rectangular brass belt buckle, dark-brown boots) holding exactly one 40cm gnarled amber-crystal magic wand raised firmly in his RIGHT paw throughout the shot, pointing swirling golden sparks LEFT toward EXACTLY FIVE plump teal-blue rodents (one-third Bruno height, yellow eyes, red cloth wrist-cuffs with no neck scarves, bark sandals) scrambling comically near the grey boulder on the LEFT. Bruno calls out mischievously in a deep gruff playful male Vietnamese cartoon voice: \"Chạy đâu cho thoát hả mấy nhóc?!\" Vibrant 3D animated comedy style, bright midday sunlight. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and magic crackle only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_014",
+      "act": 2,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\pine_clearing\\establishing_3_4\\clearing_establishing_3_4.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "Medium-wide locked shot in the bright midday sunlit pine forest clearing matching the reference (wooden cabin back-left, large grey boulder on LEFT, mossy log on RIGHT). Standing on the RIGHT, chunky brown bear Bruno (knotted green bandana, simple rectangular brass belt buckle, brown boots) FIRMLY HOLDS exactly one 40cm gnarled amber-crystal magic wand in his RIGHT paw throughout the entire shot and zaps a wild golden beam to the LEFT that misses the rodents and hits the large grey boulder, transforming the boulder in a puff of pink smoke into a giant bouncing pink rubber ball covered in yellow five-point stars while Bruno blinks in bewildered surprise! Bruno mutters confused in a deep gruff playful male Vietnamese cartoon voice: \"Ủa khoan, bắn hụt thành quả bóng rồi!\" Vibrant 3D animated comedy style, bright midday sunlight. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and rubber boing sound only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_015",
+      "act": 2,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "Medium-wide shot in the bright midday sunlit pine forest clearing matching the reference. On the LEFT right beside the giant pink rubber ball with yellow stars stand EXACTLY FIVE plump teal-blue cartoon rodents (one-third Bruno height, bright yellow eyes, red cloth wrist-cuffs on wrists with no neck scarves, woven bark sandals) pulling cheeky silly taunting faces; on the RIGHT stands chunky brown bear Bruno (knotted green bandana, rectangular brass buckle, brown boots) scowling determinedly while charging bright golden magic at the amber crystal tip of the 40cm wand held firmly in his RIGHT paw throughout the shot. Bruno growls comically in a deep gruff playful male Vietnamese cartoon voice: \"Hừ! Lần này biến hình hết cho ta!\" Vibrant 3D animated comedy style, bright midday sunlight. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and rising magic hum only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_016",
+      "act": 2,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\pine_clearing\\establishing_3_4\\clearing_establishing_3_4.jpg"
+      ],
+      "prompt": "Dynamic wide shot in the bright midday sunlit pine forest clearing matching the reference (wooden cabin back-left, mossy log right). On the RIGHT, chunky brown bear Bruno (knotted green neck bandana with knot intact, simple rectangular brass belt buckle, dark-brown boots) sweeps exactly one 40cm gnarled amber-crystal magic wand firmly in his RIGHT paw throughout the entire shot, launching a dazzling golden magic ring across the clearing that wraps around EXACTLY FIVE startled teal-blue rodents (yellow eyes, red cloth wrist-cuffs, no neck scarves) standing beside the giant pink yellow-star ball on the LEFT! Bruno shouts dramatically in a deep gruff playful male Vietnamese cartoon voice: \"Hô biến! Đóng thùng cả năm đứa luôn!\" Vibrant 3D animated comedy style, bright midday sunlight. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and magical whoosh only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_017",
+      "act": 2,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_017_barrels_transform.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\pine_clearing\\high_angle\\clearing_high_angle.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "High-angle wide shot in the bright midday sunlit pine forest clearing matching the reference (wooden cabin back-left, dirt path center, mossy log right). A fluffy cloud of white magic smoke clears right beside the giant pink rubber ball covered in yellow stars, revealing EXACTLY FIVE small blue iron-banded wooden barrels with comical wide cartoon eyes and little legs hopping awkwardly up and down on the dirt path in bewildered panic! The Pips yell from inside the barrels in squeaky mischievous high-pitched Vietnamese cartoon voices: \"Ủa khoan! Sao tụi tui thành cái thùng rồi?!\" Vibrant 3D animated comedy style, bright midday sunlight. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and wooden clatter pops only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_018",
+      "act": 3,
+      "transitionIn": "ACT_DISSOLVE",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_017_barrels_transform.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\lookdev\\lookdev_act3_climax_goldenhour.jpg"
+      ],
+      "prompt": "Medium-wide shot in the WARM GOLDEN-HOUR late-afternoon pine forest clearing matching the golden amber lighting reference (wooden cabin back-left, mossy log right). Standing proudly on the LEFT with left paw on hip, chunky brown bear Bruno (knotted green neck bandana, simple rectangular brass belt buckle, dark-brown boots) holds exactly one 40cm gnarled amber-crystal magic wand firmly in his RIGHT paw throughout the shot, chuckling smugly as EXACTLY FIVE small blue iron-banded wooden barrels (consistent one-third Bruno height) waddle clumsily on the dirt path to the RIGHT near the giant pink yellow-star ball. Bruno laughs triumphantly in a deep gruff playful male Vietnamese cartoon voice: \"Ha ha! Hết phá phách nữa nha mấy nhóc!\" Vibrant 3D animated comedy style, rich warm golden-hour sunset sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_019",
+      "act": 3,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_017_barrels_transform.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\lookdev\\lookdev_act3_climax_goldenhour.jpg"
+      ],
+      "prompt": "Low-angle medium shot in the WARM GOLDEN-HOUR late-afternoon pine forest clearing matching the golden amber lighting reference. Positioned strictly on the LEFT side of the dirt path, EXACTLY FIVE small blue iron-banded wooden barrels with mischievous cartoon eyes huddle whispering together, then hop cleanly in line directly behind the giant pink rubber ball covered in yellow stars positioned to their RIGHT, preparing to shove it LEFT to RIGHT! The Pips plot excitedly in squeaky mischievous high-pitched Vietnamese cartoon voices: \"Nào anh em, đẩy quả bóng chơi ông gấu!\" Vibrant 3D animated comedy style, rich warm golden-hour sunset light. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and wooden hop taps only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_020",
+      "act": 3,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_017_barrels_transform.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\backgrounds\\pine_clearing\\side_left_right\\clearing_side_profile.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\lookdev\\lookdev_act3_climax_goldenhour.jpg"
+      ],
+      "prompt": "Fast side-tracking action shot moving strictly LEFT to RIGHT across the dirt path in the WARM GOLDEN-HOUR late-afternoon pine forest clearing matching the golden amber lighting reference (wooden cabin back-left). From the LEFT, EXACTLY FIVE small blue iron-banded wooden barrels lean forward in unison and heave-shove the giant pink rubber ball covered in yellow stars, launching the giant pink ball rolling fast LEFT to RIGHT across the sunlit dirt path kicking up a glowing dust trail! The Pips shout in unison in squeaky mischievous high-pitched Vietnamese cartoon voices: \"Một, hai, ba... phóng bóng phản đòn!\" Vibrant 3D animated comedy style, rich warm golden-hour sunset sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and rolling rumble sound only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_021",
+      "act": 3,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_021_ball_backfire.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "Medium-wide action shot in the WARM GOLDEN-HOUR late-afternoon pine forest clearing matching the reference (wooden cabin back-left, mossy log right, EXACTLY FIVE small blue wooden barrels cheering on the far left). Speeding in from the LEFT, the giant pink rubber ball covered in yellow stars bonks squarely into chunky brown bear Bruno's belly (knotted green bandana, rectangular brass belt buckle, dark-brown boots), knocking Bruno stumbling backward while his single 40cm gnarled wooden magic wand with glowing amber crystal tip flies spinning straight up into the golden sky! Bruno yells comically in a deep gruff playful male Vietnamese cartoon voice: \"Á đau bụng quá! Cây đũa của tôi!\" Vibrant 3D animated comedy style, rich warm golden-hour sunset light. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and rubber boing impact only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_022",
+      "act": 3,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\bruno\\turnaround_360\\bruno_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_021_ball_backfire.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "High-angle medium shot in the WARM GOLDEN-HOUR late-afternoon pine forest clearing matching the golden amber reference (dirt path center, mossy log right). Chunky brown bear Bruno (knotted green bandana, simple rectangular brass belt buckle, dark-brown boots) looks straight up waving both empty paws in comic panic as EXACTLY ONE single 40cm gnarled wooden magic wand with bright glowing amber crystal tip drops straight down from the sky tapping the top of Bruno's head and bursting into swirling pink-and-gold magic sparkles (absolutely no second wand anywhere!). Bruno panics in a deep gruff playful male Vietnamese cartoon voice: \"Khoan đã! Đừng biến ta thành bóng!\" Vibrant 3D animated comedy style, rich warm golden-hour sunset light. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and sparkling magic swirl only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_023",
+      "act": 3,
+      "transitionIn": "VFX_MASKED_XFADE",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_021_ball_backfire.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\lookdev\\lookdev_act3_climax_goldenhour.jpg"
+      ],
+      "prompt": "Medium-wide locked shot in the WARM GOLDEN-HOUR late-afternoon pine forest clearing matching the golden amber reference (wooden cabin back-left, grey boulder left, mossy log right). A big fluffy cloud of shimmering pink-and-gold magic smoke bursts and clears on the dirt path, revealing Bruno completely transformed into a giant pink rubber ball covered in yellow five-point stars with Bruno's grumpy surprised cartoon eyes and frowning mouth wobbling comically on the dirt, while EXACTLY ONE 40cm gnarled wooden magic wand with glowing amber crystal tip lies intact on the dirt beside it. Ball-Bruno groans comically in a deep gruff playful male Vietnamese cartoon voice: \"Ôi trời ơi! Ta thành quả bóng thật rồi!\" Vibrant 3D animated comedy style, rich warm golden-hour sunset light. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and playful poof wobble only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_024",
+      "act": 3,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_017_barrels_transform.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\lookdev\\lookdev_act3_climax_goldenhour.jpg"
+      ],
+      "prompt": "Wide locked shot in the WARM GOLDEN-HOUR sunset pine forest clearing matching the rich warm amber lighting reference (wooden cabin back-left, grey boulder left, mossy log right, grumpy pink yellow-star ball Bruno wobbling on the right). Golden sparkles burst around EXACTLY FIVE small blue wooden barrels on the left-center, popping them open so EXACTLY FIVE plump teal-blue cartoon rodents (one-third Bruno height, bright yellow eyes, tiny red cloth wrist-cuffs on wrists with no neck scarves, miniature woven bark sandals) leap out cheering joyfully and rush together to pick up the single 40cm glowing amber-crystal wand lying on the dirt! The Pips cheer happily in squeaky mischievous high-pitched Vietnamese cartoon voices: \"Thoát rồi! Trở lại bình thường rồi anh em ơi!\" Vibrant 3D animated comedy style, rich warm golden-hour sunset sunbeams. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and sparkle pop only, no background music. No text, no watermark."
+    },
+    {
+      "label": "SHOT_025",
+      "act": 3,
+      "transitionIn": "IN_SCENE_CUT",
+      "refs": [
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\keyframes\\key_025_finale_sunset.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\characters\\the_pips\\turnaround_360\\pips_360_turnaround.jpg",
+        "E:\\1studio\\PROJECTS\\bruno-ep01-full-3min\\assets\\props\\hero_props_sheet.jpg"
+      ],
+      "prompt": "Slow gentle pull-back golden-hour sunset finale shot in the sunlit pine forest clearing matching the reference (wooden cabin back-left, grey boulder left, mossy log right, warm orange-gold sunset sky with floating autumn leaves). Perched victoriously on top of the grumpy wobbling giant pink yellow-star ball (Bruno with frowning eyes), EXACTLY FIVE plump teal-blue 3D cartoon forest rodents (bright yellow eyes, tiny red cloth wrist-cuffs on wrists with no neck scarves, miniature woven bark sandals) bounce and cheer waving their paws while the middle rodent holds up the single 40cm gnarled wooden magic wand with glowing amber crystal tip! The Pips celebrate joyfully in squeaky mischievous high-pitched Vietnamese cartoon voices: \"Hoan hô! Gấu bóng lăn vui quá đi!\" Vibrant 3D Pixar-grade animated comedy finale, glowing sunset golden hour. Single continuous unbroken camera take, no internal cuts, no scene changes. Vietnamese dialogue and gentle breeze only, no background music. No text, no watermark."
+    }
+  ]
+}

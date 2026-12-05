@@ -78,6 +78,11 @@ PROJECTS/bruno-ep01-full-3min/output/*.mp4
 PROJECTS/bruno-ep01-full-3min/output/qc_frames/
 PROJECTS/bruno-ep01-full-3min/_batches/
 PROJECTS/bruno-ep01-full-3min/forensic_audit_24fps/frames_24fps/
+PROJECTS/bruno-ep01-full-3min/v2_master/clips/
+PROJECTS/bruno-ep01-full-3min/v2_master/post_work/
+PROJECTS/bruno-ep01-full-3min/v2_master/_batches/
+PROJECTS/bruno-ep01-full-3min/v2_master/output/*.mp4
+PROJECTS/bruno-ep01-full-3min/v2_master/output/qc_frames/
 
 # Large Binary Archives & Installers
 *.ipa

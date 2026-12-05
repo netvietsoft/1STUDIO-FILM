@@ -9,8 +9,8 @@
 
 (() => {
   // Guard theo version: cho phép tự động nâng cấp nóng content.js mà không cần reload tab!
-  if (window.__claudeFlowVersion === '1.5.6') return;
-  window.__claudeFlowVersion = '1.5.6';
+  if (window.__claudeFlowVersion === '1.6.6') return;
+  window.__claudeFlowVersion = '1.6.6';
 
   // Từ khóa mạnh: gần như chắc chắn là nút gửi — được phép match ở phạm vi cả trang.
   // 'submit' KHÔNG nằm đây: Google hay có dialog "Submit feedback" → chỉ cho match gần ô nhập.
@@ -47,12 +47,18 @@
     if (r.width < 5 || r.height < 5) return false;
     // Rect phải giao với viewport — loại phần tử để ở left:-9999px
     if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) return false;
-    // checkVisibility bắt được cả opacity:0/visibility ở TỔ TIÊN (computed style tự thân thì không)
-    if (typeof el.checkVisibility === 'function') {
-      return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    const selfStyle = getComputedStyle(el);
+    if (selfStyle.display === 'none' || selfStyle.visibility === 'hidden' || parseFloat(selfStyle.opacity) === 0) return false;
+    // Duyệt tổ tiên chỉ chặn display:none / opacity:0 — KHÔNG chặn portal visibility:hidden bọc con visibility:visible trên Flow!
+    let cur = el.parentElement;
+    while (cur && cur.nodeType === 1) {
+      const st = getComputedStyle(cur);
+      // Bỏ qua FLOW-PROMPT-BOX có hiệu ứng fade opacity:0 khi chưa hover/focus (vẫn tương tác được!)
+      if (st.display === 'none') return false;
+      if (parseFloat(st.opacity) === 0 && cur.tagName !== 'FLOW-PROMPT-BOX') return false;
+      cur = cur.parentElement;
     }
-    const style = getComputedStyle(el);
-    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+    return true;
   }
 
   // Selector do người dùng gõ trong Options — có thể sai cú pháp (querySelector throw).
@@ -80,7 +86,15 @@
     }
     const candidates = [
       ...document.querySelectorAll('textarea, div[contenteditable="true"], input[type="text"]')
-    ].filter(isVisible);
+    ].filter(el => {
+      if (!isVisible(el)) return false;
+      const r = el.getBoundingClientRect();
+      // TUYỆT ĐỐI loại trừ ô Tìm kiếm / Tiêu đề dự án trên thanh topbar (y < 120) kẻo bật chế độ Search làm ẩn composer!
+      if (el.tagName === 'INPUT' && r.top < 120) return false;
+      const hint = (el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').toLowerCase();
+      if (/tìm kiếm|search|văn bản có thể chỉnh sửa|project title/i.test(hint)) return false;
+      return true;
+    });
     if (!candidates.length) return null;
     // Ưu tiên THEO LOẠI: textarea > contenteditable > input — composer của các app AI
     // là textarea/contenteditable; input trần thường là ô search/tiêu đề (đo thật trên
@@ -212,6 +226,17 @@
 
   async function closeAgentPanelIfOpen() {
     let changed = false;
+    // 0. Nếu thanh Tìm kiếm đang mở (hiện nút arrow_back "Quay lại" ở topbar y < 90 làm ẩn composer) -> bấm thoát Search ngay!
+    const searchBackBtn = [...document.querySelectorAll('button')].find(b => {
+      if (!isVisible(b)) return false;
+      const r = b.getBoundingClientRect();
+      return r.top < 90 && /arrow_back/i.test(b.innerText || '') && /Quay lại|Back/i.test(b.getAttribute('aria-label') || '');
+    });
+    if (searchBackBtn) {
+      searchBackBtn.click();
+      await new Promise(r => setTimeout(r, 700));
+      changed = true;
+    }
     // 1. Nếu panel "Tác nhân" bên phải đang mở (có nút right_panel_close), tự đóng
     const closeBtn = [...document.querySelectorAll('button')].find(b =>
       isVisible(b) && /right_panel_close/i.test(b.innerText || '')
@@ -239,7 +264,7 @@
     return changed;
   }
 
-  async function ensureComposerMode(targetMode = 'video', aspectRatio = '16:9') {
+  async function ensureComposerMode(targetMode = 'video', aspectRatio = '16:9', wantIngredients = false) {
     const mode = targetMode === 'image' ? 'image' : 'video';
     const findChip = () => [...document.querySelectorAll('button')].find(b =>
       isVisible(b) && (
@@ -253,17 +278,22 @@
     const ratioPattern = aspectRatio === '9:16'
       ? /9_16|9:16|Dọc|Portrait/i
       : (aspectRatio === '1:1' ? /1:1|square|Vuông/i : /16_9|16:9|Ngang|Landscape/i);
-    const alreadyCorrect = mode === 'video'
+    const alreadyCorrect = !wantIngredients && (mode === 'video'
       ? (/(?:Video|Veo)/i.test(before) && !/Nano Banana|Imagen|Hình ảnh/i.test(before) && ratioPattern.test(before) && /\bx1\b/i.test(before))
-      : (/(?:Nano Banana|Imagen|Hình ảnh|Image)/i.test(before) && !/\bVeo\b/i.test(before) && ratioPattern.test(before) && /\bx1\b/i.test(before));
+      : (/(?:Nano Banana|Imagen|Hình ảnh|Image)/i.test(before) && !/\bVeo\b/i.test(before) && ratioPattern.test(before) && /\bx1\b/i.test(before)));
     if (alreadyCorrect) {
       return { ok: true, mode, alreadyMatched: true, before, after: before };
     }
     chip.click();
     await new Promise(r => setTimeout(r, 800));
     const readMenu = () => [...document.querySelectorAll('button, [role="tab"], [role="option"], [role="menuitem"], [role="radio"]')]
-      .filter(isVisible)
-      .map(el => ({ el, text: norm(el.innerText || ''), aria: el.getAttribute('aria-label') || '', role: el.getAttribute('role') || '' }));
+      .filter(el => {
+        if (!isVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        // Chỉ đọc các nút bên trong popover Cài đặt (nằm phía trên composer, tránh thanh sidebar trái x < 240 và topbar y < 160)
+        return r.left > 240 && r.top > 160 && r.top < window.innerHeight - 70;
+      })
+      .map(el => ({ el, text: norm(el.innerText || ''), aria: el.getAttribute('aria-label') || '', role: el.getAttribute('role') || '', pressed: el.getAttribute('aria-pressed') || el.getAttribute('aria-selected') || el.getAttribute('aria-checked') || '' }));
 
     const menuItems = readMenu();
     const clicked = [];
@@ -275,7 +305,16 @@
       if (videoBtn) {
         videoBtn.el.click();
         clicked.push('video:' + videoBtn.text);
-        await new Promise(r => setTimeout(r, 700));
+        await new Promise(r => setTimeout(r, 600));
+      }
+      if (wantIngredients) {
+        const menuAfterVid = readMenu();
+        const ingBtn = menuAfterVid.find(m => /Thành phần|Ingredients/i.test(m.text) && m.text.length < 40);
+        if (ingBtn) {
+          ingBtn.el.click();
+          clicked.push('submode:' + ingBtn.text);
+          await new Promise(r => setTimeout(r, 600));
+        }
       }
     } else {
       const imageBtn = menuItems.find(m =>
@@ -303,6 +342,7 @@
       await new Promise(r => setTimeout(r, 400));
     }
 
+    const snapshotBeforeClose = readMenu().slice(0, 30).map(m => ({ text: m.text.slice(0, 50), aria: m.aria.slice(0, 50), role: m.role, pressed: m.pressed }));
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
     await new Promise(r => setTimeout(r, 500));
     const chipAfter = findChip();
@@ -311,10 +351,11 @@
       ok: true,
       mode,
       aspectRatio,
+      wantIngredients,
       before,
       after,
       clicked,
-      popoverSnapshot: menuItems2.slice(0, 30).map(m => ({ text: m.text.slice(0, 50), aria: m.aria.slice(0, 50), role: m.role }))
+      popoverSnapshot: snapshotBeforeClose
     };
   }
 
@@ -410,11 +451,12 @@
       if (/Application error: a client-side exception/i.test(document.body.innerText || '')) {
         return { ok: false, error: 'PAGE_CRASHED' };
       }
-      // Tự đóng panel "Tác nhân" + chuyển đúng chế độ Image (Nano Banana 2.1) hoặc Video (Veo 3)
+      // Tự đóng panel "Tác nhân" + chuyển đúng chế độ Image (Nano Banana 2.1) hoặc Video (Veo 3 / Thành phần)
       const targetMode = (request && request.mode === 'image') ? 'image' : 'video';
       const targetRatio = (request && request.aspectRatio) || '16:9';
+      const wantIngredients = !!(request && request.wantIngredients);
       await closeAgentPanelIfOpen();
-      await ensureComposerMode(targetMode, targetRatio).catch(() => {});
+      const modeRes = await ensureComposerMode(targetMode, targetRatio, wantIngredients).catch(() => null);
       let el = await waitFor(() => findInput(settings), 6000);
       if (!el && location.hostname === 'flow.google.com') {
         // Nếu đang ở danh sách dự án của flow.google.com, tự bấm "Dự án mới / New project" để vào composer
@@ -446,7 +488,8 @@
         ok: true,
         rect: { x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 15) },
         editable: !!el.isContentEditable,
-        clearRect
+        clearRect,
+        modeRes
       };
     },
 
@@ -483,8 +526,8 @@
       const inputEl = findInput(settings);
       const btn = await waitFor(() => findSubmitButton(settings, inputEl || document.body), 8000);
       if (!btn) return { ok: false, error: 'Không tìm thấy nút Generate — cài submitSelector trong Options.' };
-      const enabled = await waitFor(() => isEnabled(btn) ? btn : null, 8000, 250);
-      if (!enabled) return { ok: false, error: 'Nút Generate vẫn bị khóa (disabled) sau 8s — kiểm tra model/chế độ Video đã chọn chưa, còn tín dụng không.' };
+      const enabled = await waitFor(() => isEnabled(btn) ? btn : null, 15000, 300);
+      if (!enabled) return { ok: false, error: 'Nút Generate vẫn bị khóa (disabled) sau 15s — kiểm tra ảnh đính kèm/model/chế độ Video đã sẵn sàng chưa, còn tín dụng không.' };
       if (inputEl && !valueMatches(inputEl, request.prompt, request.residue || '')) {
         return { ok: false, error: 'Composer bị đổi nội dung ngay trước khi bấm — không gửi để tránh sai cảnh.' };
       }
@@ -601,6 +644,77 @@
           };
         })
         .filter(x => x.text || x.aria);
+      const fileInputs = [...document.querySelectorAll('input[type="file"]')].map(inp => ({
+        accept: inp.getAttribute('accept') || '',
+        multiple: !!inp.multiple,
+        id: inp.id || '',
+        cls: (inp.className || '').slice(0, 60),
+        parentAria: (inp.parentElement?.getAttribute('aria-label') || '').slice(0, 60)
+      }));
+      // Click "Thêm thành phần vào ô nhập câu lệnh" & "Điều kiện kích hoạt cài đặt" để xem menu gắn ảnh / Khung hình
+      let addMenu = [];
+      let fileInputsAfterAdd = [];
+      const addBtn = [...document.querySelectorAll('button')].find(b =>
+        isVisible(b) && /Thêm thành phần|Add ingredient|Add frame|Add to prompt/i.test(b.getAttribute('aria-label') || b.innerText || '')
+      );
+      if (addBtn) {
+        addBtn.click();
+        await new Promise(r => setTimeout(r, 900));
+        addMenu = [...document.querySelectorAll('button, [role="menuitem"], [role="option"], [role="tab"]')]
+          .filter(isVisible)
+          .slice(0, 40)
+          .map(b => {
+            const r = b.getBoundingClientRect();
+            return { text: norm(b.innerText || '').slice(0, 60), aria: (b.getAttribute('aria-label') || '').slice(0, 60), x: Math.round(r.x), y: Math.round(r.y) };
+          })
+          .filter(x => x.y > 200);
+        fileInputsAfterAdd = [...document.querySelectorAll('input[type="file"]')].map(inp => ({
+          accept: inp.getAttribute('accept') || '',
+          multiple: !!inp.multiple,
+          id: inp.id || '',
+          cls: (inp.className || '').slice(0, 60)
+        }));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        await new Promise(r => setTimeout(r, 400));
+      }
+      let settingsMenu = [];
+      const chipBtn = [...document.querySelectorAll('button')].find(b =>
+        isVisible(b) && /Điều kiện kích hoạt cài đặt|Settings trigger/i.test(b.getAttribute('aria-label') || '')
+      );
+      if (chipBtn) {
+        chipBtn.click();
+        await new Promise(r => setTimeout(r, 900));
+        settingsMenu = [...document.querySelectorAll('button, [role="menuitem"], [role="option"], [role="tab"], [role="radio"]')]
+          .filter(isVisible)
+          .slice(0, 40)
+          .map(b => {
+            const r = b.getBoundingClientRect();
+            return { text: norm(b.innerText || '').slice(0, 60), aria: (b.getAttribute('aria-label') || '').slice(0, 60), role: b.getAttribute('role') || '', x: Math.round(r.x), y: Math.round(r.y) };
+          })
+          .filter(x => x.y > 200);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        await new Promise(r => setTimeout(r, 300));
+      }
+      const rawEditables = [...document.querySelectorAll('[contenteditable="true"], textarea, [role="textbox"]')].map(el => {
+        const r = el.getBoundingClientRect();
+        const st = getComputedStyle(el);
+        return {
+          tag: el.tagName, role: el.getAttribute('role') || '',
+          txt: norm(el.innerText || el.value || '').slice(0, 60),
+          x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+          op: st.opacity, disp: st.display, vis: isVisible(el),
+          chkVis: typeof el.checkVisibility === 'function' ? el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) : null
+        };
+      });
+      const rawAddButtons = [...document.querySelectorAll('button, [role="button"]')].filter(b => /add|thành phần|tải lên|upload|video|bắt đầu tạo/i.test((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || ''))).map(b => {
+        const r = b.getBoundingClientRect();
+        return {
+          text: norm(b.innerText || '').slice(0, 40),
+          aria: (b.getAttribute('aria-label') || '').slice(0, 60),
+          x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+          vis: isVisible(b)
+        };
+      });
       return {
         url: location.href,
         title: document.title,
@@ -610,6 +724,12 @@
         innerHeight: window.innerHeight,
         inputs,
         buttons,
+        rawEditables,
+        rawAddButtons,
+        fileInputs,
+        addMenu,
+        fileInputsAfterAdd,
+        settingsMenu,
         hasFlowHost: isFlowPage()
       };
     },
@@ -651,13 +771,23 @@
         }
       };
 
-      // Đảm bảo đang ở tab "Tất cả nội dung nghe nhìn"
-      const allMediaBtn = [...document.querySelectorAll('button')].find(b =>
-        isVisible(b) && /Tất cả nội dung nghe nhìn|All media/i.test(b.innerText || '')
-      );
-      if (allMediaBtn) {
-        allMediaBtn.click();
+      // Chuyển sang tab lọc "videocam Video" bên sidebar trái để CHỈ quét video đã tạo (loại bỏ toàn bộ ảnh Tài sản Tiền kỳ đã upload!)
+      const vidTabBtn = [...document.querySelectorAll('button')].find(b => {
+        if (!isVisible(b)) return false;
+        const r = b.getBoundingClientRect();
+        return r.left < 260 && /^videocam\s*Video$|^Video$/i.test(norm(b.innerText || ''));
+      });
+      if (vidTabBtn) {
+        vidTabBtn.click();
         await new Promise(r => setTimeout(r, 1500));
+      } else {
+        const allMediaBtn = [...document.querySelectorAll('button')].find(b =>
+          isVisible(b) && /Tất cả nội dung nghe nhìn|All media/i.test(b.innerText || '')
+        );
+        if (allMediaBtn) {
+          allMediaBtn.click();
+          await new Promise(r => setTimeout(r, 1500));
+        }
       }
 
       const scanDeadline = Date.now() + 35000;
@@ -679,6 +809,9 @@
         for (const img of document.querySelectorAll('img')) {
           const r = img.getBoundingClientRect();
           const s = img.src || '';
+          const alt = img.alt || '';
+          // Bỏ qua ảnh tiền kỳ đã upload ("Ô hiển thị hình ảnh của người dùng") & avatar — chỉ lấy thẻ video!
+          if (/hình ảnh của người dùng|user uploaded|user image/i.test(alt)) continue;
           if (r.width >= 120 && r.height >= 70 && s && !/googleusercontent\.com\/a\//.test(s) && !cardImgsBySrc.has(s)) {
             cardImgsBySrc.set(s, img);
           }
@@ -786,6 +919,186 @@
         await new Promise(r => setTimeout(r, 250));
       }
       return { ok: true, probed: urls.length };
+    },
+
+    // === v1.6.10 Image-Anchored Ingredients Attachment (AF-ERR-88 / ENG-ERR-89) ===
+    async inspectComposerAttachments() {
+      const box = document.querySelector('flow-prompt-box');
+      let root = box;
+      if (!root) {
+        const settings = await getSettings();
+        let b = findInput(settings);
+        for (let i = 0; i < 5 && b && b.parentElement; i++) {
+          const p = b.parentElement;
+          if (p === document.body || p === document.documentElement) break;
+          if (p.getBoundingClientRect().height > 420) break;
+          b = p;
+        }
+        root = b || document.body;
+      }
+      const imgs = [...root.querySelectorAll('img')].filter(im => {
+        const r = im.getBoundingClientRect();
+        return r.width >= 18 && r.height >= 18 && r.top > window.innerHeight - 360;
+      }).map(im => {
+        const r = im.getBoundingClientRect();
+        const holder = im.closest('[aria-label="Thành phần"], [aria-label="Ingredient"], [role="button"], button, div');
+        const holderText = holder ? norm(holder.innerText || '') : '';
+        const hasError = /\berror\b/i.test(holderText) || !!holder?.querySelector('[aria-label*="lỗi" i], [aria-label*="error" i]');
+        return {
+          src: (im.currentSrc || im.src || '').slice(0, 110),
+          alt: (im.alt || '').slice(0, 60),
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+          natW: im.naturalWidth || 0,
+          x: Math.round(r.x),
+          y: Math.round(r.y),
+          holderText: holderText.slice(0, 80),
+          hasError
+        };
+      });
+      const chipBtns = [...root.querySelectorAll('button, [role="button"]')].filter(b => {
+        if (!isVisible(b)) return false;
+        const r = b.getBoundingClientRect();
+        return r.top > window.innerHeight - 360;
+      }).map(b => {
+        const r = b.getBoundingClientRect();
+        return {
+          text: norm(b.innerText || '').slice(0, 60),
+          aria: (b.getAttribute('aria-label') || '').slice(0, 60),
+          title: (b.getAttribute('title') || '').slice(0, 60),
+          x: Math.round(r.x + r.width / 2),
+          y: Math.round(r.y + r.height / 2)
+        };
+      });
+      const alerts = [...document.querySelectorAll('[role="alert"], [role="status"], [aria-live], .mdc-snackbar, [role="tooltip"]')]
+        .map(el => norm(el.innerText || '')).filter(Boolean).slice(0, 6);
+      return { ok: true, count: imgs.length, errorCount: imgs.filter(x => x.hasError).length, imgs, chipBtns, alerts };
+    },
+
+    async clearAttachedIngredients() {
+      let removed = 0;
+      // Cách 1: Nếu có nút "Xoá câu lệnh" (clear prompt + chips của Flow), bấm luôn!
+      const clearAllBtn = [...document.querySelectorAll('button, [role="button"]')].find(b =>
+        isVisible(b) && /Xoá câu lệnh|Xóa câu lệnh|Clear prompt/i.test((b.getAttribute('aria-label') || '') + ' ' + norm(b.innerText || ''))
+      );
+      if (clearAllBtn) {
+        clearAllBtn.click();
+        await new Promise(r => setTimeout(r, 500));
+        const afterClear = await api.inspectComposerAttachments();
+        if (afterClear.count === 0) return { ok: true, removed: 'clear_all_btn' };
+      }
+      // Cách 2: Click từng nút/icon "cancel" bên trong mỗi chip Thành phần
+      for (let pass = 0; pass < 8; pass++) {
+        const snap = await api.inspectComposerAttachments();
+        if (!snap.count) break;
+        const box = document.querySelector('flow-prompt-box') || document.body;
+        // Tìm chính xác icon/nút cancel trong chip Thành phần (có chứa <img> hoặc nằm trong aria="Thành phần")
+        let target = [...box.querySelectorAll('button, [role="button"], span, i')].find(el => {
+          const r = el.getBoundingClientRect();
+          if (r.width < 8 || r.height < 8 || r.top < window.innerHeight - 360) return false;
+          const t = norm(el.innerText || '');
+          const a = el.getAttribute('aria-label') || '';
+          if (/Thêm thành phần|Add ingredient|Xoá câu lệnh|Xóa câu lệnh|Tác nhân|Bắt đầu tạo|Điều kiện kích hoạt/i.test(a + ' ' + t)) return false;
+          if (/^(cancel|close)$/i.test(t) && el.closest('[aria-label="Thành phần"], [aria-label="Ingredient"]')) return true;
+          if (/xóa thành phần|remove ingredient|delete ingredient/i.test(a)) return true;
+          return false;
+        });
+        if (!target) {
+          // Fallback: nút có text chứa 'cancel' và nằm trong flow-prompt-box gần <img>
+          target = [...box.querySelectorAll('[aria-label="Thành phần"], [aria-label="Ingredient"]')][0];
+        }
+        if (!target) break;
+        target.click();
+        removed++;
+        await new Promise(r => setTimeout(r, 400));
+      }
+      const finalSnap = await api.inspectComposerAttachments();
+      return { ok: finalSnap.count === 0, removed, remaining: finalSnap.count };
+    },
+
+    async findAddIngredientButton() {
+      const hasRect = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width >= 12 && r.height >= 12 && r.top >= 120 && r.top < window.innerHeight + 60 && r.left >= 0 && r.left < window.innerWidth;
+      };
+      const btn = await waitFor(() => [...document.querySelectorAll('button, [role="button"]')].find(b =>
+        hasRect(b) && /Thêm thành phần|Add ingredient|Add frame|Add to prompt/i.test(b.getAttribute('aria-label') || '')
+      ), 8000, 250);
+      if (!btn) {
+        const all = [...document.querySelectorAll('button')].map(b => {
+          const r = b.getBoundingClientRect();
+          return { t: norm(b.innerText || '').slice(0, 30), a: (b.getAttribute('aria-label') || '').slice(0, 45), x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width) };
+        }).filter(x => x.y > 200);
+        return { ok: false, error: 'Không thấy nút Thêm thành phần có rect hợp lệ', innerHeight, all: all.slice(0, 20) };
+      }
+      // Thu thập chuỗi tổ tiên nếu có opacity=0 để chẩn đoán chính xác
+      const hiddenAnc = [];
+      let cur = btn;
+      for (let d = 0; d < 12 && cur && cur.nodeType === 1; d++) {
+        const st = getComputedStyle(cur);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.99) {
+          hiddenAnc.push({ d, tag: cur.tagName, op: st.opacity, vis: st.visibility, disp: st.display });
+        }
+        cur = cur.parentElement;
+      }
+      const r = btn.getBoundingClientRect();
+      // Click trực tiếp trên DOM (đã xác minh hoạt động 100% lúc 11:57 kể cả khi FLOW-PROMPT-BOX đang opacity:0!)
+      btn.click();
+      await new Promise(res => setTimeout(res, 750));
+      return {
+        ok: true,
+        clickedInDom: true,
+        rect: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) },
+        text: norm(btn.innerText || ''),
+        aria: btn.getAttribute('aria-label') || '',
+        hiddenAnc
+      };
+    },
+
+    async findUploadMenuButton() {
+      const hasRect = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width >= 12 && r.height >= 12 && r.top >= 120 && r.top < window.innerHeight + 60;
+      };
+      const upBtn = await waitFor(() => [...document.querySelectorAll('button, [role="menuitem"], [role="button"]')].find(b => {
+        if (!hasRect(b)) return false;
+        const t = norm((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || ''));
+        return /Tải nội dung nghe nhìn lên|Upload media|Upload image|Tải lên/i.test(t) && !/Tệp tải lên/i.test(t);
+      }), 5000, 200);
+      if (!upBtn) {
+        const btns = [...document.querySelectorAll('button, [role="menuitem"], [role="option"], [role="tab"]')].filter(hasRect).map(b => {
+          const r = b.getBoundingClientRect();
+          return { t: norm(b.innerText || '').slice(0, 45), a: (b.getAttribute('aria-label') || '').slice(0, 45), x: Math.round(r.x), y: Math.round(r.y) };
+        }).slice(0, 30);
+        return { ok: false, error: 'Không thấy nút Tải nội dung nghe nhìn lên sau khi bấm Thêm thành phần', btns };
+      }
+      const r = upBtn.getBoundingClientRect();
+      return { ok: true, rect: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }, text: norm(upBtn.innerText || '') };
+    },
+
+    async openUploadButton() {
+      return api.findUploadMenuButton();
+    },
+
+    async closeAddPopoverIfOpen() {
+      const hasUpload = [...document.querySelectorAll('button')].some(b =>
+        isVisible(b) && /Tải nội dung nghe nhìn lên|Upload media/i.test(b.innerText || '')
+      );
+      if (hasUpload) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        await new Promise(r => setTimeout(r, 350));
+      }
+      return { ok: true, closed: hasUpload };
+    },
+
+    async clickNewProject() {
+      const btn = await waitFor(() => [...document.querySelectorAll('button, a, [role="button"]')].filter(isVisible).find(b => {
+        const t = norm((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || ''));
+        return /Dự án mới|New project/i.test(t);
+      }), 10000, 300);
+      if (!btn) return { ok: false, error: 'Không tìm thấy nút Dự án mới / New project' };
+      btn.click();
+      return { ok: true, clicked: norm(btn.innerText || '') };
     }
   };
 
