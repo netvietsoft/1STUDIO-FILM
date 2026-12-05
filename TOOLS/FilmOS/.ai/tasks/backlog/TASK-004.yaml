@@ -1,0 +1,17 @@
+id: TASK-004
+title: Khung test (schema validation + golden harness + mock providers)
+owner: null
+assignee: agent-06
+status: backlog
+priority: P2
+phase: "0"
+decision_ref: D-9A
+dependencies: [TASK-003]
+files_allowed: ["tests/**", "scripts/**"]
+acceptance_criteria:
+  - "Schema-validate moi artifact mau"
+  - "Golden scenario replay harness chay duoc (assertion-based)"
+  - "Mock providers cho E2E brief-to-master khong ton credit"
+commands:
+  test: ["npm test"]
+max_fix_cycles: 5

@@ -1,0 +1,15 @@
+{
+  "updated_at": "2026-08-29 07:32",
+  "tasks": {
+    "running": 1,
+    "review": 2,
+    "blocked": 0,
+    "ready": 0,
+    "backlog": 4,
+    "done": 0
+  },
+  "active_tasks": 3,
+  "blocked_tasks": 0,
+  "rule_violations": [],
+  "project_status": "phase_-1_measurement"
+}

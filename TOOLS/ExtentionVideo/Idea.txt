@@ -1,0 +1,58 @@
+Phân tích yêu cầu 
+
+Ngôn ngữ: Tiếng Việt.
+
+Mục tiêu: Tạo một extension trên web.
+
+Ý tưởng: Extension tự động nhập lệnh vào "web flow" https://labs.google/fx/tools/flow, nhập lệnh  (prompt) và enter vào khung chat của flow để 
+sx ra video luon"  là một công cụ AI tạo video tự động hóa.
+ 
+Tích hợp: Extension giao tiếp với Claude (API) hoặc claude desktop
+
+Quy trình: Nội dung Claude sinh ra => chuyển sang "flow" => tự động sản xuất video.
+
+Yêu cầu: Đưa ra kế hoạch xây dựng, hướng dẫn hoặc mã nguồn cho extension này.
+
+Làm rõ luồng kiến trúc:
+
+Extension (Frontend): Có popup hoặc sidebar để nhập ý tưởng của người dùng.
+
+Backend/Proxy (tùy chọn, nhưng cần thiết để gọi API Claude an toàn, tránh lộ API key). Extension gọi tới một server nhỏ (ví dụ Node.js/Express) hoặc nếu extension dùng Manifest V3, phải gọi từ background service worker tới API của Claude trực tiếp nếu người dùng nhập key, hoặc gọi tới server của chính mình.
+
+Tự động nhập lệnh: Extension inject script vào tab đang mở của "web flow" (dùng chrome.scripting.executeScript), tìm ô input/textarea, set giá trị, và kích hoạt sự kiện (click nút gửi hoặc mô phỏng phím Enter).
+
+Xác định các thành phần cần thiết:
+
+manifest.json: Cấu hình extension (Manifest V3).
+
+popup.html + popup.js: Giao diện người dùng để nhập ý tưởng và hiển thị trạng thái.
+
+background.js: Xử lý gọi API Claude (để giữ bí mật API key nếu cần, hoặc chuyển tiếp).
+
+content.js: Script được inject để thao tác với DOM của trang "web flow".
+
+Server-side (tùy chọn, nhưng tôi sẽ đề xuất dùng Cloudflare Worker hoặc server đơn giản để tránh lộ key). Vì đây là hướng dẫn toàn diện, tôi sẽ cung cấp giải pháp sử dụng API key trực tiếp trong extension (cảnh báo rủi ro) và giải pháp server proxy.
+
+Giải quyết thách thức "web flow" cụ thể:
+
+Vì người dùng không nêu tên miền cụ thể, tôi cần viết code có tính tổng quát: tìm textarea, input[type="text"], hoặc div[contenteditable="true"] (thường thấy trong các công cụ AI hiện đại).
+
+Kích hoạt sự kiện: dispatchEvent(new Event('input', { bubbles: true })), click vào nút gửi gần nhất.
+
+Soạn thảo câu trả lời:
+
+Chào hỏi và khẳng định hiểu ý tưởng.
+
+Cung cấp tổng quan kiến trúc (3 thành phần chính: UI, Claude Connector, DOM Injector).
+
+Cung cấp code cụ thể chi tiết (manifest, popup, background, content script).
+
+Hướng dẫn cài đặt và sử dụng.
+
+Lưu ý quan trọng về bảo mật (API Key), CORS, và các sự kiện DOM đặc thù của từng trang web (có thể cần điều chỉnh selector).
+
+Đề xuất giải pháp thay thế (dùng server trung gian).
+
+Chào bạn! Ý tưởng rất hay: Một extension vừa giao tiếp với Claude để sinh nội dung, vừa tự động điền lệnh đó vào "web flow" (có thể là nền tảng AI tạo video như FlowGPT, Pika, Runway, hoặc một hệ thống nội bộ) để kích hoạt sản xuất video.
+
+Dưới đây là bộ code hoàn chỉnh và hướng dẫn chi tiết để bạn xây dựng extension này (Manifest V3 - chuẩn mới nhất của Chrome).

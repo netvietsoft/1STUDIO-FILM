@@ -1,0 +1,31 @@
+{
+  "manifest_version": "0.2",
+  "dxt_version": "0.1",
+  "name": "flow-bridge",
+  "display_name": "Flow Bridge — Claude → Google Flow",
+  "version": "1.1.0",
+  "description": "Gửi kịch bản video từ Claude sang extension 'Claude to Flow' để tự động điền và tạo video hàng loạt trên Google Flow (Veo). Chat: 'soạn kịch bản N cảnh về X rồi gửi sang Flow extension'.",
+  "author": {
+    "name": "Tony"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server/flow-bridge.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/flow-bridge.js"]
+    }
+  },
+  "tools": [
+    {
+      "name": "send_scenes_to_flow",
+      "description": "Gửi danh sách scene prompts sang extension Claude to Flow"
+    },
+    {
+      "name": "flow_bridge_status",
+      "description": "Kiểm tra trạng thái cầu nối"
+    }
+  ],
+  "keywords": ["flow", "veo", "video", "automation"],
+  "license": "MIT"
+}

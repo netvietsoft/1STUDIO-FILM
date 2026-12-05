@@ -35,6 +35,7 @@
 | ACQ-20261204-027 | STANDARD | PERFORMANCE | android/android11-oom-defense | Android 11+ Large-Catalog OOM Defense Standard: `android:largeHeap="true"`, `Bitmap.Config.RGB_565` JPEG Cover Decode (`-50%` RAM) + Adaptive `inSampleSize=2` on `<= 256MB` Heap + `MainActivity.onTrimMemory` LRU Eviction & Mandatory `dumpsys meminfo` 4GB Device Gate | 2026-12-04 | ceo-1company |
 | ACQ-20261204-028 | STANDARD | DESIGN | design-covers/bespoke-multilang-directwrite | 100% Bespoke Multi-Language Book Cover Standard: Per-Story AI Artwork (Zero Recycled Plates), Top-Corner Overlay-Free Safe Zones (Zero `END`/🎧 Collision), Windows DirectWrite Shaping for Devanagari/Indic Scripts & `/review` `?v=` Cache-Busting | 2026-12-04 | ceo-1company |
 | ACQ-20261204-029 | STANDARD | ARCHITECTURE | content-pipeline/multilang-1to1-continuity | Multi-Language Audiobook (`KO/ES/HI`) 1:1 Ingestion & Promo-Free Verification Standard: Transcript Language Forensic Gate, `ba[language^={lang}]` Anti-Auto-Dub Lock, 600s Chunked Whisper (`< 120 MB` RAM), Word-Level Mid-Ad Audio Excision, Full-Book `continuityReport` & Deep-Link `/review?batch=` Deck | 2026-12-04 | ceo-1company |
+| ACQ-20261205-030 | STANDARD | PROCESS | ai-film/preprod-6pack-and-local-post | 1STUDIO AI Film Hard Standard: Mandatory 6-Pack Pre-Production Asset Lock (`preprod-gate.cjs`), Dialogue-Only Video Gen (`VIDEO_PROMPT_MUST_EXCLUDE_BGM` — no BGM in Flow prompts), Zero-Skip Failed-Shot Law (`postprod-check` verifying gen-log + 100% `SHOT_001..N` completeness before post-prod), Smooth 8s/15s Transitions & Continuous Local 3-Bus Music Score (`-fps_mode cfr`, `-8 dB` auto-ducking, `-14 LUFS`) | 2026-12-05 | ceo-1company |
 
 ---
 
@@ -1604,3 +1605,45 @@ Không dùng `whisper` phiên âm lại khi đã có bản thảo gốc chuẩn 
 ### Links
 - Related ERR-ID: `ERR-20261204-027`
 - Files: `scripts/ingest_yt_multilang_15ch.py`, `scripts/publish_yt_multilang_15ch.py`, `scripts/apply_v374_final9_trims.py`, `scripts/resume_yt_multilang_wave2.ps1`, `Backend/src/routes.ts`, `apps/web/review.html`
+
+---
+
+## ACQ-20261205-030 — Chuẩn Cứng Tiền Kỳ 6 Bộ Tài Sản (`PREPROD_ASSET_LOCK`), `Claude to Flow v1.5.0` 2 Pha & Hậu Kỳ Local 3-Bus Cho Phim AI 1STUDIO
+
+- Status: STANDARD
+- Category: PROCESS
+- Component/Module: `TOOLS/preprod-gate.cjs`, `TOOLS/flow-ctl.mjs`, `TOOLS/ExtentionVideo/`, `PROJECTS/ai-film-knowledge-base/`, `PROJECTS/1studio-film-studio-spec/`
+- Created at: 2026-12-05
+- Updated at: 2026-12-05
+- Owner/Agent: `ceo-1company`
+- Tags: `ai-film`, `preprod-gate`, `character-360`, `expressions`, `wardrobe-props`, `multi-angle-background`, `google-flow`, `local-post-production`
+- Supersedes: None
+- Superseded by: None
+
+### Distilled knowledge
+1. **Cổng Cứng 6 Bộ Tài Sản Tiền Kỳ (Bắt buộc trước mọi lượt gen Video sản xuất):**
+   - **Bộ 1 — Nhân vật (`assets/characters/<id>/`):** Đủ 3 gói con cho TỪNG nhân vật: `turnaround_360/` (Chính diện · 3/4 · Ngang · Sau), `expressions/` (6–8 biểu cảm khuôn mặt), `wardrobe_footwear_props/` (bảng tách quần áo, giày dép & phụ kiện đi kèm).
+   - **Bộ 2 — Background đa góc & đa chiều (`assets/backgrounds/<id>/`):** Đủ 5 góc cố định của cùng 1 không gian (`establishing_3_4`, `reverse_180`, `side_left_right`, `high_angle`, `detail_closeup`) + `>= 3 spatialAnchors`.
+   - **Bộ 3–6:** `assets/props/` (Hero Props) · `assets/lookdev/` (Lookdev/Ánh sáng theo hồi) · `assets/keyframes/` (Storyboard Start/End Keyframes dùng Ingredients) · `assets/audio_bible/` + `preprod_lock.json` (`lockStatus: "LOCKED"`).
+2. **Cưỡng Chế Tự Động Bằng Code (`preprod-gate.cjs` + `flow-ctl.mjs` + `flow-bridge.js`):**
+   - Khởi tạo chuẩn bằng `node E:\1studio\TOOLS\flow-ctl.mjs preprod-init "<project-dir>" --duration 180`.
+   - Pha 1 chạy `--mode image` (`Nano Banana 2.1` qua `Claude to Flow v1.5.0`, không gắn prefix văn bản vào prompt ảnh tránh `AF-ERR-12`) + `control harvest_images`.
+   - Pha 2 (`--mode video` / MCP `send_scenes_to_flow`) **bị chặn cứng (`HTTP 400 / EXIT 1 PREPROD_ASSET_LOCK_REQUIRED`)** nếu chưa vượt `preprod-check`; công thức quân số Veo 8s: **3 phút = 25 cảnh**, chia lô `<= 6` cảnh, `delay >= 90s`, đối soát `rendered === expected`.
+3. **Gen Video Chỉ Thoại Không Nhạc · Cấm Bỏ Shot Lỗi · Cổng Hậu Kỳ Local 3-Bus (`AF-ERR-83/84/87` & `ENG-ERR-86/88`):**
+   - **Gen video CHỈ CÓ THOẠI, TUYỆT ĐỐI KHÔNG NHẠC NỀN:** `validateVideoPromptsNoMusic` trong `preprod-gate.cjs` chặn cứng (`VIDEO_PROMPT_MUST_EXCLUDE_BGM`) mọi prompt video thiếu `no background music` hoặc yêu cầu nhạc/BGM.
+   - **Cấm bỏ shot lỗi & Cấm ghép thiếu (`postprod-check`):** Mọi shot bị lỗi trên Flow bắt buộc gen lại thay thế. Trước hậu kỳ, `flow-ctl.mjs postprod-check "<project-dir>"` (và `local-post-produce.mjs`) kiểm **log gen video** + kiểm **đủ đúng 100% chuỗi ID `SHOT_001 → SHOT_NNN`** — thiếu dù 1 shot lập tức chặn cứng (`POSTPROD_MISSING_SHOTS_BLOCKED`) và liệt kê `missingShots[]` để gửi gen lại bổ sung.
+   - **Chuyển cảnh mượt 8s/15s & Nhạc nền xử lý 100% ở Hậu kỳ Local:** Cắt mép khựng `0.2–0.4s` + chuyển cảnh mượt (`Cut-on-Action` / `xfade` / `dissolve` + `J/L-Cut`) tại mọi điểm hết đoạn `8s` hoặc `15s`; ghép **1 nhạc nền liên tục (`Bus 3`)** xuyên suốt nhiều đoạn video để chuyển âm thanh & cảm xúc liền mạch (`sidechaincompress` auto-ducking `-8 dB`, `fade-out`/`acrossfade 1.5–3s`), xuất master `-fps_mode cfr` (FFmpeg 8), `24fps`, `yuv420p`, `bt709`, 2-pass `-14 LUFS`.
+
+### When to use
+Mọi dự án sản xuất tập phim ngắn, hoạt hình 2D/3D, anime, TVC hoặc series nhiều tập trên Google Flow (Veo 3 + Nano Banana 2.1), Seedance, Kling, LTX hay ComfyUI Local tại `1STUDIO`.
+
+### When not to use
+Chỉ được tạm bỏ qua bước khóa đầy đủ 6 bộ (bắt buộc khai báo tường minh `--allow-draft-t2v --reason "..."`) khi chạy bài test kỹ thuật kết nối/DOM ngắn 1 clip, tuyệt đối không áp dụng cho tập phim sản xuất bàn giao.
+
+### Evidence / Verification
+- E2E gate test: `preprod-check` trả `exit 1` khi thiếu tài sản, `flow-ctl.mjs push --mode video` & `POST http://127.0.0.1:8765/push` trả `PREPROD_ASSET_LOCK_REQUIRED`; sau khi đủ 6 bộ + `LOCKED` trả `exit 0 PREPROD_LOCKED_PASS`.
+- Chrome extension live đã tự cập nhật và báo về bridge `version: 1.5.0`; SHA-256 của 3 bản mirror `ai-film-director-1studio` và 2 bản `flow-batch-video` trùng khớp 100%.
+
+### Links
+- Related ERR-ID: `ERR-20261205-028`
+- Files: `TOOLS/preprod-gate.cjs`, `TOOLS/flow-ctl.mjs`, `TOOLS/ExtentionVideo/bridge/flow-bridge.js`, `TOOLS/ExtentionVideo/extension/manifest.json`, `PROJECTS/ai-film-knowledge-base/01_BO_TRI_THUC_CHUNG_LAM_PHIM_AI.md`, `PROJECTS/ai-film-knowledge-base/09_SO_DEN_LOI_PHO_BIEN_CAN_TRANH_LAM_PHIM_AI.md`, `PROJECTS/1studio-film-studio-spec/01_TRI_THUC_VA_SO_DEN_LOI_CODE_WEB_APP_AI_VIDEO.md`

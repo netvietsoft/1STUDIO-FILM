@@ -1,0 +1,360 @@
+<title>Mô hình vận hành FilmOS</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+  :root{
+    --bg:#F7F4EE; --panel:#FFFFFF; --ink:#211D16; --muted:#6B6254; --line:#D8D2C6;
+    --amber:#B4700F; --amber-soft:#F3E4CB; --blue:#33688C; --blue-soft:#DFE9F0;
+    --ok:#3E7D4E; --bad:#B0483C; --mono:'JetBrains Mono',Consolas,monospace;
+  }
+  :root:not([data-theme="light"]){}
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#1B1813; --panel:#242019; --ink:#EDE7DB; --muted:#A79E8C; --line:#3D372C;
+      --amber:#E2A644; --amber-soft:#3A2F1A; --blue:#82B3D6; --blue-soft:#20303C;
+      --ok:#7CBF8C; --bad:#E08573;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#1B1813; --panel:#242019; --ink:#EDE7DB; --muted:#A79E8C; --line:#3D372C;
+    --amber:#E2A644; --amber-soft:#3A2F1A; --blue:#82B3D6; --blue-soft:#20303C;
+    --ok:#7CBF8C; --bad:#E08573;
+  }
+  *{box-sizing:border-box}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family:'Be Vietnam Pro',system-ui,sans-serif;
+    line-height:1.6; margin:0; padding:0 20px 80px;
+  }
+  main{max-width:1080px; margin:0 auto}
+  header.hero{padding:56px 0 8px; border-bottom:3px solid var(--ink); margin-bottom:8px}
+  .kicker{font-family:var(--mono); font-size:12px; letter-spacing:.14em; text-transform:uppercase; color:var(--amber); font-weight:600}
+  h1{font-size:clamp(30px,5vw,44px); font-weight:800; line-height:1.12; margin:8px 0 10px; text-wrap:balance; letter-spacing:-.01em}
+  .lede{color:var(--muted); max-width:64ch; margin:0 0 18px; font-size:15.5px}
+  .legend{display:flex; flex-wrap:wrap; gap:10px 22px; padding:14px 0 18px; font-size:13px}
+  .legend span{display:inline-flex; align-items:center; gap:8px}
+  .dot{width:13px;height:13px;border-radius:3px;flex:none}
+  .dot.amber{background:var(--amber)} .dot.blue{background:var(--blue)}
+  .dot.okc{background:var(--ok)} .dot.badc{background:var(--bad)}
+  section{margin:44px 0}
+  .sec-head{display:flex; align-items:baseline; gap:14px; border-bottom:1px solid var(--line); padding-bottom:8px; margin-bottom:6px}
+  .sec-num{font-family:var(--mono); font-weight:600; color:var(--amber); font-size:14px}
+  h2{font-size:22px; font-weight:800; margin:0; text-wrap:balance}
+  .sec-sub{color:var(--muted); font-size:14px; margin:6px 0 18px; max-width:70ch}
+  figure{margin:0; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px 14px 8px; overflow-x:auto}
+  figure svg{display:block; min-width:940px; max-width:100%; height:auto; margin:0 auto}
+  figcaption{font-size:13px; color:var(--muted); padding:10px 6px 8px; border-top:1px dashed var(--line); margin-top:10px}
+  /* SVG token classes */
+  .box{fill:var(--panel); stroke:var(--ink); stroke-width:1.4}
+  .box-blue{fill:var(--blue-soft); stroke:var(--blue); stroke-width:1.4}
+  .box-amber{fill:var(--amber-soft); stroke:var(--amber); stroke-width:1.8}
+  .box-ghost{fill:none; stroke:var(--muted); stroke-width:1.2; stroke-dasharray:5 4}
+  .t{font-family:'Be Vietnam Pro',sans-serif; font-size:13px; font-weight:600; fill:var(--ink)}
+  .ts{font-family:'Be Vietnam Pro',sans-serif; font-size:11.5px; fill:var(--muted)}
+  .tm{font-family:var(--mono); font-size:10.5px; fill:var(--blue)}
+  .tma{font-family:var(--mono); font-size:10.5px; fill:var(--amber)}
+  .tw{font-family:'Be Vietnam Pro',sans-serif; font-size:12px; font-weight:600; fill:var(--amber)}
+  .tb{font-family:'Be Vietnam Pro',sans-serif; font-size:12px; font-weight:600; fill:var(--blue)}
+  .tok{fill:var(--ok)} .tbad{fill:var(--bad)}
+  .flow{stroke:var(--blue); stroke-width:1.6; fill:none}
+  .flow-ink{stroke:var(--ink); stroke-width:1.4; fill:none}
+  .flow-amber{stroke:var(--amber); stroke-width:1.8; fill:none}
+  .flow-ok{stroke:var(--ok); stroke-width:1.6; fill:none}
+  .flow-bad{stroke:var(--bad); stroke-width:1.6; fill:none; stroke-dasharray:6 4}
+  .flow-dash{stroke:var(--muted); stroke-width:1.3; fill:none; stroke-dasharray:5 4}
+  /* mapping table */
+  table{width:100%; border-collapse:collapse; font-size:14px; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden}
+  th{font-family:var(--mono); font-size:11.5px; letter-spacing:.1em; text-transform:uppercase; text-align:left; padding:12px 14px; border-bottom:2px solid var(--ink)}
+  th.u{color:var(--amber)} th.m{color:var(--blue)}
+  td{padding:11px 14px; border-bottom:1px solid var(--line); vertical-align:top}
+  tr:last-child td{border-bottom:none}
+  td.step{font-weight:600; white-space:nowrap}
+  td .ev{font-family:var(--mono); font-size:11px; color:var(--blue); display:block; margin-top:3px}
+  .note{background:var(--amber-soft); border-left:4px solid var(--amber); border-radius:0 8px 8px 0; padding:12px 16px; font-size:14px; margin:18px 0}
+  .src{font-size:12.5px; color:var(--muted); font-family:var(--mono); margin-top:40px; border-top:1px solid var(--line); padding-top:14px; line-height:2}
+  @media (prefers-reduced-motion: no-preference){ /* không dùng animation — trang tra cứu */ }
+</style>
+
+<main>
+<header class="hero">
+  <div class="kicker">AI Film Factory · FilmOS V1.1 draft · 27/08/2026</div>
+  <h1>Mô hình vận hành FilmOS</h1>
+  <p class="lede">Một trang để hiểu cả hai phía của cùng một dây chuyền: <strong>bạn chạm vào đâu</strong> (các cửa duyệt) và <strong>bộ máy làm gì bên dưới</strong> — cùng lộ trình xây dựng đã chốt sau review 18 quyết định.</p>
+  <div class="legend">
+    <span><i class="dot amber"></i> Hổ phách — điểm chạm <strong>con người</strong> (cửa duyệt, quyết định)</span>
+    <span><i class="dot blue"></i> Xanh trăng — dòng chảy <strong>tự động của máy</strong></span>
+    <span><i class="dot okc"></i> Đạt</span>
+    <span><i class="dot badc"></i> Hỏng / retake</span>
+  </div>
+</header>
+
+<section>
+  <div class="sec-head"><span class="sec-num">01</span><h2>Hôm nay — dây chuyền đang kiếm cơm (freeze, chỉ bugfix + ghi corpus)</h2></div>
+  <p class="sec-sub">Đây là hệ đang sản xuất video mỗi ngày. Nó tiếp tục chạy nguyên trạng trong suốt thời gian xây FilmOS.</p>
+  <figure>
+    <svg viewBox="0 0 1040 150" role="img" aria-label="Dây chuyền hiện tại: bạn nói ý tưởng với Claude Desktop, kịch bản đi qua flow-bridge tới extension, extension điền vào Google Flow để render, video tải về bằng Flow Downloader; mọi prompt và kết quả được ghi vào corpus JSONL.">
+      <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <rect class="box-amber" x="10" y="34" width="120" height="52" rx="8"/>
+      <text class="t" x="70" y="56" text-anchor="middle">Bạn</text>
+      <text class="ts" x="70" y="73" text-anchor="middle">nói ý tưởng</text>
+      <rect class="box" x="180" y="34" width="150" height="52" rx="8"/>
+      <text class="t" x="255" y="56" text-anchor="middle">Claude Desktop</text>
+      <text class="ts" x="255" y="73" text-anchor="middle">skill soạn N cảnh</text>
+      <rect class="box" x="380" y="34" width="130" height="52" rx="8"/>
+      <text class="t" x="445" y="56" text-anchor="middle">flow-bridge</text>
+      <text class="ts" x="445" y="73" text-anchor="middle">:8765</text>
+      <rect class="box" x="560" y="34" width="140" height="52" rx="8"/>
+      <text class="t" x="630" y="56" text-anchor="middle">Extension</text>
+      <text class="ts" x="630" y="73" text-anchor="middle">trusted input</text>
+      <rect class="box" x="750" y="34" width="130" height="52" rx="8"/>
+      <text class="t" x="815" y="56" text-anchor="middle">Google Flow</text>
+      <text class="ts" x="815" y="73" text-anchor="middle">Veo render</text>
+      <rect class="box" x="920" y="34" width="110" height="52" rx="8"/>
+      <text class="t" x="975" y="56" text-anchor="middle">Downloader</text>
+      <text class="ts" x="975" y="73" text-anchor="middle">SHOT_xxx.mp4</text>
+      <g color="var(--blue)">
+        <line class="flow" x1="130" y1="60" x2="176" y2="60" marker-end="url(#a1)"/>
+        <line class="flow" x1="330" y1="60" x2="376" y2="60" marker-end="url(#a1)"/>
+        <line class="flow" x1="510" y1="60" x2="556" y2="60" marker-end="url(#a1)"/>
+        <line class="flow" x1="700" y1="60" x2="746" y2="60" marker-end="url(#a1)"/>
+        <line class="flow" x1="880" y1="60" x2="916" y2="60" marker-end="url(#a1)"/>
+      </g>
+      <text class="tm" x="153" y="50" text-anchor="middle">chat</text>
+      <text class="tm" x="353" y="50" text-anchor="middle">MCP tool</text>
+      <text class="tm" x="533" y="50" text-anchor="middle">poll 30s</text>
+      <text class="tm" x="723" y="50" text-anchor="middle">điền + Tạo</text>
+      <text class="tm" x="898" y="50" text-anchor="middle">4K</text>
+      <path class="flow-dash" d="M630 86 v22 h-282" color="var(--muted)" marker-end="url(#a1)"/>
+      <rect class="box-ghost" x="200" y="94" width="148" height="30" rx="6"/>
+      <text class="ts" x="274" y="113" text-anchor="middle">corpus JSONL (T1 — mới)</text>
+      <text class="ts" x="648" y="104">ghi prompt + kết quả + verdict của bạn</text>
+    </svg>
+    <figcaption>Sơ đồ 01 — Pipeline hiện tại giữ nguyên vai trò sản xuất. Bổ sung duy nhất được phép: ghi corpus (prompt gửi đi, video nhận về, bạn chấm đạt/hỏng) — nguồn dữ liệu chuẩn để FilmOS học sau này.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="sec-head"><span class="sec-num">02</span><h2>FilmOS qua mắt người dùng — một phim, năm cửa duyệt</h2></div>
+  <p class="sec-sub">Bạn chỉ xuất hiện ở các ô hổ phách. Giữa các cửa, máy tự chạy và bạn nhìn tiến độ. Nguyên tắc đã chốt: mọi nút đốt tài nguyên đều qua tay người (QC v1 human-in-loop).</p>
+  <figure>
+    <svg viewBox="0 0 1040 300" role="img" aria-label="Hành trình người dùng qua FilmOS: viết brief, duyệt câu chuyện, duyệt nhân vật bối cảnh, duyệt storyboard, máy sản xuất các take, bạn chấm đạt hoặc retake từng take, duyệt bản dựng thô, nhận master và gói giao hàng.">
+      <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <!-- hàng trên -->
+      <rect class="box-amber" x="10" y="30" width="150" height="64" rx="8"/>
+      <text class="t" x="85" y="54" text-anchor="middle">1 · Kể ý tưởng</text>
+      <text class="ts" x="85" y="72" text-anchor="middle">chat tự nhiên / dán truyện</text>
+      <rect class="box-amber" x="230" y="30" width="150" height="64" rx="8"/>
+      <text class="t" x="305" y="54" text-anchor="middle">2 · Duyệt câu chuyện</text>
+      <text class="ts" x="305" y="72" text-anchor="middle">logline · hồi · nhịp</text>
+      <rect class="box-amber" x="450" y="30" width="170" height="64" rx="8"/>
+      <text class="t" x="535" y="54" text-anchor="middle">3 · Duyệt nhân vật + bối cảnh</text>
+      <text class="ts" x="535" y="72" text-anchor="middle">khóa mặt, phục trang, không gian</text>
+      <rect class="box-amber" x="690" y="30" width="150" height="64" rx="8"/>
+      <text class="t" x="765" y="54" text-anchor="middle">4 · Duyệt storyboard</text>
+      <text class="ts" x="765" y="72" text-anchor="middle">khung hình từng shot</text>
+      <rect class="box-blue" x="910" y="30" width="120" height="64" rx="8"/>
+      <text class="tb" x="970" y="54" text-anchor="middle">Máy sản xuất</text>
+      <text class="ts" x="970" y="72" text-anchor="middle">bạn xem tiến độ</text>
+      <g color="var(--ink)">
+        <line class="flow-ink" x1="160" y1="62" x2="226" y2="62" marker-end="url(#a2)"/>
+        <line class="flow-ink" x1="380" y1="62" x2="446" y2="62" marker-end="url(#a2)"/>
+        <line class="flow-ink" x1="620" y1="62" x2="686" y2="62" marker-end="url(#a2)"/>
+        <line class="flow-ink" x1="840" y1="62" x2="906" y2="62" marker-end="url(#a2)"/>
+      </g>
+      <!-- xuống hàng dưới -->
+      <path class="flow-ink" d="M970 94 v40 h-60" color="var(--ink)" marker-end="url(#a2)"/>
+      <!-- hàng dưới (phải sang trái) -->
+      <rect class="box-amber" x="690" y="150" width="215" height="76" rx="8"/>
+      <text class="t" x="797" y="172" text-anchor="middle">5 · Chấm từng take (1 click)</text>
+      <text class="ts" x="797" y="190" text-anchor="middle">máy gợi ý điểm + lỗi tìm thấy</text>
+      <text class="ts" x="797" y="207" text-anchor="middle"><tspan class="tok">✓ đạt</tspan>   ·   <tspan class="tbad">↻ retake có kiểm soát</tspan></text>
+      <rect class="box-amber" x="450" y="150" width="170" height="76" rx="8"/>
+      <text class="t" x="535" y="178" text-anchor="middle">6 · Duyệt bản dựng thô</text>
+      <text class="ts" x="535" y="196" text-anchor="middle">đổi take · nhịp cắt · nhạc</text>
+      <rect class="box" x="230" y="150" width="150" height="76" rx="8"/>
+      <text class="t" x="305" y="178" text-anchor="middle">7 · Nhận Master</text>
+      <text class="ts" x="305" y="196" text-anchor="middle">+ phụ đề, thumbnail,</text>
+      <text class="ts" x="305" y="212" text-anchor="middle">bản cắt dọc/ngang</text>
+      <g color="var(--ink)">
+        <line class="flow-ink" x1="690" y1="188" x2="624" y2="188" marker-end="url(#a2)"/>
+        <line class="flow-ink" x1="450" y1="188" x2="384" y2="188" marker-end="url(#a2)"/>
+      </g>
+      <!-- vòng retake -->
+      <path class="flow-bad" d="M905 200 h60 v-70" color="var(--bad)" marker-end="url(#a2)"/>
+      <text class="ts tbad" x="1000" y="176" text-anchor="middle">retake</text>
+      <text class="ts" x="20" y="262">Quy tắc tiền: mỗi lần retake hiện rõ <tspan class="tw">giá quota/tiền</tspan> trước khi bạn bấm — không có gì tự đốt tài nguyên sau lưng bạn.</text>
+      <text class="ts" x="20" y="284">Chế độ AUTO chỉ mở dần cho loại lỗi mà máy đã chứng minh chấm đúng (pre-study trên corpus của chính bạn).</text>
+    </svg>
+    <figcaption>Sơ đồ 02 — Hành trình một bộ phim từ ý tưởng đến master: 5 cửa duyệt hổ phách là toàn bộ những gì bạn phải làm; phần còn lại máy tự chạy và báo tiến độ.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="sec-head"><span class="sec-num">03</span><h2>Bên dưới nắp capo — bộ máy kỹ thuật của cùng hành trình đó</h2></div>
+  <p class="sec-sub">Cùng một dòng chảy, nhìn từ phía hệ thống: 5 lớp của FilmOS và vòng lặp QC–Retake ở trung tâm. Chú ý 2 đường tài nguyên khác nhau ở tầng thi hành.</p>
+  <figure>
+    <svg viewBox="0 0 1040 640" role="img" aria-label="Kiến trúc kỹ thuật FilmOS: brief vào Orchestrator tạo DAG, tầng sáng tạo sinh Story Bible, nhân vật, kịch bản, shot list rồi biên dịch thành Film DSL; Prompt Compiler và Router đưa job tới hai loại executor là Chrome extension theo tài khoản hoặc API trả tiền; take sinh ra đi qua QC có người quyết, đạt thì cập nhật continuity state, hỏng thì Repair chỉ chỉnh các trường đã chứng minh rồi retake; các take đạt vào Voice Edit và render Master; mọi thứ ghi vào corpus.">
+      <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <!-- Lớp điều hành -->
+      <rect class="box" x="10" y="16" width="240" height="58" rx="8"/>
+      <text class="t" x="130" y="38" text-anchor="middle">Orchestrator · Producer</text>
+      <text class="ts" x="130" y="55" text-anchor="middle">DAG · ngân sách 2 loại: quota | $</text>
+      <text class="tm" x="270" y="40">brief.normalized</text>
+      <!-- Lớp sáng tạo -->
+      <rect class="box" x="10" y="110" width="1020" height="96" rx="8"/>
+      <text class="tw" x="26" y="132">TẦNG SÁNG TẠO (LLM)</text>
+      <rect class="box" x="26" y="144" width="150" height="48" rx="6"/>
+      <text class="t" x="101" y="164" text-anchor="middle">Story Bible</text>
+      <text class="tm" x="101" y="181" text-anchor="middle">story.approved</text>
+      <rect class="box" x="216" y="144" width="180" height="48" rx="6"/>
+      <text class="t" x="306" y="164" text-anchor="middle">Nhân vật + Thế giới</text>
+      <text class="tm" x="306" y="181" text-anchor="middle">character.locked</text>
+      <rect class="box" x="436" y="144" width="140" height="48" rx="6"/>
+      <text class="t" x="506" y="164" text-anchor="middle">Kịch bản</text>
+      <text class="tm" x="506" y="181" text-anchor="middle">script.approved</text>
+      <rect class="box" x="616" y="144" width="150" height="48" rx="6"/>
+      <text class="t" x="691" y="164" text-anchor="middle">Shot Planning</text>
+      <text class="tm" x="691" y="181" text-anchor="middle">shots.planned</text>
+      <rect class="box-blue" x="806" y="144" width="208" height="48" rx="6"/>
+      <text class="t" x="910" y="163" text-anchor="middle">Film DSL v1</text>
+      <text class="ts" x="910" y="181" text-anchor="middle">field: honored ✓ / aspirational ✎</text>
+      <g color="var(--ink)">
+        <line class="flow-ink" x1="176" y1="168" x2="212" y2="168" marker-end="url(#a3)"/>
+        <line class="flow-ink" x1="396" y1="168" x2="432" y2="168" marker-end="url(#a3)"/>
+        <line class="flow-ink" x1="576" y1="168" x2="612" y2="168" marker-end="url(#a3)"/>
+        <line class="flow-ink" x1="766" y1="168" x2="802" y2="168" marker-end="url(#a3)"/>
+      </g>
+      <g color="var(--blue)"><line class="flow" x1="130" y1="74" x2="130" y2="106" marker-end="url(#a3)"/></g>
+      <!-- Compiler + Router -->
+      <g color="var(--blue)"><line class="flow" x1="910" y1="206" x2="910" y2="238" marker-end="url(#a3)"/></g>
+      <rect class="box" x="700" y="242" width="200" height="52" rx="8"/>
+      <text class="t" x="800" y="263" text-anchor="middle">Prompt Compiler</text>
+      <text class="ts" x="800" y="280" text-anchor="middle">DSL → payload từng provider</text>
+      <rect class="box" x="430" y="242" width="210" height="52" rx="8"/>
+      <text class="t" x="535" y="263" text-anchor="middle">Router v1 (luật cứng)</text>
+      <text class="ts" x="535" y="280" text-anchor="middle">capability + ưu tiên · log lý do</text>
+      <g color="var(--blue)"><line class="flow" x1="700" y1="268" x2="644" y2="268" marker-end="url(#a3)"/></g>
+      <text class="tm" x="672" y="258" text-anchor="middle">prompt.compiled</text>
+      <!-- 2 executor -->
+      <g color="var(--blue)">
+        <path class="flow" d="M480 294 v40 h-260 v28" marker-end="url(#a3)"/>
+        <path class="flow" d="M590 294 v40 h190 v28" marker-end="url(#a3)"/>
+      </g>
+      <rect class="box-blue" x="60" y="366" width="320" height="88" rx="8"/>
+      <text class="t" x="220" y="388" text-anchor="middle">ExecutorProvider — trình duyệt</text>
+      <text class="ts" x="220" y="406" text-anchor="middle">Chrome profile × N tài khoản Veo/Flow</text>
+      <text class="ts" x="220" y="423" text-anchor="middle">1 việc/acc · nhịp ≥30s · cooldown · không hủy được</text>
+      <text class="tm" x="220" y="441" text-anchor="middle">tài nguyên = QUOTA + rủi ro acc</text>
+      <rect class="box-blue" x="620" y="366" width="320" height="88" rx="8"/>
+      <text class="t" x="780" y="388" text-anchor="middle">ApiProvider — API trả phí</text>
+      <text class="ts" x="780" y="406" text-anchor="middle">Seedance · Kling · LTX… (key nhiều acc, rotate)</text>
+      <text class="ts" x="780" y="423" text-anchor="middle">statusBatch bắt buộc · map đủ mọi trạng thái kết</text>
+      <text class="tm" x="780" y="441" text-anchor="middle">tài nguyên = TIỀN ($)</text>
+      <!-- Take + QC -->
+      <g color="var(--blue)">
+        <path class="flow" d="M220 454 v30 h250 v20" marker-end="url(#a3)"/>
+        <path class="flow" d="M780 454 v30 h-250 v20" marker-end="url(#a3)"/>
+      </g>
+      <text class="tm" x="500" y="478" text-anchor="middle">video.generated → TAKE</text>
+      <rect class="box-amber" x="360" y="508" width="340" height="72" rx="8"/>
+      <text class="t" x="530" y="530" text-anchor="middle">QC — máy chấm gợi ý, NGƯỜI quyết</text>
+      <text class="ts" x="530" y="548" text-anchor="middle">VLM: identity · continuity · motion (kèm bằng chứng)</text>
+      <text class="ts" x="530" y="565" text-anchor="middle">so declared ↔ observed → continuity_violation</text>
+      <!-- đạt -->
+      <g color="var(--ok)"><path class="flow-ok" d="M700 544 h130" marker-end="url(#a3)"/></g>
+      <rect class="box" x="834" y="508" width="196" height="72" rx="8"/>
+      <text class="t" x="932" y="530" text-anchor="middle">Continuity State</text>
+      <text class="ts" x="932" y="548" text-anchor="middle">declared + observed</text>
+      <text class="ts" x="932" y="565" text-anchor="middle">nạp cho shot kế tiếp</text>
+      <text class="ts tok" x="762" y="534" text-anchor="middle">✓ đạt</text>
+      <path class="flow" d="M932 508 v-40 h-100" color="var(--blue)" marker-end="url(#a3)"/>
+      <!-- hỏng -->
+      <g color="var(--bad)"><path class="flow-bad" d="M360 544 h-130" marker-end="url(#a3)"/></g>
+      <rect class="box" x="30" y="508" width="196" height="72" rx="8"/>
+      <text class="t" x="128" y="530" text-anchor="middle">Repair · Retake</text>
+      <text class="ts" x="128" y="548" text-anchor="middle">delta nhỏ nhất · tối đa 3 lần</text>
+      <text class="ts" x="128" y="565" text-anchor="middle">chỉ vặn field honored ✓</text>
+      <text class="ts tbad" x="295" y="534" text-anchor="middle">↻ hỏng</text>
+      <path class="flow-bad" d="M128 508 v-34 h92 v-40" color="var(--bad)" marker-end="url(#a3)"/>
+      <!-- corpus -->
+      <path class="flow-dash" d="M530 580 v34 h280" color="var(--muted)" marker-end="url(#a3)"/>
+      <rect class="box-ghost" x="814" y="600" width="216" height="30" rx="6"/>
+      <text class="ts" x="922" y="619" text-anchor="middle">corpus: prompt + take + verdict</text>
+      <text class="ts" x="20" y="622">Take đạt → Voice · Edit · Master (lộ trình mới: voice+edit vào ngay bản chạy đầu tiên).</text>
+    </svg>
+    <figcaption>Sơ đồ 03 — Bộ máy 5 lớp: điều hành → sáng tạo → biên dịch/định tuyến → thi hành (2 loại tài nguyên: quota-tài-khoản và tiền-API) → QC-Retake. Ô hổ phách duy nhất giữa dòng máy là QC: người bấm nút cuối. Mọi kết quả nuôi ngược corpus để máy khôn dần.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="sec-head"><span class="sec-num">04</span><h2>Bản đồ ánh xạ — bạn thấy gì · máy làm gì</h2></div>
+  <table>
+    <thead><tr><th style="width:20%">Bước</th><th class="u" style="width:37%">Phía bạn (hổ phách)</th><th class="m">Phía máy (xanh trăng)</th></tr></thead>
+    <tbody>
+      <tr><td class="step">Ý tưởng</td><td>Chat tự nhiên / dán truyện, PDF, ảnh tham chiếu</td><td>Intake chuẩn hóa thành ProjectBrief; tách ý sáng tạo khỏi ràng buộc kỹ thuật<span class="ev">brief.normalized</span></td></tr>
+      <tr><td class="step">Câu chuyện</td><td>Đọc logline + nhịp hồi, sửa hoặc duyệt</td><td>Story Architecture dựng Story Bible (nguồn sự thật duy nhất, có version)<span class="ev">story.approved</span></td></tr>
+      <tr><td class="step">Nhân vật & bối cảnh</td><td>Xem sheet nhân vật + không gian, khóa hoặc yêu cầu đổi</td><td>Character/World Studio tạo identity lock + spatial map; asset có version + cờ approved<span class="ev">character.locked · location.locked</span></td></tr>
+      <tr><td class="step">Storyboard</td><td>Duyệt khung hình từng shot (đây là first-frame của video — rẻ hơn video ~18×)</td><td>Director + Shot Planning → Film DSL → sinh khung; ràng buộc blocking/trục 180°<span class="ev">storyboard.approved</span></td></tr>
+      <tr><td class="step">Sản xuất</td><td>Nhìn tiến độ %, sức khỏe tài khoản, chi phí cộng dồn</td><td>Compiler → Router → Executor (N acc Veo qua extension / API); counter cộng dồn + đối soát định kỳ<span class="ev">generation.submitted · video.generated · account.cooldown</span></td></tr>
+      <tr><td class="step">Chấm take</td><td>1 click đạt/retake trên mỗi take; thấy giá trước khi bấm retake</td><td>VLM chấm gợi ý theo scorer contract; so declared↔observed; Repair chỉ chỉnh field honored<span class="ev">qc.visual.done · retake.completed</span></td></tr>
+      <tr><td class="step">Dựng & giao</td><td>Duyệt rough cut, nhận Master + phụ đề + thumbnail + bản cắt nền tảng</td><td>Voice/TTS + Edit timeline (EDL) + trộn tiếng + render; mọi asset truy được nguồn gốc<span class="ev">edit.rough.ready · master.ready · delivery.ready</span></td></tr>
+    </tbody>
+  </table>
+  <div class="note"><strong>Một luật xuyên suốt:</strong> máy được quyền <em>đề xuất</em> mọi thứ, nhưng mọi hành động tiêu quota/tiền chỉ chạy sau cái gật đầu hổ phách — cho tới khi từng loại quyết định chứng minh được độ tin bằng dữ liệu corpus của chính bạn.</div>
+</section>
+
+<section>
+  <div class="sec-head"><span class="sec-num">05</span><h2>Lộ trình xây — hai làn chung sống</h2></div>
+  <p class="sec-sub">Làn trên nuôi cơm, làn dưới xây tương lai. FilmOS chỉ tiếp quản sản xuất khi vượt cổng đo lường thật.</p>
+  <figure>
+    <svg viewBox="0 0 1040 300" role="img" aria-label="Hai làn thời gian: làn trên là pipeline hiện tại tiếp tục sản xuất ở chế độ đóng băng chỉ sửa lỗi và ghi corpus; làn dưới là FilmOS đi qua Phase trừ một đo kinh tế, Phase 0 hợp đồng lõi, Phase 1 lát cắt dọc có thoại và dựng, Phase 2 kiểm chứng capability, Phase 3 continuity, Phase 4 trở đi studio; mũi tên cutover từ FilmOS lên làn sản xuất khi đạt tiêu chí rẻ nhanh hơn liên tục hai tuần.">
+      <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <text class="tw" x="14" y="30">LÀN SẢN XUẤT (hôm nay)</text>
+      <rect class="box" x="14" y="42" width="1016" height="46" rx="8"/>
+      <text class="t" x="30" y="70">Pipeline hiện tại — freeze: chỉ bugfix + ghi corpus · vẫn ra video mỗi ngày</text>
+      <text class="tb" x="14" y="132">LÀN FILMOS (greenfield)</text>
+      <rect class="box-amber" x="14" y="144" width="140" height="70" rx="8"/>
+      <text class="t" x="84" y="168" text-anchor="middle">Phase −1</text>
+      <text class="ts" x="84" y="185" text-anchor="middle">đo kinh tế thật</text>
+      <text class="ts" x="84" y="201" text-anchor="middle">quota/phim · vi-VN</text>
+      <rect class="box" x="196" y="144" width="150" height="70" rx="8"/>
+      <text class="t" x="271" y="168" text-anchor="middle">Phase 0</text>
+      <text class="ts" x="271" y="185" text-anchor="middle">khóa lõi nhỏ: ID,</text>
+      <text class="ts" x="271" y="201" text-anchor="middle">event, provider IF</text>
+      <rect class="box-blue" x="388" y="144" width="170" height="70" rx="8"/>
+      <text class="t" x="473" y="168" text-anchor="middle">Phase 1 — lát cắt dọc</text>
+      <text class="ts" x="473" y="185" text-anchor="middle">brief → phim CÓ THOẠI</text>
+      <text class="ts" x="473" y="201" text-anchor="middle">+ dựng thô (mini-drama)</text>
+      <rect class="box" x="600" y="144" width="140" height="70" rx="8"/>
+      <text class="t" x="670" y="168" text-anchor="middle">Phase 2</text>
+      <text class="ts" x="670" y="185" text-anchor="middle">kiểm chứng capability</text>
+      <text class="ts" x="670" y="201" text-anchor="middle">field honored ✓</text>
+      <rect class="box" x="782" y="144" width="120" height="70" rx="8"/>
+      <text class="t" x="842" y="168" text-anchor="middle">Phase 3</text>
+      <text class="ts" x="842" y="185" text-anchor="middle">Continuity</text>
+      <text class="ts" x="842" y="201" text-anchor="middle">Engine đầy đủ</text>
+      <rect class="box" x="944" y="144" width="86" height="70" rx="8"/>
+      <text class="t" x="987" y="168" text-anchor="middle">P4+</text>
+      <text class="ts" x="987" y="185" text-anchor="middle">Studio ·</text>
+      <text class="ts" x="987" y="201" text-anchor="middle">multi-model</text>
+      <g color="var(--ink)">
+        <line class="flow-ink" x1="154" y1="179" x2="192" y2="179" marker-end="url(#a4)"/>
+        <line class="flow-ink" x1="346" y1="179" x2="384" y2="179" marker-end="url(#a4)"/>
+        <line class="flow-ink" x1="558" y1="179" x2="596" y2="179" marker-end="url(#a4)"/>
+        <line class="flow-ink" x1="740" y1="179" x2="778" y2="179" marker-end="url(#a4)"/>
+        <line class="flow-ink" x1="902" y1="179" x2="940" y2="179" marker-end="url(#a4)"/>
+      </g>
+      <!-- corpus từ làn trên xuống Phase -1 -->
+      <path class="flow-dash" d="M84 88 v52" color="var(--muted)" marker-end="url(#a4)"/>
+      <text class="ts" x="96" y="118">corpus + số đo</text>
+      <!-- cutover -->
+      <g color="var(--ok)"><path class="flow-ok" d="M473 144 v-26 h340 v-26" marker-end="url(#a4)"/></g>
+      <text class="ts tok" x="640" y="112" text-anchor="middle">CỔNG TIẾP QUẢN: rẻ/nhanh hơn pipeline cũ liên tục 2 tuần</text>
+      <text class="ts" x="14" y="250">Mỗi phase có thời hạn + tiêu chí dừng (kill-criteria). Không đạt cổng → FilmOS không được tiếp quản, làn trên vẫn nuôi cơm — không có canh bạc tất tay.</text>
+      <text class="ts" x="14" y="272">Tính năng mới mặc định vào làn FilmOS; làn trên chỉ nhận sửa lỗi.</text>
+    </svg>
+    <figcaption>Sơ đồ 05 — Chiến lược hai làn: giá trị chảy liên tục ở làn trên trong khi FilmOS trưởng thành ở làn dưới; mũi tên xanh lá là cổng tiếp quản dựa trên số đo, không dựa trên cảm tính.</figcaption>
+  </figure>
+</section>
+
+<p class="src">Nguồn: filmos-v1-extracted.md (tầm nhìn V1.0 + PHỤ LỤC REVIEW 18 quyết định, 27/08/2026) · ai-studio-design.md · 3 tài liệu chưng cất otherskill/IdeoGlow.<br>Chú giải màu mượn từ chính DSL mẫu: KEY=WARM_TUNGSTEN (người) · FILL=BLUE_MOON (máy).</p>
+</main>

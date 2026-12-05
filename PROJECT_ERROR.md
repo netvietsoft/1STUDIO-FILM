@@ -33,6 +33,7 @@
 | ERR-20261204-025 | RESOLVED | S0 CRITICAL | android/android11-oom-192mb | `java.lang.OutOfMemoryError` hitting 192 MB default ART heap limit on 4GB RAM Android 11 (Samsung Galaxy A50s) when combining `50.3 MB` preloaded catalog (`1,036` stories / `7,494` free chapters), `ARGB_8888` cover bitmap cache (`2.16 MB`/cover) & `MediaPlayer`/Compose runtime | 2026-12-04 | ceo-1company |
 | ERR-20261204-026 | RESOLVED | S1 HIGH | design-covers/reuse-overlap-devanagari | Reusing old catalog cover plates (`plate_55_cerulean_yacht.jpg` modern yacht on 1627 novel *La Nueva Atlántida*), top-left baked language badge colliding under Android `END` badge, and Pillow Devanagari matra inversion on Hindi covers | 2026-12-04 | ceo-1company |
 | ERR-20261204-027 | RESOLVED | S1 HIGH | content-pipeline/multilang-yt-ingest-audio | Multi-language YouTube ingestion traps: Nepali channel `@bulbuleachyut` mislabeled `hi`, Hindi videos serving `[en-US] dubbed-auto` audio track, mid-chapter spoken promos (`Booktime`, `50k`, `Giang Tuệ Mẫn`, `Top Ngôn Tình`, `Hit that subscribe button`), `silero-vad` 3.39 GiB STFT OOM on multi-hour WAV & single-IP YouTube `403`/`429` burst rate-limit | 2026-12-04 | ceo-1company |
+| ERR-20261205-028 | RESOLVED | S0 CRITICAL | ai-film/veo-flow-preprod-postprod | Jumping straight to Text-to-Video on Google Flow without Pre-Production 6-Pack Asset Lock, skipping/dropping failed shots (`SHOT_003/004/009`) during post-production without gen-log & shot-ID check, allowing BGM in video gen prompts instead of dialogue-only, jarring 8s/15s transitions & FFmpeg 8 `-vsync` removal | 2026-12-05 | ceo-1company |
 
 ---
 
@@ -1624,3 +1625,42 @@ Tin vào nhãn ngôn ngữ/format mặc định của YouTube mà không kiểm 
 1. Luôn khóa định dạng `ba[language^={lang}]` khi tải YouTube đa ngôn ngữ và xác minh ngôn ngữ thực từ mẫu transcript đầu/cuối trước khi đưa kênh vào danh sách nhập.
 2. Khi chạy `faster-whisper` trên audio dài `> 20 phút`, luôn xử lý theo lát `600s` (`vad_filter=False`) để khóa RAM `< 120 MB`/worker.
 3. Mọi mục `needs_review` trong pipeline cắt audio bắt buộc qua vòng quét Whisper trực tiếp word-timestamp + hậu kiểm Whisper sau cắt trước khi chốt `100% DONE`.
+
+---
+
+## ERR-20261205-028 — Nhảy Cóc Sang Text-to-Video Trên Google Flow (Thiếu Tiền Kỳ 6 Bộ Tài Sản), Cắt Thời Lượng & Rớt Cảnh Batch `60s` (`AF-ERR-83..86 / ENG-ERR-86..87`)
+
+- Status: RESOLVED
+- Severity: S0 CRITICAL
+- Component/Module: `TOOLS/preprod-gate.cjs`, `TOOLS/flow-ctl.mjs`, `TOOLS/ExtentionVideo/bridge/flow-bridge.js`, `TOOLS/ExtentionVideo/extension/` (`v1.5.0`), `PROJECTS/ai-film-knowledge-base/`, `PROJECTS/1studio-film-studio-spec/`
+- Environment: Windows 11, Google Flow (`Nano Banana 2.1` + `Veo 3`), Node.js v20+, FFmpeg 8 (`-fps_mode cfr`)
+- Version/Commit: 1STUDIO AI Film Engine V2.0 + `Claude to Flow v1.5.0` (`2026-12-05`)
+- First seen: 2026-12-05T13:30:00+07:00
+- Last seen: 2026-12-05T15:12:00+07:00
+- Resolved at: 2026-12-05T15:25:00+07:00
+- Owner/Agent: `ceo-1company`
+- Recurrence count: 1
+- Tags: `ai-film`, `google-flow`, `veo-3`, `pre-production-gate`, `character-360`, `multi-angle-background`, `local-post-production`, `ffmpeg8`
+
+### Summary
+Trong lượt chạy thử đầu tiên trên Google Flow (`flow-pilot-ep01`), hệ thống đi tắt thẳng sang Text-to-Video (`10` cảnh rút gọn thay vì `25` cảnh cho tập `3` phút) với `delay 60s`, bỏ qua hoàn toàn bước Tiền kỳ gen **6 Bộ Tài Sản Gốc** (Nhân vật 360° + Khuôn mặt cảm xúc + Quần áo/Giày dép/Phụ kiện rời + Background đa góc đa chiều + Hero Props + Lookdev + Start/End Keyframes + Voice/Music Bible), dẫn đến rớt 3 shot (`SHOT_003/004` rớt trên Flow, `SHOT_009` lỗi nút Generate bị khóa sau 5s) và chỉ xuất được `7` clip (`51.5s`). Đồng thời ghi nhận thêm lỗi hậu kỳ ghép thô clip `8s/15s` bị cắt bụp nhạc và FFmpeg 8 bỏ `-vsync cfr`.
+
+### Symptoms / Error signature
+`Nút Generate vẫn bị khóa (disabled) sau 5s`; `totalFound: 7` trên dự án gửi `10` cảnh; thiếu toàn bộ thư mục tài sản tiền kỳ (`turnaround_360`, `expressions`, `wardrobe_footwear_props`, `backgrounds/*/angles`); `Unrecognized option 'vsync'` trên FFmpeg 8.
+
+### Root cause
+Thiếu Cổng Khóa Tiền Kỳ cưỡng chế bằng code (`PREPROD_ASSET_LOCK`) trong `flow-ctl.mjs` và `flow-bridge.js`, extension `Claude to Flow v1.4.12` chỉ hỗ trợ chế độ `Video` mà chưa có chế độ `Image` (`Nano Banana 2.1`) để chạy batch tài sản tiền kỳ trước.
+
+### Resolution / Mitigation
+1. Ghi cứng `Cấm Kỵ #22`, `AF-ERR-85`, `AF-ERR-86`, `Mục 8.6`, `ENG-ERR-87` vào toàn bộ Bộ Tri Thức Phim AI, Master Spec V2.0 (5 file), 3 bản mirror skill `ai-film-director-1studio` và 2 bản skill `flow-batch-video`.
+2. Xây dựng module cổng cứng dùng chung `E:\1studio\TOOLS\preprod-gate.cjs` và gắn trực tiếp vào `flow-ctl.mjs` (`preprod-init` / `preprod-check` / chặn cứng `push --mode video` với mã `PREPROD_ASSET_LOCK_REQUIRED`) và `flow-bridge.js` (cả HTTP `/push` lẫn MCP `send_scenes_to_flow`).
+3. Nâng cấp `Claude to Flow` lên **`v1.5.0`**: hỗ trợ tự động chuyển 2 chế độ **`image` (`Nano Banana 2.1`)** và **`video` (`Veo 3`)**, bổ sung lệnh `set_mode` và `harvest_images` để chạy trọn quy trình Tiền kỳ ảnh trước khi gen Video; nâng chuẩn hậu kỳ Local 3-Bus (`-fps_mode cfr`, 2-pass `-14 LUFS`, sidechain auto-ducking `-8 dB`).
+
+### Verification
+- Test/command: `node --check` 5 file JS/MJS/CJS + E2E test `flow-ctl.mjs preprod-init` / `preprod-check` / `push --mode video` + live HTTP `POST http://127.0.0.1:8765/push` + xác nhận extension live `v1.5.0`.
+- Result: `preprod-check` thiếu tài sản trả `exit 1`; `push --mode video` bị chặn `exit 1` (CLI) và `HTTP 400 PREPROD_ASSET_LOCK_REQUIRED` (bridge live); đủ 6 bộ + `LOCKED` trả `exit 0 PREPROD_LOCKED_PASS` (`180s -> 25 shots`); extension live báo `version: 1.5.0`.
+
+### Prevention / Guardrail
+* Mọi lệnh `flow-ctl.mjs push --mode video` và MCP `send_scenes_to_flow (mode="video")` tự động chặn cứng nếu: (1) thiếu `"no background music"` (`VIDEO_PROMPT_MUST_EXCLUDE_BGM` — gen video **chỉ có thoại, không nhạc nền**), hoặc (2) chưa vượt `preprod-check` đủ 6 bộ tài sản và `lockStatus: "LOCKED"` (`PREPROD_ASSET_LOCK_REQUIRED`).
+* Trước khi biên tập hậu kỳ Local, bắt buộc chạy `flow-ctl.mjs postprod-check "<project-dir>"` (đã nhúng thẳng vào `local-post-produce.mjs`): **check log gen video + check đủ 100% ID `SHOT_001 → SHOT_NNN`** — mọi shot lỗi trên Flow bắt buộc gen lại thay thế, **nghiêm cấm bỏ và ghép thiếu** (`POSTPROD_MISSING_SHOTS_BLOCKED`); chuyển cảnh cuối mọi đoạn 8s/15s phải mượt mà và nhạc nền ghép 100% ở hậu kỳ Local liền mạch cảm xúc.
+* Related ACQ-ID: `ACQ-20261205-030`

@@ -1,0 +1,37 @@
+ GÓI 5 GIẢI PHÁP "1-CLICK" DÀNH CHO NGƯỜI BÌNH THƯỜNG
+Để một người mù công nghệ vẫn làm được phim chất lượng cao, chúng ta cần tái cấu trúc theo 5 giải pháp đơn giản hóa tối đa:
+
+
+
+┌─────────────────────────────────────────────────────────────────────────────────────────┐
+│                           TRẢI NGHIỆM NGƯỜI DÙNG 1-CLICK                                 │
+├─────────────────────────────────────────────────────────────────────────────────────────┤
+│ 1. CÀI ĐẶT 1-CLICK      : Tải file `.exe` duy nhất -> Tự cài Bridge, Extension, FFmpeg  │
+│ 2. GIAO DIỆN TỰ NHIÊN   : Chỉ cần chat "Tôi muốn làm phim hài 30s về chú mèo đi chợ"   │
+│ 3. AI LO TOÀN BỘ JSON   : Toàn bộ Shot Manifest, Reference Role chạy ngầm dưới nền      │
+│ 4. TỰ TẠO ẢNH THAM CHIẾU: Kéo thả 1 ảnh bất kỳ -> AI tự sinh bộ 4 góc mặt + bối cảnh    │
+│ 5. HẬU KỲ TRONG 1 NÚT   : FFmpeg nhúng sẵn dạng portable, tự ghép nhạc, lồng tiếng      │
+└─────────────────────────────────────────────────────────────────────────────────────────┘
+1. Trình cài đặt 1-Click duy nhất (All-in-One Installer)
+Gom toàn bộ (Bridge Server + Extension Helper + FFmpeg Portable) vào 1 file cài đặt duy nhất (Setup_FilmStudio.exe).
+Người dùng chỉ cần click đúp chuột: Tự thêm extension vào Chrome, tự cấu hình Claude Desktop, tự giải nén FFmpeg chạy ngầm. Không cần mở dòng lệnh hay cài Node.js/Python.
+2. Trừu tượng hóa hoàn toàn (Ẩn 100% JSON/Schema)
+Người dùng chỉ nhìn thấy khung chat và các lựa chọn trực quan:
+Thể loại: [Phim ngắn TikTok] / [Drama cổ trang] / [Quảng cáo]
+Phong cách: [Điện ảnh] / [Anime] / [Hoạt hình 3D]
+Thời lượng: [30 giây] / [60 giây] / [90 giây]
+AI Agent ngầm sẽ tự động dịch các lựa chọn này thành ShotManifest, chọn góc máy, ánh sáng, tiêu cự mà không bắt người dùng phải hiểu chuyên môn đạo diễn.
+3. Smart Asset Generator (Tự động hóa khâu ảnh tham chiếu)
+Người dùng chỉ cần tải lên đúng 1 bức ảnh chân dung bất kỳ hoặc chọn nhân vật AI mẫu có sẵn trong thư viện.
+Hệ thống tự gọi model ảnh (Flux/SD) sinh ra tự động bộ 4 góc mặt (Front, Left, Right, Full Body) và lưu vào Registry ngầm.
+4. Cơ chế QC "Xem trước Storyboard" siêu tiết kiệm
+Trước khi tiêu tốn credits render video trên Flow:
+Sinh trước dàn ảnh mẫu (Storyboard Preview) 6–10 khung hình.
+Người dùng bấm nút [Duyệt kịch bản ảnh] → Hệ thống mới bắt đầu chạy hàng loạt video.
+Tránh tình trạng render xong cả tập phim mới thấy nhân vật sai trang phục.
+5. Tự động hóa Hậu kỳ & Nhúng FFmpeg Portable
+Nhúng sẵn file ffmpeg.exe portable vào trong thư mục ứng dụng (không bắt người dùng cài đặt biến môi trường PATH).
+Sau khi toàn bộ các cảnh video render xong:
+Tự động gọi TTS lồng tiếng Việt cảm xúc.
+Tự động ghép các clip, chèn nhạc nền nhẹ, chèn phụ đề chữ to chuẩn TikTok.
+Xuất ra 1 file duy nhất FINAL_VIDEO_FULL_HD.mp4 và mở sẵn thư mục chứa video lên màn hình cho người dùng.

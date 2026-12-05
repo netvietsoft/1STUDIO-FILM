@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Claude to Flow — 1STUDIO Asset & Video Engine",
+  "version": "1.5.0",
+  "description": "1STUDIO Pre-Production Asset Image Batch (Nano Banana 2.1) + Veo 3 Video Batch với Cổng Khóa Tiền Kỳ 6 Bộ Tài Sản trên Google Flow",
+  "permissions": ["storage", "scripting", "alarms", "debugger"],
+  "host_permissions": [
+    "https://api.anthropic.com/*",
+    "https://labs.google/fx/*",
+    "https://flow.google.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "options_page": "options.html",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://labs.google/fx/*", "https://flow.google.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Film Studio — CMS Quản Trị Quy Trình Sản Xuất Video</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <!-- Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="logo-badge">
+        <span class="logo-icon">🎬</span>
+        <div class="logo-text">
+          <h1>AI FILM STUDIO</h1>
+          <span class="sub-text">Workflow & Multi-Account Controller</span>
+        </div>
+      </div>
+      <div class="connection-status" id="connectionStatus">
+        <span class="status-dot pulsing"></span>
+        <span class="status-label">SSE Realtime: Kết nối</span>
+      </div>
+    </div>
+
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-tab="dashboard">
+        <span class="tab-icon">📊</span> Dashboard
+      </button>
+      <button class="nav-tab" data-tab="projects">
+        <span class="tab-icon">🎞️</span> Dự án & Ma trận Cảnh
+      </button>
+      <button class="nav-tab" data-tab="accounts">
+        <span class="tab-icon">👥</span> Tài khoản Veo
+      </button>
+      <button class="nav-tab" data-tab="events">
+        <span class="tab-icon">📜</span> Dòng sự kiện
+      </button>
+      <button class="nav-tab" data-tab="corpus">
+        <span class="tab-icon">🧬</span> Corpus FilmOS
+      </button>
+    </nav>
+
+    <div class="header-right">
+      <button class="btn btn-primary" id="openNewProjectModalBtn">
+        <span>➕</span> Tạo phim mới
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="app-main">
+    
+    <!-- Tab 1: Dashboard -->
+    <section id="tab-dashboard" class="tab-content active">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-icon cyan">🎞️</div>
+          <div class="kpi-data">
+            <span class="kpi-value" id="kpiTotalProjects">0</span>
+            <span class="kpi-label">Tổng số dự án phim</span>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-icon amber">⏳</div>
+          <div class="kpi-data">
+            <span class="kpi-value" id="kpiQueuedScenes">0</span>
+            <span class="kpi-label">Cảnh đang chờ (Queued)</span>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-icon emerald">✅</div>
+          <div class="kpi-data">
+            <span class="kpi-value" id="kpiSentScenes">0</span>
+            <span class="kpi-label">Cảnh đã tạo / Đang render</span>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-icon purple">💳</div>
+          <div class="kpi-data">
+            <span class="kpi-value" id="kpiTotalCredits">0</span>
+            <span class="kpi-label">Tổng tín dụng Veo còn lại</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="dashboard-split">
+        <div class="panel active-projects-panel">
+          <div class="panel-header">
+            <h2>🚀 Các dự án đang chạy</h2>
+            <button class="btn btn-ghost btn-sm" onclick="app.loadProjects()">Làm mới</button>
+          </div>
+          <div class="projects-list-compact" id="activeProjectsList">
+            <!-- Rendered by JS -->
+          </div>
+        </div>
+
+        <div class="panel live-activity-panel">
+          <div class="panel-header">
+            <h2>⚡ Tiến trình thời gian thực</h2>
+            <span class="badge badge-info">Live Stream</span>
+          </div>
+          <div class="activity-feed" id="liveActivityFeed">
+            <!-- Rendered by JS -->
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Projects & Scene Board -->
+    <section id="tab-projects" class="tab-content">
+      <div class="projects-layout">
+        <!-- Sidebar Projects List -->
+        <aside class="projects-sidebar">
+          <div class="sidebar-header">
+            <h3>Danh sách Phim</h3>
+            <span class="project-count" id="projectCountBadge">0</span>
+          </div>
+          <div class="projects-nav-list" id="projectsNavList">
+            <!-- Rendered by JS -->
+          </div>
+        </aside>
+
+        <!-- Main Project Director Board -->
+        <div class="project-board-view" id="projectBoardView">
+          <div class="empty-state" id="noProjectSelected">
+            <div class="empty-icon">🎬</div>
+            <h3>Chưa chọn dự án nào</h3>
+            <p>Chọn một dự án từ danh sách bên trái hoặc tạo dự án phim mới.</p>
+            <button class="btn btn-primary" onclick="document.getElementById('openNewProjectModalBtn').click()">➕ Tạo dự án phim mới</button>
+          </div>
+
+          <div class="project-detail-container" id="projectDetailContainer" style="display: none;">
+            <!-- Project Banner Header -->
+            <div class="project-banner">
+              <div class="banner-main">
+                <div class="title-row">
+                  <h2 id="projDetailTitle">Tên Phim</h2>
+                  <span class="badge" id="projDetailStatus">Draft</span>
+                  <span class="badge badge-platform" id="projDetailPlatform">16:9</span>
+                  <span class="badge badge-director" id="projDetailDirector">Nolan Style</span>
+                </div>
+                <div class="theme-row" id="projDetailThemes">
+                  <div class="theme-item" id="projDetailVisualTheme"></div>
+                  <div class="theme-item" id="projDetailContinuity"></div>
+                </div>
+              </div>
+              <div class="banner-actions">
+                <button class="btn btn-success" id="projStartBtn" onclick="app.controlProject('start')">▶ Khởi chạy</button>
+                <button class="btn btn-warning" id="projPauseBtn" onclick="app.controlProject('pause')">⏸ Tạm dừng</button>
+                <button class="btn btn-secondary" id="projRetryBtn" onclick="app.controlProject('retry_failed')">🔁 Thử lại cảnh lỗi</button>
+                <button class="btn btn-outline" id="projAddSceneBtn" onclick="app.openAddScenesModal()">➕ Thêm cảnh</button>
+                <button class="btn btn-danger-ghost" onclick="app.deleteCurrentProject()">🗑️</button>
+              </div>
+            </div>
+
+            <!-- Scene Matrix (Shot Table) -->
+            <div class="scenes-matrix-wrapper">
+              <div class="matrix-header">
+                <h3>Ma trận Cảnh quay (Shot List)</h3>
+                <div class="matrix-stats" id="projectSceneStats">0 cảnh</div>
+              </div>
+              <div class="table-responsive">
+                <table class="shot-table">
+                  <thead>
+                    <tr>
+                      <th width="80">Cảnh</th>
+                      <th>Prompt chi tiết (Veo Prompt)</th>
+                      <th width="120">Tài khoản</th>
+                      <th width="130">Trạng thái</th>
+                      <th width="130">Đánh giá</th>
+                      <th width="140">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="shotTableBody">
+                    <!-- Rendered by JS -->
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Accounts -->
+    <section id="tab-accounts" class="tab-content">
+      <div class="panel accounts-panel">
+        <div class="panel-header">
+          <div>
+            <h2>👥 Quản lý Tài khoản & Hồ sơ Chrome</h2>
+            <p class="panel-subtitle">Điều phối quota tạo video, hạn mức hàng ngày và các profile Google Flow.</p>
+          </div>
+          <button class="btn btn-primary" onclick="app.openNewAccountModal()">➕ Thêm tài khoản</button>
+        </div>
+        <div class="accounts-grid" id="accountsGrid">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Events -->
+    <section id="tab-events" class="tab-content">
+      <div class="panel events-full-panel">
+        <div class="panel-header">
+          <h2>📜 Lịch sử sự kiện & Nhật ký sản xuất</h2>
+          <button class="btn btn-ghost btn-sm" onclick="app.loadEvents()">Làm mới</button>
+        </div>
+        <div class="events-table-wrapper">
+          <table class="events-table">
+            <thead>
+              <tr>
+                <th width="160">Thời gian</th>
+                <th width="100">Cấp độ</th>
+                <th width="140">Dự án</th>
+                <th width="100">Cảnh</th>
+                <th>Thông điệp</th>
+              </tr>
+            </thead>
+            <tbody id="eventsFullTableBody">
+              <!-- Rendered by JS -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 5: Corpus -->
+    <section id="tab-corpus" class="tab-content">
+      <div class="panel corpus-panel">
+        <div class="panel-header">
+          <div>
+            <h2>🧬 Corpus Ground-Truth (FilmOS Data)</h2>
+            <p class="panel-subtitle">Dữ liệu đánh giá chất lượng cảnh (👍 Đạt / 👎 Hỏng) ghi nhận từ pipeline sản xuất thật.</p>
+          </div>
+          <span class="badge badge-info">D:\SetupC\WWW\FilmOS</span>
+        </div>
+        <div class="corpus-list" id="corpusList">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Modal: Create Project -->
+  <div class="modal-backdrop" id="newProjectModal" style="display: none;">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3>🎬 Tạo Dự Án Phim Mới</h3>
+        <button class="modal-close" onclick="app.closeModal('newProjectModal')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>Tên phim / Dự án</label>
+          <input type="text" id="npName" class="form-control" placeholder="Ví dụ: Hoàng hôn Vịnh Hạ Long 2026">
+        </div>
+        <div class="form-row">
+          <div class="form-group col">
+            <label>Định dạng / Khung hình</label>
+            <select id="npAspect" class="form-control">
+              <option value="16:9">Điện ảnh ngang (16:9)</option>
+              <option value="9:16">Dọc TikTok / Reels / Shorts (9:16)</option>
+            </select>
+          </div>
+          <div class="form-group col">
+            <label>Phong cách Đạo diễn</label>
+            <select id="npDirector" class="form-control">
+              <option value="Christopher Nolan">Christopher Nolan (IMAX scale, cool palette, practical feel)</option>
+              <option value="Denis Villeneuve">Denis Villeneuve (Atmospheric, brutalist, mist & smoke)</option>
+              <option value="Wes Anderson">Wes Anderson (Symmetrical, pastel colors, whimsical)</option>
+              <option value="David Fincher">David Fincher (Low-key lighting, precision tracking, moody)</option>
+              <option value="Wong Kar-wai">Wong Kar-wai (Step-printing, neon glow, nostalgic)</option>
+              <option value="Custom">Tùy chỉnh</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Visual Theme (Bảng màu, ánh sáng, chất phim lặp lại trong mọi cảnh)</label>
+          <input type="text" id="npVisualTheme" class="form-control" placeholder="Ví dụ: Golden hour sunlight, volumetric mist, 35mm film grain, 8k photorealistic">
+        </div>
+        <div class="form-group">
+          <label>Continuity Anchors (Mô tả nhân vật/bối cảnh cố định)</label>
+          <input type="text" id="npContinuity" class="form-control" placeholder="Ví dụ: A 30-year-old Vietnamese traveler with a brown leather jacket and vintage backpack">
+        </div>
+        <div class="form-group">
+          <label>Danh sách Cảnh Prompts (Mỗi dòng là 1 cảnh, hoặc dán JSON array)</label>
+          <textarea id="npPrompts" class="form-control" rows="6" placeholder="Cảnh 1: Cinematic wide shot of...&#10;Cảnh 2: Medium tracking shot of...&#10;Cảnh 3: Close up shot of..."></textarea>
+        </div>
+        <div class="form-row">
+          <div class="form-group col">
+            <label>Khoảng cách giữa các cảnh (Giây)</label>
+            <input type="number" id="npDelay" class="form-control" value="45" min="30">
+          </div>
+          <div class="form-group col checkbox-col">
+            <label class="checkbox-label">
+              <input type="checkbox" id="npAutoStart">
+              <span>Tự động ▶ Khởi chạy ngay khi tạo</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="app.closeModal('newProjectModal')">Hủy</button>
+        <button class="btn btn-primary" onclick="app.submitNewProject()">🚀 Tạo Dự Án Phim</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add Scenes -->
+  <div class="modal-backdrop" id="addScenesModal" style="display: none;">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3>➕ Thêm Cảnh Vào Phim</h3>
+        <button class="modal-close" onclick="app.closeModal('addScenesModal')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>Danh sách Prompt cảnh mới (Mỗi dòng 1 cảnh)</label>
+          <textarea id="asPrompts" class="form-control" rows="6" placeholder="Nhập hoặc dán các prompt mới..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="app.closeModal('addScenesModal')">Hủy</button>
+        <button class="btn btn-primary" onclick="app.submitAddScenes()">Thêm cảnh</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Prompt Editor -->
+  <div class="modal-backdrop" id="editSceneModal" style="display: none;">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="editSceneTitle">Sửa Cảnh</h3>
+        <button class="modal-close" onclick="app.closeModal('editSceneModal')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="editSceneId">
+        <div class="form-group">
+          <label>Prompt nội dung cảnh</label>
+          <textarea id="editScenePrompt" class="form-control" rows="5"></textarea>
+        </div>
+        <div class="form-group">
+          <label>Trạng thái</label>
+          <select id="editSceneStatus" class="form-control">
+            <option value="queued">⏳ Queued (Đang chờ)</option>
+            <option value="sent">🟢 Sent (Đã gửi vào Flow)</option>
+            <option value="rendering">🎬 Rendering (Đang render)</option>
+            <option value="done">✅ Done (Hoàn tất)</option>
+            <option value="failed">❌ Failed (Lỗi)</option>
+            <option value="skipped">⏭️ Skipped (Bỏ qua)</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="app.closeModal('editSceneModal')">Hủy</button>
+        <button class="btn btn-primary" onclick="app.saveSceneEdit()">Lưu thay đổi</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

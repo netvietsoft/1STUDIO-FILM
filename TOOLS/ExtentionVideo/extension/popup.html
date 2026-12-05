@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h3>🎬 Claude → Flow Batch</h3>
+    <a href="#" id="openOptions" title="Cài đặt">⚙️</a>
+  </header>
+
+  <!-- Bước 1: Ý tưởng -->
+  <section id="ideaSection">
+    <textarea id="ideaInput" rows="3" placeholder="Ý tưởng video, VD: Quảng cáo bộ sưu tập thời trang thu đông 2026, tông ấm, quay ngoại cảnh phố cổ..."></textarea>
+    <div class="row">
+      <div>
+        <label>Số cảnh</label>
+        <input type="number" id="sceneCount" value="10" min="1" max="100">
+      </div>
+      <div>
+        <label>Phong cách (tùy chọn)</label>
+        <input type="text" id="styleInput" placeholder="cinematic, 4K...">
+      </div>
+      <div>
+        <label>Delay (giây)</label>
+        <input type="number" id="delayInput" value="90" min="30" step="10">
+      </div>
+    </div>
+
+    <!-- Chế độ -->
+    <div class="tabs">
+      <button id="tabA" class="tab active">A · Dán từ Claude Desktop</button>
+      <button id="tabB" class="tab">B · Gọi API</button>
+    </div>
+
+    <div id="modeA">
+      <button id="pullBtn" class="btn">📥 Nhận kịch bản từ Claude Desktop (tự động)</button>
+      <button id="copyTemplateBtn" class="btn secondary">📋 Copy prompt mẫu → dán vào Claude Desktop</button>
+      <textarea id="pasteInput" rows="4" placeholder='Hoặc dán tay kết quả Claude trả về vào đây (JSON array / danh sách đánh số)...'></textarea>
+      <button id="parseBtn" class="btn secondary">➕ Tạo hàng đợi từ kết quả dán</button>
+    </div>
+
+    <div id="modeB" class="hidden">
+      <button id="generateBtn" class="btn">🤖 Sinh prompt bằng Claude API</button>
+    </div>
+  </section>
+
+  <!-- Bước 2: Hàng đợi -->
+  <section id="queueSection" class="hidden">
+    <div class="queue-head">
+      <span id="queueSummary"></span>
+      <div>
+        <button id="startBtn" class="btn small">▶ Chạy</button>
+        <button id="stopBtn" class="btn small warn hidden">⏸ Dừng</button>
+        <button id="retryBtn" class="btn small secondary hidden">🔁 Thử lại lỗi</button>
+        <button id="clearBtn" class="btn small danger">🗑 Xóa</button>
+      </div>
+    </div>
+    <div id="queueList"></div>
+  </section>
+
+  <div id="status"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

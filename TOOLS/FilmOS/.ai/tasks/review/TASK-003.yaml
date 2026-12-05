@@ -1,0 +1,22 @@
+id: TASK-003
+title: Soan FilmOS V1.1 HOP NHAT + bo contract loi nho (Phase 0)
+owner: agent-01
+assignee: agent-01
+status: review
+# Vòng 1/3: FAIL — xem .ai/reports/review-TASK-003.md (11 CONFIRMED qua 3-skeptic
+# + 6 CONFIRMED bằng grep trực tiếp của agent-00 + 12 PLAUSIBLE chưa verify hết).
+# Đừng chuyển lại review/ tới khi tự grep kiểm lại đúng các câu trong biên bản.
+priority: P1
+phase: "0"
+decision_ref: D-T4, D-8B, D-1A, D-4A, D-5A
+dependencies: [TASK-002]
+files_allowed:
+  - "Docs/**"
+  - "src/packages/schemas/**"
+acceptance_criteria:
+  - "V1.1 gop: kien truc V1.0 + 18 quyet dinh + Reference System v1.0 + 5 bo sung (D-R5)"
+  - "Contract loi nho khoa: ID scheme 10 tang, event taxonomy (kem account.*/executor.*), provider interface 2 transport"
+  - "DSL/QC schema danh dau draft (chua khoa)"
+  - "Moi schema co JSON Schema/Zod validate duoc"
+commands: {}
+max_fix_cycles: 3

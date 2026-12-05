@@ -40,6 +40,38 @@ venv/
 *.key
 *service-account*.json
 google-services.json
+RESOURES/
+*cookies*.txt
+*storageState*.json
+
+# Local Daemon Runtime State (PIDs, locks, logs)
+infra/studio-daemon/state/
+
+# Heavy Local Raw Media, Frame Dumps & 3rd-Party Research Clones (Keep distilled .md & scripts in Git!)
+PROJECTS/ai-film-knowledge-base/repos/
+PROJECTS/ai-film-knowledge-base/repos_ecosystem/
+PROJECTS/ai-film-knowledge-base/repos_ecosystem_phase2/
+PROJECTS/design-studio-knowledge-base/repos/
+PROJECTS/design-studio-knowledge-base/_discovery/
+PROJECTS/fb-ai-filmmaking-distill/frames_24fps/
+PROJECTS/fb-ai-filmmaking-distill/videos/
+PROJECTS/fb-ai-filmmaking-distill/audio/
+PROJECTS/fb-ai-filmmaking-distill/scenes/
+PROJECTS/fb-ai-filmmaking-distill/analysis/
+PROJECTS/fb-ai-filmmaking-distill/subtitles/
+PROJECTS/yt-ai-filmmaking-distill/frames_24fps/
+PROJECTS/yt-ai-filmmaking-distill/videos/
+PROJECTS/yt-ai-filmmaking-distill/audio/
+PROJECTS/yt-ai-filmmaking-distill/scenes/
+PROJECTS/yt-ai-filmmaking-distill/analysis/
+PROJECTS/yt-ai-filmmaking-distill/subtitles/
+PROJECTS/flow-pilot-ep01/clips/
+PROJECTS/flow-pilot-ep01/clips_ordered/
+PROJECTS/flow-pilot-ep01/post_work/
+PROJECTS/flow-pilot-ep01/playwright-runs/
+PROJECTS/flow-pilot-ep01/reference/
+PROJECTS/flow-pilot-ep01/output/*.mp4
+PROJECTS/flow-pilot-ep01/output/qc_frames/
 
 # Large Binary Archives & Installers
 *.ipa

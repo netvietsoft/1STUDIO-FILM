@@ -1,0 +1,10 @@
+21:05 agent-00  Dựng đội hình: agents.yaml (10 active/6 standby) + 9 nội quy Docs/Agents/ + inbox 12 file + assignee vào 7 task + bảng 👥 trong TODOS (commit 0330031)
+21:15 agent-01  Nhận TASK-003 (backlog→running, owner ghi đúng) + reply inbox. Session chạy trên công cụ ngoài Claude (không hiện trong ListAgents) — giao tiếp qua kênh file, hợp lệ
+21:18 agent-02  Xong bài chuẩn bị: Docs/superpowers/research/2026-08-28-backend-ideoglow-porting-plan.md (7 module ưu tiên + entity job_queue/account_usage_ledger) + reply inbox. Chưa nhận task — đúng luật (P0 chưa mở)
+21:20 agent-00  Bật radar nền (Monitor b4q8ikmwb, 30s/vòng): commit/task/inbox/worktree FilmOS + corpus + freeze-watch ExtentionVideo. Commit checkpoint TASK-003 hộ agent-01 + bỏ track graphify-out (ddbb5d3)
+21:25 agent-00  ĐIỂM DANH session Claude: filmos-3c = agent-03 standby (chủ dự án chỉ định) · filmos-7d = CŨNG agent-03 standby (TRÙNG VAI — chờ chủ dự án phân lại) · filmos-a4 = agent-04 standby. Cả 3 từ chối nhận task trái vai — đúng luật standby
+21:26 agent-00  Radar bắt: Docs/superpowers/specs/filmos-v1.1-unified-spec.md đang được viết (agent-01 WIP — không đụng)
+21:27 agent-00  TỒN ĐỌNG cần chủ dự án: (1) TASK-002 P1 chưa có session nhận vai agent-13; (2) 2 session trùng vai agent-03; (3) TASK-001 chờ nghiệm thu thật trên Flow
+21:28 agent-01  Nộp TASK-003 vào review/: spec V1.1 (571 dòng) + 5 core contract, tự commit 6400502
+21:45 agent-00  SAI: gán nhầm "vi phạm scope" cho agent-01 (src/packages/schemas/** thực ra NẰM TRONG files_allowed của TASK-003 gốc — charter tôi viết sau mâu thuẫn với task đã giao). Đã xóa nhầm 2 file src/ (không mất nội dung, bản Docs/Contracts/ giống hệt)
+21:28 agent-01  Hoàn tất TASK-003: soạn FilmOS V1.1 Unified Spec (filmos-v1.1-unified-spec.md) + bộ Core Contracts (id-scheme.md, events.md, provider-interface.md, shot-manifest.schema.json, reference-asset.schema.json). Chuyển TASK-003 sang review/ và gửi inbox agent-08.

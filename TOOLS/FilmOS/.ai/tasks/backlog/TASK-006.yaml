@@ -1,0 +1,14 @@
+id: TASK-006
+title: Trang chung song 2 he (freeze-line / cutover gate / kill-criteria)
+owner: null
+assignee: agent-12
+status: backlog
+priority: P3
+phase: "0"
+decision_ref: D-T5
+dependencies: [TASK-002]
+files_allowed: ["Docs/**"]
+acceptance_criteria:
+  - "1 trang: tinh nang moi vao he nao, dieu kien cutover (acceptance #1 x 2 tuan), kill/pivot-criteria theo moc"
+commands: {}
+max_fix_cycles: 1

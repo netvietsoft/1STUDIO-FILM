@@ -1,0 +1,116 @@
+# Danh bạ agent FilmOS — nguồn sự thật về đội hình (chuẩn §4 + §37).
+# Mỗi agent: id (dùng làm owner/assignee trong task YAML), charter (nội quy riêng),
+# inbox (thông báo từ Bộ não). status: active = có việc phase hiện tại; standby = chờ phase sau.
+# Đổi trạng thái/thêm agent = sửa file này + chạy python scripts/update-todos.py.
+
+- id: agent-00
+  name: ORCHESTRATOR (Bộ não)
+  status: active
+  charter: Docs/Workflows/orchestration.md
+  inbox: .ai/inbox/agent-00.md
+  note: Claude Code session chính — điều phối, không code feature
+
+- id: agent-01
+  name: ARCHITECT
+  status: active
+  charter: Docs/Agents/agent-01-architect.md
+  inbox: .ai/inbox/agent-01.md
+  note: TASK-003 V1.1 hợp nhất + contract lõi
+
+- id: agent-02
+  name: BACKEND
+  status: active
+  charter: Docs/Agents/agent-02-backend.md
+  inbox: .ai/inbox/agent-02.md
+  note: TASK-007 + code NestJS từ P0
+
+- id: agent-03
+  name: FRONTEND
+  status: standby
+  charter: Docs/Agents/_standby.md
+  inbox: .ai/inbox/_standby.md
+  note: kích hoạt ở P4+ (Web Studio lùi sau — D-T4)
+
+- id: agent-04
+  name: INTEGRATION-API
+  status: standby
+  charter: Docs/Agents/_standby.md
+  inbox: .ai/inbox/_standby.md
+  note: kích hoạt khi làm ApiProvider Seedance/Kling (P2+)
+
+- id: agent-05
+  name: PAYMENT
+  status: standby
+  charter: Docs/Agents/_standby.md
+  inbox: .ai/inbox/_standby.md
+  note: FilmOS không có thanh toán — MONEY GATE do agent-00 + agent-15 giữ
+
+- id: agent-06
+  name: TESTER
+  status: active
+  charter: Docs/Agents/agent-06-tester.md
+  inbox: .ai/inbox/agent-06.md
+  note: TASK-004 khung test; KHÔNG sửa production code
+
+- id: agent-07
+  name: FIXER
+  status: active
+  charter: Docs/Agents/agent-07-fixer.md
+  inbox: .ai/inbox/agent-07.md
+  note: bugfix ExtentionVideo (freeze) + bug FilmOS theo bug_report
+
+- id: agent-08
+  name: REVIEWER
+  status: active
+  charter: Docs/Agents/agent-08-reviewer.md
+  inbox: .ai/inbox/agent-08.md
+  note: trực review mọi task trước khi rời running
+
+- id: agent-09
+  name: SECURITY
+  status: standby
+  charter: Docs/Agents/_standby.md
+  inbox: .ai/inbox/_standby.md
+  note: kích hoạt từ P0 (credential encrypt, secret scan)
+
+- id: agent-10
+  name: DEVOPS
+  status: standby
+  charter: Docs/Agents/_standby.md
+  inbox: .ai/inbox/_standby.md
+  note: kích hoạt từ P1 (chạy local trước, chưa deploy)
+
+- id: agent-11
+  name: DESIGNER
+  status: standby
+  charter: Docs/Agents/_standby.md
+  inbox: .ai/inbox/_standby.md
+  note: kích hoạt cùng agent-03 ở P4+
+
+- id: agent-12
+  name: DOCUMENTATION
+  status: active
+  charter: Docs/Agents/agent-12-documentation.md
+  inbox: .ai/inbox/agent-12.md
+  note: TASK-006 trang chung sống + giữ docs khớp code
+
+- id: agent-13
+  name: DIRECTOR-SHOT-PLANNER
+  status: active
+  charter: Docs/Agents/agent-13-director.md
+  inbox: .ai/inbox/agent-13.md
+  note: TASK-002 phim chuẩn 90s/12 shot (chuẩn §37)
+
+- id: agent-14
+  name: PROMPT-REFERENCE-ENGINEER
+  status: active
+  charter: Docs/Agents/agent-14-prompt-engineer.md
+  inbox: .ai/inbox/agent-14.md
+  note: viết prompt 12 shot cho TASK-002; Reference System từ P1
+
+- id: agent-15
+  name: QC-MEDIA
+  status: active
+  charter: Docs/Agents/agent-15-qc-media.md
+  inbox: .ai/inbox/agent-15.md
+  note: TASK-005 pre-study scorer; giữ MONEY GATE cùng agent-00

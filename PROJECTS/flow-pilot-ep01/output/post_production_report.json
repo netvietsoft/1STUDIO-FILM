@@ -1,0 +1,63 @@
+{
+  "ok": true,
+  "clipsUsed": [
+    {
+      "orig": "SHOT_001.mp4",
+      "shotNum": 1,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_002.mp4",
+      "shotNum": 2,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_005.mp4",
+      "shotNum": 5,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_006.mp4",
+      "shotNum": 6,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_007.mp4",
+      "shotNum": 7,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_008.mp4",
+      "shotNum": 8,
+      "trimmedDurSec": 7.63
+    },
+    {
+      "orig": "SHOT_010.mp4",
+      "shotNum": 10,
+      "trimmedDurSec": 7.63
+    }
+  ],
+  "act1ToAct2CrossfadeSec": 14.67,
+  "outputMaster": "E:\\1studio\\PROJECTS\\flow-pilot-ep01\\output\\BRUNO_AND_THE_PIPS_EP01_MASTER_1080p.mp4",
+  "masterMetadata": {
+    "durationSec": 51.5,
+    "resolution": "1920x1080",
+    "fps": "24/1",
+    "pixFmt": "yuv420p",
+    "colorSpace": "bt709",
+    "sampleRate": 48000,
+    "sizeMB": 64.65,
+    "loudnessIntegratedLUFS": -14.11,
+    "loudnessTruePeakDBTP": -1.49
+  },
+  "qcFrames": [
+    "E:\\1studio\\PROJECTS\\flow-pilot-ep01\\output\\qc_frames\\qc_01_3.2s.jpg",
+    "E:\\1studio\\PROJECTS\\flow-pilot-ep01\\output\\qc_frames\\qc_02_9.7s.jpg",
+    "E:\\1studio\\PROJECTS\\flow-pilot-ep01\\output\\qc_frames\\qc_03_16.1s.jpg",
+    "E:\\1studio\\PROJECTS\\flow-pilot-ep01\\output\\qc_frames\\qc_04_22.5s.jpg",
+    "E:\\1studio\\PROJECTS\\flow-pilot-ep01\\output\\qc_frames\\qc_05_29.0s.jpg",
+    "E:\\1studio\\PROJECTS\\flow-pilot-ep01\\output\\qc_frames\\qc_06_35.4s.jpg",
+    "E:\\1studio\\PROJECTS\\flow-pilot-ep01\\output\\qc_frames\\qc_07_41.8s.jpg",
+    "E:\\1studio\\PROJECTS\\flow-pilot-ep01\\output\\qc_frames\\qc_08_48.3s.jpg"
+  ]
+}

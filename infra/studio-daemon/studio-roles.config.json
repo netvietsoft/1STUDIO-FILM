@@ -1,0 +1,161 @@
+{
+  "schemaVersion": "2.0.0-streamlined-7-roles",
+  "studioName": "1STUDIO (1 Person Company — NextAI)",
+  "description": "Tinh gọn từ 14–34 agent cồng kềnh xuống đúng 7 vai trò sắc bén, ánh xạ 1–1 vào 6 Trạm 1Company V2.7.0 + CEO, hỗ trợ chọn AI Model linh hoạt cho từng vai trò & failover tự động.",
+  "watchdog": {
+    "port": 4789,
+    "bindHost": "127.0.0.1",
+    "heartbeatIntervalMs": 300000,
+    "staleTaskTimeoutMs": 600000,
+    "maxSelfHealsPerHour": 3,
+    "autoRecoverOnBoot": true
+  },
+  "weakSummarizer": {
+    "model": "antigravity/gemini-4-carbon",
+    "fallbackModel": "codex/gpt-6-luna",
+    "thinking": "low",
+    "purpose": "Tóm tắt lịch sử Doing/Done, sinh commit message, phân loại tác vụ nhẹ tiết kiệm 80% quota"
+  },
+  "roles": [
+    {
+      "id": "ceo-orchestrator",
+      "title": "CEO Điều Phối & Watchdog",
+      "station": "Agent-0",
+      "replacesLegacy": [
+        "Agent-0"
+      ],
+      "canCode": false,
+      "primaryModel": "antigravity/gemini-4-neon",
+      "fallbackModel": "codex/gpt-6.2-astra",
+      "thinking": "high",
+      "skills": [
+        "superpowers-core-1studio",
+        "engineering-security-studio-1studio"
+      ],
+      "responsibilities": "Lập kế hoạch, phân rã task, duy trì Journal Doing/Done/Pending chống mất context, điều phối Watchdog phục hồi sau mất điện, kiểm soát ngân sách & trình Chủ tịch duyệt tại 3 Cổng."
+    },
+    {
+      "id": "architect-researcher",
+      "title": "Kiến Trúc Sư & Nghiên Cứu Thị Trường",
+      "station": "Station-1",
+      "replacesLegacy": [
+        "Agent-1",
+        "Agent-12"
+      ],
+      "canCode": false,
+      "primaryModel": "antigravity/claude-opus-5-5",
+      "fallbackModel": "codex/gpt-6.2-astra",
+      "thinking": "high",
+      "skills": [
+        "market-benchmark-and-parity",
+        "engineering-security-studio-1studio",
+        "superpowers-core-1studio"
+      ],
+      "responsibilities": "Benchmark >= 3 đối thủ & source parity, chọn stack & kiểm giấy phép thương mại, thiết kế DB DDL / OpenAPI / ADR / Spec, tra Context7 chốt đúng version API."
+    },
+    {
+      "id": "design-director",
+      "title": "Giám Đốc Thiết Kế, Icon & Motion",
+      "station": "Station-2",
+      "replacesLegacy": [
+        "Agent-11"
+      ],
+      "canCode": false,
+      "canPrototype": true,
+      "primaryModel": "antigravity/gemini-4-neon",
+      "fallbackModel": "antigravity/claude-sonnet-5-5",
+      "thinking": "high",
+      "skills": [
+        "design-mode",
+        "design-product-studio-1studio",
+        "impeccable",
+        "interface-design",
+        "hallmark",
+        "image-generator"
+      ],
+      "responsibilities": "Dựng 3 hướng so sánh offline (oil-ui), khóa DESIGN.md + .interface-design/system.md + 1 bộ Icon đồng bộ, gen ảnh Banana AI, chạy impeccable v4.13.1 (62 rules, 0 FAIL)."
+    },
+    {
+      "id": "backend-cms-devops",
+      "title": "Kỹ Sư Backend, DB, CMS 10 Phân Hệ & DevOps",
+      "station": "Station-3",
+      "replacesLegacy": [
+        "Agent-2",
+        "Agent-4",
+        "Agent-5",
+        "Agent-10"
+      ],
+      "canCode": true,
+      "primaryModel": "codex/gpt-6.2-astra",
+      "fallbackModel": "antigravity/claude-sonnet-5-5",
+      "thinking": "high",
+      "skills": [
+        "production-cms-standard",
+        "engineering-security-studio-1studio",
+        "fastapi-2026-1studio",
+        "superpowers-core-1studio"
+      ],
+      "responsibilities": "Code Server/API/Auth/Supabase RLS/Atomic Wallet/Durable Queue, 10-Module CMS (M01–M10), Cloudflare R2 + HLS .m3u8, Local GPU Sidecars, Chrome CDP Bridge, CI act/fastlane."
+    },
+    {
+      "id": "frontend-mobile-game",
+      "title": "Kỹ Sư Web UI, Mobile, Desktop & Game 2D/3D",
+      "station": "Station-4",
+      "replacesLegacy": [
+        "Agent-3"
+      ],
+      "canCode": true,
+      "primaryModel": "codex/gpt-6.2-sol",
+      "fallbackModel": "antigravity/gemini-4-neon",
+      "thinking": "medium",
+      "skills": [
+        "design-product-studio-1studio",
+        "production-cms-standard",
+        "software-product-delivery",
+        "game-app-reconstruction"
+      ],
+      "responsibilities": "Code Web App (shadcn v4/Tailwind v4/VueFlow/Sonner/Icon đồng bộ), Light-First /cms, Desktop (Electrobun), Mobile (Capacitor/Expo/Kotlin Compose), Game 2D/3D (Phaser 4.3/R3F 9.8)."
+    },
+    {
+      "id": "qa-verifier-fixer",
+      "title": "Kỹ Sư Kiểm Thử Thực Chiến & Sửa Lỗi (TDD)",
+      "station": "Station-5",
+      "replacesLegacy": [
+        "Agent-6",
+        "Agent-7"
+      ],
+      "canCode": true,
+      "primaryModel": "antigravity/claude-sonnet-5-5",
+      "fallbackModel": "codex/gpt-6.2-sol",
+      "thinking": "high",
+      "skills": [
+        "chrome-devtools",
+        "a11y-debugging",
+        "superpowers-core-1studio",
+        "engineering-security-studio-1studio"
+      ],
+      "responsibilities": "Chạy Playwright MCP / Chrome DevTools (Real-Click + DOM Geometry + Mobile 390px), mobile-mcp trên LDPlayer 14 / ADB (adb pull), motion_check, chạy TDD & sửa lỗi theo 3-Fix Breaker (cấm sửa test để làm xanh)."
+    },
+    {
+      "id": "security-legal-auditor",
+      "title": "Kiểm Toán An Ninh, Pháp Lý & Phản Biện 14 Cổng",
+      "station": "Station-6",
+      "replacesLegacy": [
+        "Agent-8",
+        "Agent-9",
+        "Agent-13"
+      ],
+      "canCode": false,
+      "hasVetoPower": true,
+      "primaryModel": "antigravity/claude-opus-5-5",
+      "fallbackModel": "codex/gpt-6.2-astra",
+      "thinking": "high",
+      "skills": [
+        "adversary-qa-gate",
+        "engineering-security-studio-1studio",
+        "design-product-studio-1studio"
+      ],
+      "responsibilities": "Độc lập tuyệt đối (Read-Only + Quyền Phủ Quyết): chạy ship-safe --no-ai, kiểm OWASP Agentic 2026 & RLS, kiểm toán bản quyền thương mại, soi ảnh PNG thật & chấm 14/14 Hard Gates."
+    }
+  ]
+}

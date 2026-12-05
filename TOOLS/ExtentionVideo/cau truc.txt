@@ -1,0 +1,228 @@
+Popup UI: Nơi bạn nhập ý tưởng (ví dụ: "Làm video về hoàng hôn trên biển").
+
+Background Service Worker: Nhận ý tưởng, gọi API Claude để sinh prompt chi tiết.
+
+Content Script: Được inject vào tab "web flow" đang mở, tự động tìm ô nhập liệu, dán prompt Claude vừa sinh ra và bấm nút "Generate".
+Bước 1: Cấu trúc thư mục
+claude-flow-extension/
+├── manifest.json
+├── popup.html
+├── popup.js
+├── background.js
+├── content.js
+└── icon.png (tuỳ chọn)
+
+{
+  "manifest_version": 3,
+  "name": "Claude to Flow Video",
+  "version": "1.0",
+  "description": "Tự động sinh prompt từ Claude và nhập vào web flow tạo video",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://api.anthropic.com/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": "icon.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"]
+    }
+  ]
+}
+
+
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    body { width: 400px; padding: 20px; font-family: Arial, sans-serif; }
+    textarea { width: 100%; height: 80px; padding: 8px; margin-bottom: 10px; border: 1px solid #ccc; border-radius: 4px; }
+    button { background: #10a37f; color: white; border: none; padding: 10px; width: 100%; border-radius: 4px; font-weight: bold; cursor: pointer; }
+    button:hover { background: #0d8b6e; }
+    #status { margin-top: 10px; color: #555; font-size: 14px; white-space: pre-wrap; }
+    .loading { color: #007bff; }
+    .success { color: #28a745; }
+    .error { color: #dc3545; }
+  </style>
+</head>
+<body>
+  <h3>🤖 Nhập ý tưởng video</h3>
+  <textarea id="ideaInput" placeholder="Ví dụ: Video quảng cáo sản phẩm thời trang xu hướng 2026..."></textarea>
+  <button id="processBtn">🚀 Gửi tới Claude & Tự động chạy video</button>
+  <div id="status">Trạng thái: Đang chờ...</div>
+  <script src="popup.js"></script>
+</body>
+</html>
+
+
+
+// background.js
+async function callClaudeAPI(userIdea) {
+  const API_KEY = 'YOUR_ANTHROPIC_API_KEY'; // Thay key của bạn vào đây
+  const url = 'https://api.anthropic.com/v1/messages';
+
+  const prompt = `Bạn là chuyên gia sản xuất video. Dựa trên ý tưởng: "${userIdea}", hãy viết một prompt chi tiết bằng tiếng Anh (hoặc ngôn ngữ phù hợp với web flow) để tạo video. Prompt cần bao gồm: chủ đề, phong cách, màu sắc, chuyển động, và yêu cầu âm thanh (nếu có). CHỈ TRẢ VỀ PROMPT DUY NHẤT.`;
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': API_KEY,
+        'anthropic-version': '2023-06-01'
+      },
+      body: JSON.stringify({
+        model: 'claude-3-haiku-20240307', // hoặc claude-3-5-sonnet nếu cần prompt phức tạp
+        max_tokens: 300,
+        messages: [{ role: 'user', content: prompt }]
+      })
+    });
+
+    if (!response.ok) {
+      const err = await response.json();
+      throw new Error(err.error?.message || 'Lỗi gọi Claude');
+    }
+
+    const data = await response.json();
+    return data.content[0].text.trim();
+  } catch (error) {
+    console.error('Claude API error:', error);
+    throw error;
+  }
+}
+
+// Lắng nghe tin nhắn từ Popup
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === 'processIdea') {
+    callClaudeAPI(request.idea)
+      .then(prompt => {
+        // Gửi prompt tới Content Script để nhập vào web flow
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          if (tabs[0]) {
+            chrome.tabs.sendMessage(tabs[0].id, {
+              action: 'fillPrompt',
+              prompt: prompt
+            });
+          }
+        });
+        sendResponse({ success: true, prompt: prompt });
+      })
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true; // Giữ channel mở để async
+  }
+});
+
+
+
+// content.js
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === 'fillPrompt') {
+    const prompt = request.prompt;
+    console.log('Nhận prompt từ Claude:', prompt);
+
+    // 1. Tìm ô nhập liệu (ưu tiên textarea, contenteditable, input)
+    let inputElement = document.querySelector('textarea') || 
+                       document.querySelector('div[contenteditable="true"]') ||
+                       document.querySelector('input[type="text"]');
+
+    if (!inputElement) {
+      alert('Không tìm thấy ô nhập lệnh trên trang này. Hãy kiểm tra lại!');
+      return;
+    }
+
+    // 2. Điền prompt vào
+    if (inputElement.tagName === 'DIV' && inputElement.isContentEditable) {
+      inputElement.innerText = prompt;
+    } else {
+      inputElement.value = prompt;
+    }
+
+    // 3. Kích hoạt sự kiện để web nhận diện thay đổi (Quan trọng!)
+    inputElement.dispatchEvent(new Event('input', { bubbles: true }));
+    inputElement.dispatchEvent(new Event('change', { bubbles: true }));
+
+    // 4. Tự động tìm và bấm nút Generate/Submit
+    // Duyệt các nút thường gặp: "Generate", "Submit", "Create", "Run", "▶"
+    const buttons = document.querySelectorAll('button, input[type="submit"]');
+    let targetButton = null;
+    const keywords = ['generate', 'submit', 'create', 'run', 'send', 'go', '▶', '→'];
+
+    for (let btn of buttons) {
+      const text = btn.innerText.toLowerCase() || btn.value?.toLowerCase() || '';
+      if (keywords.some(kw => text.includes(kw))) {
+        targetButton = btn;
+        break;
+      }
+    }
+
+    if (targetButton) {
+      setTimeout(() => {
+        targetButton.click();
+        console.log('✅ Đã bấm nút Generate!');
+        // Thông báo thành công lên Popup (nếu popup đang mở)
+        chrome.runtime.sendMessage({ action: 'updateStatus', status: '✅ Đã gửi lệnh tạo video!' });
+      }, 500); // Delay nhẹ để trang kịp nhận dữ liệu
+    } else {
+      console.warn('⚠️ Không tìm thấy nút Generate. Bạn vui lòng bấm thủ công.');
+      chrome.runtime.sendMessage({ action: 'updateStatus', status: '⚠️ Đã điền prompt, vui lòng bấm nút thủ công!' });
+    }
+  }
+});
+
+
+// popup.js
+document.getElementById('processBtn').addEventListener('click', async () => {
+  const idea = document.getElementById('ideaInput').value.trim();
+  const statusDiv = document.getElementById('status');
+
+  if (!idea) {
+    statusDiv.innerHTML = '⚠️ Vui lòng nhập ý tưởng!';
+    statusDiv.className = 'error';
+    return;
+  }
+
+  // Reset trạng thái
+  statusDiv.innerHTML = '⏳ Đang gửi tới Claude để sinh prompt...';
+  statusDiv.className = 'loading';
+  document.getElementById('processBtn').disabled = true;
+
+  try {
+    // Gửi ý tưởng tới Background
+    const response = await chrome.runtime.sendMessage({
+      action: 'processIdea',
+      idea: idea
+    });
+
+    if (response.success) {
+      statusDiv.innerHTML = `✅ Claude đã sinh prompt:\n"${response.prompt.substring(0, 100)}..."\n⏳ Đang điền vào web flow...`;
+      statusDiv.className = 'success';
+    } else {
+      statusDiv.innerHTML = `❌ Lỗi: ${response.error}`;
+      statusDiv.className = 'error';
+    }
+  } catch (err) {
+    statusDiv.innerHTML = `❌ Lỗi kết nối: ${err.message}`;
+    statusDiv.className = 'error';
+  }
+
+  document.getElementById('processBtn').disabled = false;
+});
+
+// Lắng nghe cập nhật trạng thái từ Content Script (gửi lên từ content.js)
+chrome.runtime.onMessage.addListener((request) => {
+  if (request.action === 'updateStatus') {
+    document.getElementById('status').innerHTML = request.status;
+    document.getElementById('status').className = 'success';
+  }
+});

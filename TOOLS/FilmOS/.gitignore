@@ -1,0 +1,13 @@
+node_modules/
+dist/
+*.db
+*.db-wal
+*.db-shm
+.env
+*.log
+# NGOẠI LỆ: nhật ký hoạt động agent PHẢI track (chuẩn §B)
+!Docs/Changelog/agent-log/*.log
+Docs/superpowers/research/corpus/*.jsonl
+
+# Sinh tự động bởi graphify hook — không track
+graphify-out/

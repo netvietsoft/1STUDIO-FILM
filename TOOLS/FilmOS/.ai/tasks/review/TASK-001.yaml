@@ -1,0 +1,27 @@
+id: TASK-001
+title: Ghi corpus JSONL + nút verdict đạt/hỏng vào pipeline ExtentionVideo đang chạy
+owner: agent-00
+assignee: agent-07
+status: review
+# 28/08: code xong v1.4.0 (ext+bridge+mcpb 1.1.0), 15/15 test bridge PASS, review đối kháng
+# 3 CONFIRMED + 4 finding tự thẩm định — sửa hết. CHỜ CHỦ DỰ ÁN NGHIỆM THU THẬT:
+# 1) chrome://extensions → Reload "Claude to Flow"  2) chạy 1 batch trên Flow
+# 3) đánh 👍/👎 vài cảnh  4) xem file Docs/superpowers/research/corpus/corpus.jsonl xuất hiện
+# LƯU Ý: máy nào cài bridge bằng flow-bridge.mcpb phải cài lại file .mcpb MỚI (bản cũ không có /corpus)
+priority: P1
+phase: "-1"
+decision_ref: D-C1
+dependencies: []
+files_allowed:
+  - "D:/SetupC/WWW/ExtentionVideo/bridge/**"
+  - "D:/SetupC/WWW/ExtentionVideo/extension/**"
+files_forbidden:
+  - "D:/SetupC/WWW/FilmOS/src/**"
+acceptance_criteria:
+  - "Moi batch gui di ghi 1 dong JSONL: {ts, prompt, shot_label, account, video_url?, verdict?, verdict_reason?}"
+  - "Co nut/lenh danh verdict dat/hong nhanh (popup hoac CLI)"
+  - "File corpus nam trong FilmOS/Docs/superpowers/research/corpus/ hoac duong dan cau hinh duoc"
+  - "Khong pha vo pipeline dang chay (freeze bugfix-only — day la ngoai le duy nhat da duyet)"
+commands:
+  test: ["node --check extension/background.js"]
+max_fix_cycles: 3

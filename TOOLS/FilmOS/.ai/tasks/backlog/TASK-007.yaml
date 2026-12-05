@@ -1,0 +1,16 @@
+id: TASK-007
+title: Progress counter + job reconcile dinh ky (critical gap tu review)
+owner: null
+assignee: agent-02
+status: backlog
+priority: P1
+phase: "1"
+decision_ref: D-10A
+dependencies: [TASK-003]
+files_allowed: ["src/**", "tests/**"]
+acceptance_criteria:
+  - "Counter cong don theo event, khong quet DAG"
+  - "Job reconcile dinh ky dem lai tu DB va sua lech — co test chung minh counter lech duoc phat hien"
+commands:
+  test: ["npm test"]
+max_fix_cycles: 5

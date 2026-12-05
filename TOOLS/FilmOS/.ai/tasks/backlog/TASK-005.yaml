@@ -1,0 +1,15 @@
+id: TASK-005
+title: Pre-study QC scorer tren 50 video corpus
+owner: null
+assignee: agent-15
+status: backlog
+priority: P2
+phase: "0"
+decision_ref: D-T2, D-6A
+dependencies: [TASK-001]
+files_allowed: ["Docs/superpowers/research/**", "scripts/**"]
+acceptance_criteria:
+  - "VLM cham 50 video da co verdict nguoi — do precision/recall theo tung truc (identity/continuity/motion)"
+  - "Ket luan: failure-class nao du chuan bat auto-retake, nguong 0.90/0.88 nghia la gi"
+commands: {}
+max_fix_cycles: 2

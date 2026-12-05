@@ -1,0 +1,18 @@
+id: TASK-002
+title: "Phase -1: do kinh te 1 phim chuan 90s tren transport that + khao sat vi-VN"
+owner: agent-13
+assignee: agent-13
+status: running
+priority: P1
+phase: "-1"
+decision_ref: D-T1, D-M2
+dependencies: [TASK-001]
+files_allowed:
+  - "Docs/superpowers/research/**"
+acceptance_criteria:
+  - "Bao cao: quota/acc/thoi gian/fail-rate cho 1 phim 90s (12 shot) end-to-end tren pipeline that"
+  - "Cost model tach 2 loai tai nguyen: quota-account vs money-API, co con so"
+  - "Khao sat kha dung vi-VN: TTS cam xuc / lipsync viseme / ASR alignment — bang provider + verdict"
+  - "De xuat acceptance #1 dinh luong: FilmOS phai re/nhanh hon bao nhieu"
+commands: {}
+max_fix_cycles: 2

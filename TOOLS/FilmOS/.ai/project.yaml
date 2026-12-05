@@ -1,0 +1,30 @@
+project:
+  name: filmos
+  version: 0.0.1
+  status: phase_-1_measurement
+  language_docs: vi
+  language_code: en
+
+stack:
+  backend: { framework: nestjs, version: 11, runtime: node24 }
+  database: { engine: sqlite, mode: wal, orm: typeorm, synchronize: false }
+  queue: { engine: sqlite-job-queue, note: "lease per-account + idempotency, KHONG BullMQ/Redis" }
+  frontend: { framework: react-vite-spa, realtime: sse }
+  executors:
+    - { transport: extension, provider: veo-flow, note: "chrome.debugger trusted input" }
+    - { transport: api, providers: [seedance, kling], note: "provider-profiles/*.json" }
+
+commands:
+  todos: python scripts/update-todos.py
+
+git:
+  default_branch: main
+  use_worktree: true
+
+ai:
+  max_fix_cycles: 5
+  require_task_id: true
+  require_review: true
+  require_security_review: true
+  money_gate: true          # moi lenh generate media phai qua stage-gate co gia
+  never_auto_retry_paid_generation: true

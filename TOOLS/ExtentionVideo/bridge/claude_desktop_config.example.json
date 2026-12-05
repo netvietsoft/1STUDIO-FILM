@@ -1,0 +1,9 @@
+{
+  "_huong_dan": "Thêm khối mcpServers dưới đây vào file cấu hình Claude Desktop rồi KHỞI ĐỘNG LẠI Claude Desktop. File cấu hình: Windows = %APPDATA%\\Claude\\claude_desktop_config.json (mở nhanh: Claude Desktop → Settings → Developer → Edit Config). Nếu file đã có mcpServers thì chỉ thêm mục flow-bridge vào trong.",
+  "mcpServers": {
+    "flow-bridge": {
+      "command": "node",
+      "args": ["D:\\SetupC\\WWW\\ExtentionVideo\\bridge\\flow-bridge.js"]
+    }
+  }
+}

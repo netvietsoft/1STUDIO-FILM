@@ -1,0 +1,22 @@
+# Media / tài liệu tham khảo nặng — không phải mã nguồn dự án
+*.mp4
+*.png
+otherskill/
+node_modules/
+
+# Dữ liệu runtime
+studio/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Bản nén phân phối (sinh lại được từ nguồn)
+skill/*.zip
+bridge/*.mcpb
+
+# Index / cache cục bộ & biến môi trường
+.codegraph/
+__pycache__/
+*.pyc
+.env
+.env.*

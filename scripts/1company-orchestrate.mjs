@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 /**
- * 1Company V2.7.0 Multi-Agent Orchestration Engine & 14-Gate Hard Auditor
+ * 1Company V2.7.0 Multi-Agent Orchestration Engine, 7-Role Dynamic Model Router & 14-Gate Hard Auditor
  *
  * Commands:
  *   node scripts/1company-orchestrate.mjs init-project <targetDir> <projectId>
- *   node scripts/1company-orchestrate.mjs spawn-pipeline <projectId> "<brief>" [--execute]
+ *   node scripts/1company-orchestrate.mjs spawn-pipeline <projectId> "<brief>" [--execute] [--record-journal]
+ *   node scripts/1company-orchestrate.mjs roles-status
  *   node scripts/1company-orchestrate.mjs audit-gates <targetDir>
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,6 +20,69 @@ const FACTORY_ROOT = path.resolve(__dirname, "..");
 
 const DESIGN_PLUGINS_ROOT = "E:\\Skills\\DESINGER\\_antigravity_plugins";
 const MARKETING_PLUGINS_ROOT = "E:\\Skills\\_antigravity_plugins";
+const DAEMON_DIR = path.join(FACTORY_ROOT, "infra", "studio-daemon");
+const ROLES_CONFIG_PATH = path.join(DAEMON_DIR, "studio-roles.config.json");
+const JOURNAL_MODULE_PATH = path.join(DAEMON_DIR, "journal-store.mjs");
+
+const STATION_ROLE_IDS = {
+  1: "architect-researcher",
+  2: "design-director",
+  3: "backend-cms-devops",
+  4: "frontend-mobile-game",
+  5: "qa-verifier-fixer",
+  6: "security-legal-auditor",
+};
+
+function loadStreamlinedRolesConfig() {
+  try {
+    if (fs.existsSync(ROLES_CONFIG_PATH)) {
+      const raw = fs.readFileSync(ROLES_CONFIG_PATH, "utf8").replace(/^\uFEFF/, "");
+      return JSON.parse(raw);
+    }
+  } catch { /* fallback below */ }
+  return {
+    schemaVersion: "2.0.0-fallback",
+    watchdog: { port: 4789, bindHost: "127.0.0.1" },
+    roles: [],
+  };
+}
+
+async function loadJournalModule() {
+  if (!fs.existsSync(JOURNAL_MODULE_PATH)) return null;
+  try {
+    return await import(pathToFileURL(JOURNAL_MODULE_PATH).href);
+  } catch {
+    return null;
+  }
+}
+
+function resolveRoleExecution(rolesCfg, roleId, journalMod) {
+  const role = (rolesCfg.roles || []).find((r) => r.id === roleId);
+  if (!role) {
+    return {
+      roleId,
+      title: roleId,
+      primaryModel: "antigravity/gemini-4-neon",
+      fallbackModel: "codex/gpt-6.2-astra",
+      activeModel: "antigravity/gemini-4-neon",
+      failoverActive: false,
+      thinking: "high",
+      skills: [],
+    };
+  }
+  const primaryInCooldown = journalMod?.isProviderInCooldown?.(role.primaryModel) || false;
+  const activeModel = primaryInCooldown ? role.fallbackModel : role.primaryModel;
+  return {
+    roleId: role.id,
+    title: role.title,
+    primaryModel: role.primaryModel,
+    fallbackModel: role.fallbackModel,
+    activeModel,
+    failoverActive: primaryInCooldown,
+    thinking: role.thinking || "high",
+    skills: role.skills || [],
+  };
+}
 
 function copyRecursive(src, dst) {
   if (!fs.existsSync(src)) return;
@@ -120,72 +184,124 @@ function initProject(targetDir, projectId) {
   );
 }
 
-function buildSixStationPlan(projectId, brief) {
-  return [
+function buildSixStationPlan(projectId, brief, rolesCfg = loadStreamlinedRolesConfig(), journalMod = null) {
+  const baseStations = [
     {
       station: 1,
+      roleId: STATION_ROLE_IDS[1],
       name: `${projectId}-s1-architect-benchmark`,
       agent: "Agent-1 (Architect & Market Analyst)",
       reportFile: "AGENT-BAO-CAO/Agent_1-ARCHITECT_bao-cao-so-01.md",
-      prompt: `Bạn là Agent 1 (Architect & Market Analyst) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14). Đọc AGENTS.md, Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md, Docs/Workflows/benchmarking.md và .agents/skills/market-benchmark-and-parity/SKILL.md cùng các skill phân tích đối thủ tại ${MARKETING_PLUGINS_ROOT}. Thực hiện đối chuẩn 3 trục (Source Parity 1-1 + phân tích tối thiểu 3 đối thủ đầu ngành trên thị trường bằng search_web + Gap-to-Beat) cho nhiệm vụ: "${brief}". Khóa kiến trúc Inline SEO Slug (/novel/:slug, /sitemap.xml, /robots.txt, JSON-LD, canonical — CẤM popup modal cho chi tiết thực thể chính), O(1) Catalog + Delta Persistence và Full CMS Taxonomy CRUD. Xuất Docs/Benchmarks/SO_SANH_THI_TRUONG_VA_NGUON_GOC.md, .ai/benchmarks/benchmark-report.json, Docs/Contracts/openapi.yaml và báo cáo AGENT-BAO-CAO/Agent_1-ARCHITECT_bao-cao-so-01.md.`,
+      prompt: `Bạn là Agent 1 (Architect & Market Analyst) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14). Đọc AGENTS.md, Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md, Docs/Workflows/benchmarking.md và .agents/skills/market-benchmark-and-parity/SKILL.md cùng các skill phân tích đối thủ & kỹ thuật toàn cục tại ${MARKETING_PLUGINS_ROOT} (engineering-security-studio-1studio, superpowers). Thực hiện đối chuẩn 3 trục (Source Parity 1-1 + phân tích tối thiểu 3 đối thủ đầu ngành trên thị trường bằng search_web + Gap-to-Beat) cho nhiệm vụ: "${brief}". Khóa kiến trúc Inline SEO Slug (/novel/:slug, /sitemap.xml, /robots.txt, JSON-LD, canonical — CẤM popup modal cho chi tiết thực thể chính), O(1) Catalog + Delta Persistence và Full CMS Taxonomy CRUD. Xuất Docs/Benchmarks/SO_SANH_THI_TRUONG_VA_NGUON_GOC.md, .ai/benchmarks/benchmark-report.json, Docs/Contracts/openapi.yaml và báo cáo AGENT-BAO-CAO/Agent_1-ARCHITECT_bao-cao-so-01.md.`,
     },
     {
       station: 2,
+      roleId: STATION_ROLE_IDS[2],
       name: `${projectId}-s2-designer-antislop`,
       agent: "Agent-11 (UI/UX Designer)",
       reportFile: "AGENT-BAO-CAO/Agent_11-DESIGNER_bao-cao-so-01.md",
-      prompt: `Bạn là Agent 11 (Designer) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14). BẮT BUỘC đọc .agents/skills/design-mode/SKILL.md, Docs/Design/DESIGN_SYSTEM.md, Docs/Contracts/CMS_MINIMUM_STANDARD.md, Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md và nạp trực tiếp các skill thiết kế đã cài tại ${DESIGN_PLUGINS_ROOT} (hallmark, interface-design, impeccable, ui-ux-pro-max). Thiết kế Light-First/Domain-Native đạt Ma trận Micro-Craft $10M+/mo (hairline 2px, audio scrubber 3px/4px + 12px circular thumb, .tag-chip display:inline-flex chống lệch hashtag, công tắc trượt role="switch" với [aria-checked="true"] + translateX, cover 3:4 Banana AI, Mobile 390px zero right-edge clipping, CMS sidebar căn trái 0 icon rác & Chapter Studio toàn chiều rộng >=380px). Chạy hallmark sloplint --render đạt 0 FAIL. Xuất prototype vào design/prototypes/ và báo cáo AGENT-BAO-CAO/Agent_11-DESIGNER_bao-cao-so-01.md.`,
+      prompt: `Bạn là Agent 11 (Designer) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14). BẮT BUỘC đọc .agents/skills/design-mode/SKILL.md, Docs/Design/DESIGN_SYSTEM.md, Docs/Contracts/CMS_MINIMUM_STANDARD.md, Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md và nạp trực tiếp các skill thiết kế đã cài tại ${DESIGN_PLUGINS_ROOT} (hallmark, interface-design, impeccable v4.13.1, ui-ux-pro-max, 1studio-design-and-icons). Thiết kế Light-First/Domain-Native đạt Ma trận Micro-Craft $10M+/mo (hairline 2px, audio scrubber 3px/4px + 12px circular thumb, .tag-chip display:inline-flex chống lệch hashtag, công tắc trượt role="switch" với [aria-checked="true"] + translateX, cover 3:4 Banana AI, Mobile 390px zero right-edge clipping, CMS sidebar căn trái 0 icon rác & Chapter Studio toàn chiều rộng >=380px, 1 bộ Icon đồng bộ lưới/nét). Chạy hallmark sloplint --render đạt 0 FAIL. Xuất prototype vào design/prototypes/ và báo cáo AGENT-BAO-CAO/Agent_11-DESIGNER_bao-cao-so-01.md.`,
     },
     {
       station: 3,
+      roleId: STATION_ROLE_IDS[3],
       name: `${projectId}-s3-backend-cms10`,
       agent: "Agent-2 & 5 (Backend, SEO, Analytics, HLS/R2 & Full-Workspace CMS)",
       reportFile: "AGENT-BAO-CAO/Agent_2-BACKEND_CMS_bao-cao-so-01.md",
-      prompt: `Bạn là Agent 2 & 5 (Backend/Payment/CMS) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14). Đọc Docs/Contracts/CMS_MINIMUM_STANDARD.md, Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md và .agents/skills/production-cms-standard/SKILL.md. Dựng Backend TypeScript strict (dò cổng trống kép 0.0.0.0 và 127.0.0.1, JWT+RBAC+AuditLog, HMAC VIP, IAP idempotency, O(1) Maps + Delta Persistence < 8ms) đáp ứng đủ 10/10 phân hệ CMS M01..M10; BẮT BUỘC hoàn thiện Gate G11 (5 chiều analytics: funnel, genreBreakdown, platformBreakdown, retention, audioAnalytics), Gate G12 (Backend/src/hls.ts #EXTM3U/#EXT-X-ENDLIST, Backend/src/r2.ts AWS4-HMAC-SHA256 + Local R2 Mirror fallback, application/vnd.apple.mpegurl, Accept-Ranges HTTP 206, /api/v1/admin/r2/, /api/v1/admin/audio/transcode-hls, /api/v1/audio/stream/), Gate G13 (Backend/src/store.ts/types.ts story slug với storyBySlug/getStoryByIdOrSlug; Backend/src/routes.ts phục vụ /novel/, /sitemap.xml, /robots.txt, application/ld+json, rel="canonical") và Gate G14 (/api/v1/admin/story-types CRUD, /api/v1/admin/tags CRUD, lưu bền vững audioUrl & hlsUrl cho chương). Xuất báo cáo AGENT-BAO-CAO/Agent_2-BACKEND_CMS_bao-cao-so-01.md.`,
+      prompt: `Bạn là Agent 2 & 5 (Backend/Payment/CMS/DevOps) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14). Đọc Docs/Contracts/CMS_MINIMUM_STANDARD.md, Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md, .agents/skills/production-cms-standard/SKILL.md và global skill engineering-security-studio-1studio + fastapi-2026-1studio. Dựng Backend TypeScript strict (dò cổng trống kép 0.0.0.0 và 127.0.0.1, JWT+RBAC+AuditLog, HMAC VIP, IAP/Webhook idempotency, O(1) Maps + Delta Persistence < 8ms) đáp ứng đủ 10/10 phân hệ CMS M01..M10; BẮT BUỘC hoàn thiện Gate G11 (5 chiều analytics: funnel, genreBreakdown, platformBreakdown, retention, audioAnalytics), Gate G12 (Backend/src/hls.ts #EXTM3U/#EXT-X-ENDLIST, Backend/src/r2.ts AWS4-HMAC-SHA256 + Local R2 Mirror fallback, application/vnd.apple.mpegurl, Accept-Ranges HTTP 206, /api/v1/admin/r2/, /api/v1/admin/audio/transcode-hls, /api/v1/audio/stream/), Gate G13 (Backend/src/store.ts/types.ts story slug với storyBySlug/getStoryByIdOrSlug; Backend/src/routes.ts phục vụ /novel/, /sitemap.xml, /robots.txt, application/ld+json, rel="canonical") và Gate G14 (/api/v1/admin/story-types CRUD, /api/v1/admin/tags CRUD, lưu bền vững audioUrl & hlsUrl cho chương). Xuất báo cáo AGENT-BAO-CAO/Agent_2-BACKEND_CMS_bao-cao-so-01.md.`,
     },
     {
       station: 4,
+      roleId: STATION_ROLE_IDS[4],
       name: `${projectId}-s4-frontend-mobile`,
       agent: "Agent-3 (Frontend Web, Clean CMS Studio, Audio Player & Android Compose)",
       reportFile: "AGENT-BAO-CAO/Agent_3-FRONTEND_MOBILE_bao-cao-so-01.md",
-      prompt: `Bạn là Agent 3 (Frontend & Mobile) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14). Đọc Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md. Implement Web App, Admin CMS Full-Workspace (Light-First, CẤM transition: all ở cả styles.css và cms.css), HTML5 Games và Android Kotlin+Compose bám sát thiết kế Agent 11. BẮT BUỘC đạt Gate G11 (CMS .nav-item căn trái flex-start/left, CẤM space-between & data-ico=, đủ 5 chiều analytics), Gate G12 (r2StoragePanel, HLS transcode UI, 6 nút audio transport + audioSeekRange/audioBufferBar/audioLoadStatus + parser .m3u8), Gate G13 (chi tiết truyện nội tuyến view-story-detail, history.pushState với /novel/, CẤM popup modal cho chi tiết truyện, .tag-chip { display: inline-flex } trong styles.css) và Gate G14 (CMS có #chapterStudioCard toàn chiều rộng min-height>=380px, #chAudioUrlInput + #chAudioPreviewPlayer, #taxonomySubTabs quản lý Categories + Story Types + Tags, .cms-switch chuẩn role="switch" và cả styles.css & cms.css định nghĩa [aria-checked="true"] + translateX). Khóa AdMob Test 3940256099942544; async MobileAds + null-safe Gson DTOs + material-icons-extended. Xuất báo cáo AGENT-BAO-CAO/Agent_3-FRONTEND_MOBILE_bao-cao-so-01.md.`,
+      prompt: `Bạn là Agent 3 (Frontend, Mobile & Game) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14). Đọc Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md và global skill design-product-studio-1studio. Implement Web App, Admin CMS Full-Workspace (Light-First, CẤM transition: all ở cả styles.css và cms.css), HTML5 Games và Android Kotlin+Compose bám sát thiết kế Agent 11. BẮT BUỘC đạt Gate G11 (CMS .nav-item căn trái flex-start/left, CẤM space-between & data-ico=, đủ 5 chiều analytics), Gate G12 (r2StoragePanel, HLS transcode UI, 6 nút audio transport + audioSeekRange/audioBufferBar/audioLoadStatus + parser .m3u8), Gate G13 (chi tiết truyện nội tuyến view-story-detail, history.pushState với /novel/, CẤM popup modal cho chi tiết truyện, .tag-chip { display: inline-flex } trong styles.css) và Gate G14 (CMS có #chapterStudioCard toàn chiều rộng min-height>=380px, #chAudioUrlInput + #chAudioPreviewPlayer, #taxonomySubTabs quản lý Categories + Story Types + Tags, .cms-switch chuẩn role="switch" và cả styles.css & cms.css định nghĩa [aria-checked="true"] + translateX). Khóa AdMob Test 3940256099942544; async MobileAds + null-safe Gson DTOs + material-icons-extended. Xuất báo cáo AGENT-BAO-CAO/Agent_3-FRONTEND_MOBILE_bao-cao-so-01.md.`,
     },
     {
       station: 5,
+      roleId: STATION_ROLE_IDS[5],
       name: `${projectId}-s5-qa-playwright-device`,
       agent: "Agent-6 & 7 (QA Tester & Fixer)",
       reportFile: "AGENT-BAO-CAO/Agent_6-TESTER_bao-cao-so-01.md",
-      prompt: `Bạn là Agent 6 (QA Tester) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14). Đọc Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md (Mục 7). Mở Chrome DevTools MCP + viết và chạy Playwright Chromium E2E kiểm chứng CHẠY THẬT — BẤM THẬT: 0 console error, 0 ảnh vỡ, 0 SVG placeholder, 0 NaN/undefined, 0 overflow Desktop 1440px & Mobile 390px (đo rect.right <= 390 cho mọi control header); Gate G11 (đo bounding-box .sidebar-nav .nav-item: labelRect.left - itemRect.left <= 24px, 0 data-ico=, 5 chiều analytics); Gate G12 (HTTP 200 application/vnd.apple.mpegurl, HTTP 206 Accept-Ranges, R2 config/test/sync, HLS transcode, bấm thật 6 nút Audio Player); Gate G13 (bấm card mở inline #view-story-detail tại /novel/<slug>, F5 reload giữ nguyên trang, HTTP 200 /sitemap.xml & /robots.txt, JSON-LD & canonical, kiểm tra .tag-chip display:inline-flex 0 lệch chữ); Gate G14 (test CRUD thật Categories + Story Types + Tags trên #taxonomySubTabs, mở #chapterStudioCard đo khung soạn rộng rãi + test #chAudioUrlInput/#chAudioPreviewPlayer, bấm thật .cms-switch đảo aria-checked & translateX). Build & chạy lạnh APK trên thiết bị/AVD (chụp ảnh bằng adb pull, CẤM PowerShell >) và MỞ XEM TRỰC TIẾP toàn bộ ảnh chụp PNG. Xuất báo cáo AGENT-BAO-CAO/Agent_6-TESTER_bao-cao-so-01.md.`,
+      prompt: `Bạn là Agent 6 & 7 (QA Verifier & TDD Fixer) thuộc 1Company V2.7.0 (chuẩn 14/14 hard gates G01..G14 + Superpowers TDD/3-Fix Breaker). Đọc Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md (Mục 7). Mở Chrome DevTools MCP + viết và chạy Playwright Chromium E2E kiểm chứng CHẠY THẬT — BẤM THẬT: 0 console error, 0 ảnh vỡ, 0 SVG placeholder, 0 NaN/undefined, 0 overflow Desktop 1440px & Mobile 390px (đo rect.right <= 390 cho mọi control header); Gate G11 (đo bounding-box .sidebar-nav .nav-item: labelRect.left - itemRect.left <= 24px, 0 data-ico=, 5 chiều analytics); Gate G12 (HTTP 200 application/vnd.apple.mpegurl, HTTP 206 Accept-Ranges, R2 config/test/sync, HLS transcode, bấm thật 6 nút Audio Player); Gate G13 (bấm card mở inline #view-story-detail tại /novel/<slug>, F5 reload giữ nguyên trang, HTTP 200 /sitemap.xml & /robots.txt, JSON-LD & canonical, kiểm tra .tag-chip display:inline-flex 0 lệch chữ); Gate G14 (test CRUD thật Categories + Story Types + Tags trên #taxonomySubTabs, mở #chapterStudioCard đo khung soạn rộng rãi + test #chAudioUrlInput/#chAudioPreviewPlayer, bấm thật .cms-switch đảo aria-checked & translateX). Build & chạy lạnh APK trên thiết bị/AVD (chụp ảnh bằng adb pull, CẤM PowerShell >) và MỞ XEM TRỰC TIẾP toàn bộ ảnh chụp PNG. Xuất báo cáo AGENT-BAO-CAO/Agent_6-TESTER_bao-cao-so-01.md.`,
     },
     {
       station: 6,
+      roleId: STATION_ROLE_IDS[6],
       name: `${projectId}-s6-agent13-audit`,
-      agent: "Agent-13 (Adversary Auditor)",
+      agent: "Agent-9 & 13 (Security, Legal & Adversary Auditor)",
       reportFile: "PHAN-BIEN/SO-CAI-DOI-KHANG/LEDGER_DOI_KHANG.json",
-      prompt: `Bạn là Agent 13 (Adversary Auditor) thuộc 1Company V2.7.0. Thực thi .agents/skills/adversary-qa-gate/SKILL.md và Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md: chạy node scripts/1company-orchestrate.mjs audit-gates . và kiểm định nghiêm ngặt đủ 14/14 hard gates (G01..G12 + G13 Inline SEO Slug/Zero-Popup/Hashtag inline-flex/sitemap/robots/JSON-LD/canonical + G14 Full CMS Taxonomy CRUD/Spacious Inline Chapter & Audio Studio/Real Sliding role="switch" Toggles). KHÔNG duyệt chỉ bằng regex tĩnh — bắt buộc xác minh báo cáo Playwright Runtime Geometry + Real Clicks và MỞ XEM TRỰC TIẾP ảnh PNG thật Desktop/Mobile/CMS/Studio/Android. Chỉ duyệt VERIFIED_AND_ACCEPTED khi đạt 14/14 PASS + visual inspection PASS.`,
+      prompt: `Bạn là Agent 9 & 13 (Security, Legal & Adversary Auditor) thuộc 1Company V2.7.0. Thực thi .agents/skills/adversary-qa-gate/SKILL.md, engineering-security-studio-1studio và Docs/Knowledge/DISTILLED_ENGINEERING_PLAYBOOK_V2.7.md: chạy node scripts/1company-orchestrate.mjs audit-gates . và kiểm định nghiêm ngặt đủ 14/14 hard gates (G01..G14), kiểm toán an ninh (ship-safe --no-ai / OWASP Agentic 2026 / RLS / 0 secret leak) & kiểm toán bản quyền thương mại (0 AGPL/FSL/NC/EU-ban). KHÔNG duyệt chỉ bằng regex tĩnh — bắt buộc xác minh báo cáo Playwright Runtime Geometry + Real Clicks và MỞ XEM TRỰC TIẾP ảnh PNG thật Desktop/Mobile/CMS/Studio/Android. Chỉ duyệt VERIFIED_AND_ACCEPTED khi đạt 14/14 PASS + visual inspection PASS.`,
     },
   ];
+
+  const watchdogPort = rolesCfg.watchdog?.port || 4789;
+  return baseStations.map((s) => {
+    const resolved = resolveRoleExecution(rolesCfg, s.roleId, journalMod);
+    const journalNote = ` [7-Role Router: role=${resolved.roleId} | model=${resolved.activeModel} | thinking=${resolved.thinking} | skills=${resolved.skills.join(",") || "default"} | Ghi checkpoint Doing/Done qua Watchdog http://127.0.0.1:${watchdogPort}/api/v1/journal/step-done sau mỗi bước hoàn tất.]`;
+    return {
+      ...s,
+      roleTitle: resolved.title,
+      primaryModel: resolved.primaryModel,
+      fallbackModel: resolved.fallbackModel,
+      activeModel: resolved.activeModel,
+      failoverActive: resolved.failoverActive,
+      thinking: resolved.thinking,
+      skills: resolved.skills,
+      prompt: `${s.prompt}${journalNote}`,
+    };
+  });
 }
 
-function spawnPipeline(projectId, brief, execute) {
+async function spawnPipeline(projectId, brief, execute, recordJournal) {
   if (!projectId || !brief) {
-    console.error('Usage: node scripts/1company-orchestrate.mjs spawn-pipeline <projectId> "<brief>" [--execute]');
+    console.error('Usage: node scripts/1company-orchestrate.mjs spawn-pipeline <projectId> "<brief>" [--execute] [--record-journal]');
     process.exit(1);
   }
-  const plan = buildSixStationPlan(projectId, brief);
+  const rolesCfg = loadStreamlinedRolesConfig();
+  const journalMod = await loadJournalModule();
+  const plan = buildSixStationPlan(projectId, brief, rolesCfg, journalMod);
+
+  let journalTask = null;
+  if ((execute || recordJournal) && journalMod?.startOrUpdateTask) {
+    journalTask = journalMod.startOrUpdateTask({
+      taskId: `PIPELINE-${projectId}`,
+      projectId,
+      title: `6-Station Pipeline: ${brief.slice(0, 120)}`,
+      roleId: plan[0].roleId,
+      modelId: plan[0].activeModel,
+      currentStep: `Station 1 (${plan[0].roleId}): ${plan[0].name}`,
+      pendingSteps: plan.slice(1).map((s) => `Station ${s.station} (${s.roleId}): ${s.name}`),
+      invariants: [
+        "1Company V2.7.0: 14/14 Hard Gates + Anti Single-Agent Collapse",
+        "Zero secrets in logs, zero AGPL/FSL/NC commercial license violations",
+        "Playwright Real-Click + DOM Geometry + Visual PNG verification required",
+      ],
+      workspaceDir: FACTORY_ROOT,
+    });
+  }
+
   if (!execute) {
     console.log(
       JSON.stringify(
         {
           mode: "DRY_RUN_PLAN",
-          standard: "1Company V2.7.0",
+          standard: "1Company V2.7.0 + 7-Role Dynamic Model Router",
           projectId,
+          journalTaskId: journalTask?.taskId || null,
           stations: plan.map((s) => ({
             station: s.station,
+            roleId: s.roleId,
+            roleTitle: s.roleTitle,
+            activeModel: s.activeModel,
+            fallbackModel: s.fallbackModel,
+            failoverActive: s.failoverActive,
+            thinking: s.thinking,
             name: s.name,
             agent: s.agent,
             reportFile: s.reportFile,
-            command: `ao spawn --project ${projectId} --name "${s.name}" --effort high --prompt "${s.prompt.replace(/"/g, '\\"')}"`,
+            command: `ao spawn --project ${projectId} --name "${s.name}" --effort ${s.thinking} --prompt "${s.prompt.replace(/"/g, '\\"')}"`,
           })),
         },
         null,
@@ -199,10 +315,69 @@ function spawnPipeline(projectId, brief, execute) {
   const s1 = plan[0];
   const out = execFileSync(
     "ao",
-    ["spawn", "--project", projectId, "--name", s1.name, "--effort", "high", "--prompt", s1.prompt],
+    ["spawn", "--project", projectId, "--name", s1.name, "--effort", s1.thinking || "high", "--prompt", s1.prompt],
     { encoding: "utf8" }
   );
-  console.log(JSON.stringify({ mode: "EXECUTED_STATION_1", standard: "1Company V2.7.0", station: s1.name, output: out.trim() }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        mode: "EXECUTED_STATION_1",
+        standard: "1Company V2.7.0 + 7-Role Dynamic Model Router",
+        station: s1.name,
+        roleId: s1.roleId,
+        activeModel: s1.activeModel,
+        thinking: s1.thinking,
+        journalTaskId: journalTask?.taskId || null,
+        output: out.trim(),
+      },
+      null,
+      2
+    )
+  );
+}
+
+async function printRolesStatus() {
+  const rolesCfg = loadStreamlinedRolesConfig();
+  const journalMod = await loadJournalModule();
+  const host = rolesCfg.watchdog?.bindHost || "127.0.0.1";
+  const port = rolesCfg.watchdog?.port || 4789;
+  let daemonHealth = { reachable: false, url: `http://${host}:${port}` };
+  try {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch(`http://${host}:${port}/api/v1/health`, { signal: controller.signal });
+    clearTimeout(t);
+    if (res.ok) daemonHealth = { reachable: true, url: `http://${host}:${port}`, ...(await res.json()) };
+  } catch { /* offline */ }
+
+  const roles = (rolesCfg.roles || []).map((r) => {
+    const resolved = resolveRoleExecution(rolesCfg, r.id, journalMod);
+    return {
+      station: r.station,
+      roleId: r.id,
+      title: r.title,
+      activeModel: resolved.activeModel,
+      primaryModel: resolved.primaryModel,
+      fallbackModel: resolved.fallbackModel,
+      failoverActive: resolved.failoverActive,
+      thinking: resolved.thinking,
+      skillsCount: resolved.skills.length,
+    };
+  });
+  console.log(
+    JSON.stringify(
+      {
+        schemaVersion: rolesCfg.schemaVersion,
+        configPath: ROLES_CONFIG_PATH,
+        watchdogDaemon: daemonHealth,
+        weakSummarizer: rolesCfg.weakSummarizer || null,
+        rolesCount: roles.length,
+        roles,
+      },
+      null,
+      2
+    )
+  );
 }
 
 function readIfExists(p) {
@@ -649,13 +824,16 @@ const [, , cmd, ...args] = process.argv;
 if (cmd === "init-project") {
   initProject(args[0], args[1]);
 } else if (cmd === "spawn-pipeline") {
-  spawnPipeline(args[0], args[1], args.includes("--execute"));
+  await spawnPipeline(args[0], args[1], args.includes("--execute"), args.includes("--record-journal"));
+} else if (cmd === "roles-status") {
+  await printRolesStatus();
 } else if (cmd === "audit-gates") {
   auditFourteenGates(args[0]);
 } else {
-  console.log(`1Company V2.7.0 Orchestrator CLI
+  console.log(`1Company V2.7.0 Orchestrator CLI (7-Role Dynamic Model Router + Watchdog Journal)
 Commands:
   init-project <targetDir> <projectId>
-  spawn-pipeline <projectId> "<brief>" [--execute]
+  spawn-pipeline <projectId> "<brief>" [--execute] [--record-journal]
+  roles-status
   audit-gates <targetDir>`);
 }

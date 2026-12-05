@@ -1,0 +1,44 @@
+# Hệ Sinh Thái Icon Đồng Bộ Chuẩn Thương Mại (`13 Repo — Kiểm Toán Từng File LICENSE & Lưới Pixel`)
+
+> **Phạm vi kiểm toán trực tiếp trên đĩa (`05/12/2026`):** 10 bộ Chủ tịch giao (`lucide`, `phosphor`, `tabler`, `heroicons`, `radix`, `expo/vector-icons`, `google/material-design-icons`, `game-icons`, `simple-icons`, `iconify`) + **3 bộ bonus tuyển chọn** (`RemixIcon`, `Iconoir`, `IconPark`).
+> **Mục tiêu:** Xóa bỏ hoàn toàn bệnh "nồi lẩu icon" (trộn lưới `15px` với `24px`, trộn nét `1.5px` với `2px`, dùng nhầm font CC BY-SA/license cấm logo, phình bundle hàng MB).
+
+---
+
+## 1. Bảng Tổng Kiểm 13 Bộ Icon & Quy Chuẩn Thương Mại
+
+| # | Bộ Icon | Phiên bản / Cập nhật | Giấy phép thực tế & Rủi ro | Lưới & Kiểu nét | Số lượng thật | Prefix Iconify | Phán quyết `1STUDIO` |
+| :---: | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
+| **1** | **`lucide-icons/lucide`** | `2026-12-04` | **ISC + MIT (115 Feather)** *(GitHub báo `NOASSERTION`, 100% sạch)* | `24×24` · **2px live stroke** (chỉnh được `1.5–2px`) | **2.181** (+359 lab) | `lucide` | **XANH — Mặc định Web/App sạch; đã xóa 100% logo hãng (ghép với `simple-icons`)** |
+| **2** | **`tabler/tabler-icons`** | **`v3.55.0`** (`2026-12-01`) | **MIT** *(chú ý quy tắc nhãn hiệu cho các icon `brand-*`)* | `24×24` · **2px live stroke** (`outline` + `filled`, 24.8% có filled) | **6.898** (`5.525` outline / `1.373` filled) | `tabler` | **XANH — #1 cho CMS 10 Phân hệ & Dashboard doanh nghiệp dày nghiệp vụ** (`shadcn v4` native) |
+| **3** | **`phosphor-icons/core`** | `v2.1.1` (`2026-01-06`) | **MIT** | `16×16` quang học trên `256×256` · **6 weight đầy đủ 100%** (`thin/light/regular/bold/fill/duotone`, **flattened fill**) | **1.512 × 6 = 9.072** | `ph` | **XANH — #1 cho SaaS cao cấp, Editorial, Brand phá bỏ "đồng phục Lucide"** (`shadcn v4` native) |
+| **4** | **`tailwindlabs/heroicons`** | `v2.2.0` (`2026-05-12`) | **MIT** | **4 lưới quang học:** `24` outline (**1.5px** live), `24` solid, `20` mini, `16` micro | **324** khái niệm (`1.288` SVG) | `heroicons` | **XANH — Gọn đẹp cho Landing/Web nhỏ (nhưng thiếu từ vựng cho CMS lớn!)** |
+| **5** | **`radix-ui/icons`** | `2025-12-17` | **MIT** *(14 logo hãng trong bộ, có `twitter-logo` cũ)* | **`15×15` pixel** · nét ~1px (**flattened fill**) | **332** (chỉ 6 filled) | `radix-icons` | **XANH (Chuyên biệt) — CHỈ dùng cho Toolbar siêu dày, DevTools, Canvas Inspector 15–16px** |
+| **6** | **`iconoir-icons/iconoir`** *(Bonus)* | `v7.12.2` (`2026-11-04`) | **MIT** | `24×24` · **1.5px live stroke** (`regular` + 20.8% `solid`) | **1.671** (`1.383` reg / `288` solid) | `iconoir` | **XANH — Tinh tế cho Luxury/Editorial Web & Mobile (React Native/Flutter/SwiftUI)** |
+| **7** | **`google/material-design-icons`** | `2026-10-23` | **Apache-2.0** *(KHÔNG có gói npm chính chủ sau 2016!)* | `24×24` · **Symbols** biến thiên 4 trục (`opsz/wght/GRAD/FILL`, không có two-tone); Icons cũ đóng băng 2022 | **4.157** Symbols (`4.26M` file!) | `material-symbols`, `ic` | **XANH — #1 cho Android Kotlin Compose (`symbols/android/*_24px.xml` tĩnh — 0 phình APK!)** |
+| **8** | **`simple-icons/simple-icons`** | `v16.39.0` (`2026-12-05`) | **CC0-1.0 + LUẬT NHÃN HIỆU** (`DISCLAIMER.md`; hãng có thể DMCA xóa icon ở bản mới) | `24×24` · **Monochrome filled silhouette** + mã `hex` hãng | **3.477** logo hãng | `simple-icons` | **VÀNG — #1 Bắt buộc cho Logo OAuth / MXH / Thanh toán (ghép cặp cùng Lucide; ghim version cứng!)** |
+| **9** | **`game-icons/icons`** | `2026-04-23` | **CC BY 3.0** (`4.116` SVG — **BẮT BUỘC ghi tên tác giả!**) · **CC0** chỉ `123` SVG (`viscious-speed` & `zeromancer`) | **`512×512`** · Silhouette art game (**nền đen mặc định — phải chạy `colorize-svgs.sh` tách nền!**) | **4.239** (37 họa sĩ) | `game-icons` | **VÀNG — #1 cho Game 2D/3D/RPG/Inventory (`SOURCE/games/` — bắt buộc có màn Credits tác giả + đóng Atlas PNG!)** |
+| **10** | **`iconify/iconify`** | `2026-11-25` | **MIT CHỈ CHO ENGINE** — **KHÔNG phủ 250k+ icon** (mỗi bộ giữ license riêng, có cả CC BY-SA!) | Meta-framework (kế thừa lưới gốc từng bộ) | **200+ bộ / 250k+ icon** | Meta | **VÀNG — CHỈ dùng đóng gói OFFLINE (`@iconify-json/<prefix>` + `unplugin-icons` / `@iconify/tailwind4`) + Whitelist prefix!** |
+| **11** | **`Remix-Design/RemixIcon`** *(Bonus)* | **`v4.9.1`** (`2026-04-28`) | **BẪY MỚI 2026: `Remix Icon License v1.0` (KHÔNG CÒN Apache-2.0!)** — **CẤM dùng làm logo/app icon (§3.3)**, không tương thích GPL/AGPL | `24×24` · **Flattened fill** · **100% đối xứng `-line` / `-fill`** + **151 icon Editor** | **3.229** (`1.539` line / `1.539` fill / `151` Editor) | `ri` | **VÀNG — Tuyệt hay cho Rich-Text CMS & SaaS APAC (`shadcn v4` native), CẤM tuyệt đối làm logo/app icon!** |
+| **12** | **`expo/vector-icons`** | `v15.1.1` (`2026-08-13`) | **BẪY KÉP:** MIT chỉ cho wrapper; nhồi 15 font lẫn **`Entypo` (CC BY-SA copyleft!)** + FA Pro map + **CHÍNH THỨC DEPRECATED từ Expo SDK 56!** | 15 họ font lệch pha (19 file `.ttf`) | 15 font families | N/A | **ĐỎ (BỎ DÙNG CHO DỰ ÁN MỚI) — Thay bằng `lucide-react-native`, `@tabler/icons-react-native`, hoặc `@react-native-vector-icons/*` rời!** |
+| **13** | **`bytedance/IconPark`** *(Bonus)* | `v1.4.2` (`2023-02-24`) | **Apache-2.0** nhưng **BỊ BỎ HOANG ~3.8 NĂM** (React 16 peerDep, Gulp 4, Lerna 3) | `48×48` · 1 SVG biến 4 theme (`outline/filled/two-tone/multi-color`) | **2.658** | `icon-park*` | **ĐỎ (CẤM cài npm trong React 19/Next 16)** — chỉ nhặt lẻ SVG tĩnh nếu cần icon minh họa 4 màu `32–48px`. |
+
+---
+
+## 2. Bộ Quy Chuẩn Đồng Bộ Icon Của `1STUDIO` (Cấm Vỡ Thẩm Mỹ & Vỡ Pháp Lý)
+
+### 2.1. Chọn Đúng 1 Bộ Chính Cho Mỗi Loại Sản Phẩm
+1. **CMS 10 Phân Hệ & Admin Dashboard (`Light-First`):** **`@tabler/icons-react`** (`stroke={1.75}` hoặc `1.5`, 6.898 icon đủ mọi nghiệp vụ) HOẶC **`lucide-react`** (`2.181` icon). *(Mọi `.sidebar-nav` của CMS 1Company V2.7.0 giữ sạch 0 icon rác `data-ico=` theo Gate `G11`!)*
+2. **Web SaaS / Landing Thương Hiệu Cao Cấp:** **`@phosphor-icons/react`** (`regular` mặc định, `fill` cho tab active, `duotone` cho thẻ tính năng — đồng bộ 100% 6 weight!) HOẶC **`iconoir-react`** (`1.5px` thanh lịch).
+3. **Toolbar Dày Đặc / Canvas / DevTools (`15–16px`):** **`@radix-ui/react-icons`** (chỉ render đúng `15px–16px`, không phóng lên `24px–32px`).
+4. **App Mobile Expo / React Native:** **`lucide-react-native`** hoặc **`@tabler/icons-react-native`** (tree-shaken SVG qua `react-native-svg` — **CẤM dùng `@expo/vector-icons`**).
+5. **App Android Kotlin Compose (`com.nextai.solution.*`):** Chép trực tiếp file XML VectorDrawable tĩnh từ **`google/material-design-icons/symbols/android/*_24px.xml`** vào `res/drawable/` (nhẹ APK, 0 bloat như `material-icons-extended`).
+6. **Game HTML5 / 2D / 3D (`SOURCE/games/`):** **`game-icons/icons`** lọc theo 1–2 họa sĩ chủ đạo (`delapouite` hoặc `lorc` cho đồng nhất nét vẽ), chạy `colorize-svgs.sh` xóa nền đen, nướng thành **PNG/WebP Texture Atlas**, và gắn màn **Credits CC BY 3.0** ghi rõ tên tác giả!
+7. **Logo Hãng Thứ 3 (OAuth / Thanh toán / MXH):** Chỉ dùng **`simple-icons`** (ghim version npm cố định, static named import `import { siGithub } from 'simple-icons'`, tuân thủ `guidelines` của hãng; riêng logo nhiều màu bắt buộc như Google "G" lấy từ Press Kit chính hãng).
+
+### 2.2. 5 Luật Sắt Đồng Bộ Kỹ Thuật (Bắt Buộc Kiểm Tra Ở Agent 11 & Agent 13)
+1. **Luật 1 Lưới / 1 Sản Phẩm (`1-UI-Grid Lock`):** Mỗi sản phẩm chỉ chọn **DUY NHẤT 1 bộ UI Icon** + **`simple-icons`** cô lập riêng cho logo hãng. Tuyệt đối không trộn `15×15` (Radix), `1.5px` (Heroicons/Iconoir), `2px` (Lucide/Tabler) hay `512×512` (Game Icons) trên cùng 1 màn hình.
+2. **Luật Phân Biệt `Flattened-Fill` vs `Live-Stroke`:** `Phosphor assets/`, `Radix`, `RemixIcon` là path đặc (`fill="currentColor"` — không ăn CSS `stroke-width`); còn `Lucide`, `Tabler`, `Heroicons 24/outline`, `Iconoir` là nét sống (`stroke="currentColor"`). Cấm dùng chung class `.icon { stroke-width: 1.5; }` chéo giữa 2 nhóm.
+3. **Luật Chống Phình Bundle (`Zero Star-Import & Zero Full-Webfont`):** Cấm `import * as Icons`, cấm nhúng trọn `MaterialSymbols*.woff2` nhiều MB, cấm `iconoir.css` / `remixicon.css` toàn bộ. Chỉ dùng static ESM named imports, `lucide-react/dynamic`, hoặc build-time sprite/subset.
+4. **Luật `Iconify` 100% Offline + License Whitelist:** Cấm tuyệt đối để `<iconify-icon>` gọi `api.iconify.design` lúc chạy production (chết khi mất mạng, vỡ CSP, nháy FOUC trên Playwright). Bắt buộc cài `@iconify-json/<prefix>` offline và chỉ mở whitelist các prefix đã kiểm toán (`lucide`, `tabler`, `ph`, `heroicons`, `radix-icons`, `iconoir`, `material-symbols`, `simple-icons`).
+5. **Luật Đóng Gói Pháp Lý:** Tự động xuất `THIRD_PARTY_LICENSES.txt` / màn hình Open Source Licenses cho MIT/ISC/Apache-2.0/CC BY 3.0; **cấm tuyệt đối** dùng `RemixIcon` làm App Icon/Logo thương hiệu (§3.3) và **cấm tuyệt đối** `Entypo` (CC BY-SA).

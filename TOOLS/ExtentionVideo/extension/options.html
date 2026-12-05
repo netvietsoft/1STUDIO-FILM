@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Claude → Flow — Cài đặt</title>
+  <style>
+    body { font-family: 'Segoe UI', Arial, sans-serif; max-width: 640px; margin: 32px auto; padding: 0 16px; color: #222; }
+    h2 { margin-bottom: 4px; }
+    .hint { color: #777; font-size: 13px; margin: 2px 0 12px; }
+    fieldset { border: 1px solid #ddd; border-radius: 8px; margin-bottom: 20px; padding: 14px 16px; }
+    legend { font-weight: 600; padding: 0 6px; }
+    label { display: block; font-weight: 600; margin: 10px 0 4px; }
+    input[type="text"], input[type="password"], input[type="number"], select {
+      width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; font-size: 14px;
+    }
+    .row { display: flex; gap: 12px; }
+    .row > div { flex: 1; }
+    button { background: #10a37f; color: #fff; border: none; padding: 10px 18px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 14px; }
+    button:hover { background: #0d8b6e; }
+    button.secondary { background: #555; }
+    #status { margin-top: 12px; font-size: 14px; white-space: pre-wrap; }
+    .ok { color: #1a7f37; } .err { color: #c62828; }
+    .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+    .check input { width: auto; }
+    .check label { display: inline; margin: 0; font-weight: 400; }
+  </style>
+</head>
+<body>
+  <h2>⚙️ Claude → Flow — Cài đặt</h2>
+  <p class="hint">Mọi cài đặt lưu cục bộ trên máy này (chrome.storage.local), không gửi đi đâu.</p>
+
+  <fieldset>
+    <legend>Nguồn prompt</legend>
+    <label for="mode">Chế độ mặc định</label>
+    <select id="mode">
+      <option value="A">A — Dán tay từ Claude Desktop / claude.ai (không cần API key)</option>
+      <option value="B">B — Gọi Claude API trực tiếp (cần API key)</option>
+    </select>
+
+    <label for="apiKey">Anthropic API key (chỉ cần cho chế độ B)</label>
+    <input type="password" id="apiKey" placeholder="sk-ant-...">
+    <p class="hint">Lấy tại console.anthropic.com → API Keys. Key lưu dạng thường (không mã hóa) trong profile Chrome của máy này — nên tạo key riêng cho extension và đặt spend limit thấp trong console.</p>
+
+    <label for="model">Model</label>
+    <input type="text" id="model" placeholder="claude-sonnet-5">
+
+    <button id="testBtn" class="secondary" type="button">🔑 Test key</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Cầu nối Claude Desktop (MCP flow-bridge)</legend>
+    <p class="hint">Claude Desktop soạn kịch bản → gọi tool <b>send_scenes_to_flow</b> → extension tự nhận vào hàng đợi. Cần thêm <code>bridge\flow-bridge.js</code> vào <code>claude_desktop_config.json</code> (xem file <code>bridge\claude_desktop_config.example.json</code> trong dự án) rồi khởi động lại Claude Desktop.</p>
+    <div class="check">
+      <input type="checkbox" id="bridgeEnabled">
+      <label for="bridgeEnabled">Tự nhận kịch bản từ Claude Desktop (poll mỗi 30 giây)</label>
+    </div>
+    <div class="check">
+      <input type="checkbox" id="bridgeAutoStart">
+      <label for="bridgeAutoStart">Tự ▶ Chạy ngay khi nhận (không cần mở popup)</label>
+    </div>
+    <label for="bridgeUrl">Địa chỉ bridge</label>
+    <input type="text" id="bridgeUrl" placeholder="http://127.0.0.1:8765">
+
+    <label for="accountLabel">Nhãn tài khoản Veo đang dùng (ghi vào corpus)</label>
+    <input type="text" id="accountLabel" placeholder="VD: acc-veo-01 hoặc email tài khoản Google">
+    <p class="hint">Mỗi cảnh gửi đi + verdict đạt/hỏng được ghi 1 dòng vào file corpus (qua bridge) để FilmOS học. Đổi nhãn này khi bạn đổi tài khoản Google trên Flow.</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>Google Flow</legend>
+    <label for="inputSelector">Selector ô nhập prompt (để trống = tự dò textarea/contenteditable)</label>
+    <input type="text" id="inputSelector" placeholder='VD: textarea[placeholder*="prompt"]'>
+
+    <label for="submitSelector">Selector nút Generate (để trống = tự dò theo từ khóa)</label>
+    <input type="text" id="submitSelector" placeholder='VD: button[aria-label="Generate"]'>
+    <p class="hint">Nếu Flow đổi giao diện, mở Flow → F12 → copy selector của ô nhập và nút gửi rồi dán vào đây. Không cần cài lại extension.</p>
+
+    <div class="row">
+      <div>
+        <label for="delaySeconds">Khoảng cách giữa 2 cảnh (giây)</label>
+        <input type="number" id="delaySeconds" min="30" step="10" placeholder="90">
+        <p class="hint">Tối thiểu 30s (giới hạn chrome.alarms).</p>
+      </div>
+      <div>
+        <div class="check" style="margin-top: 34px;">
+          <input type="checkbox" id="shotPrefix">
+          <label for="shotPrefix">Prefix "SHOT_001: " vào prompt (khớp Flow Downloader V2)</label>
+        </div>
+      </div>
+    </div>
+  </fieldset>
+
+  <button id="saveBtn" type="button">💾 Lưu cài đặt</button>
+  <div id="status"></div>
+
+  <script src="options.js"></script>
+</body>
+</html>
