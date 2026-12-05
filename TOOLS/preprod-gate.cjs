@@ -198,7 +198,7 @@ function initPreprodWorkspace(projectDir, opts = {}) {
   };
 }
 
-function verifyPreprodGate(projectDir) {
+function verifyPreprodGate(projectDir, opts = {}) {
   const missing = [];
   if (!projectDir) {
     return {
@@ -299,12 +299,46 @@ function verifyPreprodGate(projectDir) {
     missing.push(`[Pack 6 - Gate #2 Approval] preprod_lock.json có lockStatus="${cfg.lockStatus || 'DRAFT'}" — cần Chủ tịch duyệt & chuyển sang "LOCKED"!`);
   }
 
+  // SOP V3.0 strictV3 cryptographic Approval check (approver_id, APPROVED, non-expired expires_at, exact manifest_hash)
+  const manifestCore = {
+    schemaVersion: cfg.schemaVersion || '1.0.0',
+    episodeTitle: cfg.episodeTitle || '',
+    runtimePlan: cfg.runtimePlan || {},
+    characters: cfg.characters || [],
+    backgrounds: cfg.backgrounds || [],
+    props: cfg.props || [],
+    lookdevActs: cfg.lookdevActs || [],
+    audioBible: cfg.audioBible || {}
+  };
+  const computedManifestHash = crypto.createHash('sha256').update(JSON.stringify(manifestCore)).digest('hex');
+  if (opts && opts.strictV3) {
+    const approval = opts.approvalRecord || cfg.approval || null;
+    const nowMs = opts.now ? Date.parse(opts.now) : Date.now();
+    const approver = approval && (approval.approver_id || approval.approver);
+    if (!approval || typeof approval !== 'object' || !approval.approval_id || !approver) {
+      missing.push('[SOP V3.0 strictV3 - Approval] Thiếu bản ghi cryptographic Approval hợp lệ (approval_id + approver_id)!');
+    } else {
+      if (String(approval.status || '').toUpperCase() !== 'APPROVED') {
+        missing.push(`[SOP V3.0 strictV3 - Approval] Trạng thái approval="${approval.status}" khác APPROVED!`);
+      }
+      if (!approval.expires_at || !Number.isFinite(Date.parse(approval.expires_at)) || Date.parse(approval.expires_at) <= nowMs) {
+        missing.push('[SOP V3.0 strictV3 - Approval] Approval thiếu expires_at hoặc đã hết hạn!');
+      }
+      const appHash = approval.manifest_hash || approval.input_manifest_sha256;
+      if (!appHash || appHash !== computedManifestHash) {
+        missing.push(`[SOP V3.0 strictV3 - Approval] manifest_hash không khớp (expected ${computedManifestHash.slice(0, 12)})!`);
+      }
+    }
+  }
+
   const ok = missing.length === 0;
   return {
     ok,
     code: ok ? 'PREPROD_LOCKED_PASS' : 'PREPROD_ASSET_LOCK_REQUIRED',
     projectDir: rootDir,
     lockStatus: cfg.lockStatus || 'DRAFT',
+    manifestHash: computedManifestHash,
+    strictV3: !!(opts && opts.strictV3),
     runtimePlan: { targetDurationSec: targetDur, expectedShots: expShots, minRequiredShots },
     summary: {
       characters: charStats,

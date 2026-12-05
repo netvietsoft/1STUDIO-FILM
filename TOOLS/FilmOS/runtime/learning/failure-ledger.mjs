@@ -159,6 +159,11 @@ export class FailureLedger {
           ...(Array.isArray(regression_test_ids) ? regression_test_ids : [])
         ])
       ],
+      regression_test_id:
+        (Array.isArray(regression_test_ids) && regression_test_ids[0]) ||
+        rec.regression_test_id ||
+        (Array.isArray(rec.regression_test_ids) && rec.regression_test_ids[0]) ||
+        null,
       root_cause_status,
       corrective_action: corrective_action ?? rec.corrective_action,
       cost_after: cost_after ?? rec.cost_after,

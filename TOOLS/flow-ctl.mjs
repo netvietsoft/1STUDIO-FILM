@@ -113,9 +113,12 @@ function parseNetscapeCookies(filePath) {
 }
 
 async function reqJson(method, endpoint, body) {
+  const headers = {};
+  if (body) headers['Content-Type'] = 'application/json';
+  if (process.env.FLOW_BRIDGE_TOKEN) headers['X-Studio-Bridge-Token'] = process.env.FLOW_BRIDGE_TOKEN;
   const res = await fetch(`${BRIDGE_URL}${endpoint}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
@@ -174,8 +177,8 @@ function cmdPreprodInit(projectDir, flags) {
   console.log(JSON.stringify(res, null, 2));
 }
 
-function cmdPreprodCheck(projectDir) {
-  const res = verifyPreprodGate(projectDir);
+function cmdPreprodCheck(projectDir, flags = {}) {
+  const res = verifyPreprodGate(projectDir, { strictV3: !!flags['strict-v3'] });
   console.log(JSON.stringify(res, null, 2));
   if (!res.ok) process.exit(1);
 }
@@ -243,9 +246,22 @@ async function cmdPush(flags) {
     }
   }
 
-  // HARD GATE 2 (AF-ERR-85 / ENG-ERR-87): Cấm đẩy Video sản xuất nếu chưa đủ 6 Bộ Tài Sản Tiền Kỳ LOCKED!
+  const strictV3 = !!flags['strict-v3'] || process.env.FLOW_ENFORCE_MONEY_GATE === '1';
+
+  // HARD GATE 2 (AF-ERR-85 / ENG-ERR-87 / SOP V3.0): Cấm đẩy Video sản xuất nếu chưa đủ 6 Bộ Tài Sản Tiền Kỳ LOCKED (và Approval + MoneyGate khi strictV3)!
+  if (mode === 'video' && strictV3) {
+    if (!flags['approval-id'] || !flags['reservation-id']) {
+      console.error(JSON.stringify({
+        ok: false,
+        code: 'MONEY_GATE_APPROVAL_REQUIRED',
+        law: '1STUDIO SOP V3.0 Money Gate',
+        message: 'BỊ CHẶN (--strict-v3 / FLOW_ENFORCE_MONEY_GATE=1): Bắt buộc truyền --approval-id và --reservation-id từ MoneyGate trước khi đẩy lệnh gen Video!',
+      }, null, 2));
+      process.exit(1);
+    }
+  }
   if (mode === 'video' && !allowDraftT2v) {
-    const gate = verifyPreprodGate(projectDir);
+    const gate = verifyPreprodGate(projectDir, { strictV3 });
     if (!gate.ok) {
       console.error(JSON.stringify({
         ok: false,
@@ -275,7 +291,10 @@ async function cmdPush(flags) {
     referenceImages,
     projectId: flags['project-id'] ? String(flags['project-id']) : undefined,
     projectDir,
-    allowDraftT2v
+    allowDraftT2v,
+    approvalId: flags['approval-id'] ? String(flags['approval-id']) : undefined,
+    reservationId: flags['reservation-id'] ? String(flags['reservation-id']) : undefined,
+    strictV3
   };
   if (flags.delay) {
     const minDelay = mode === 'video' ? 30 : 30;
@@ -359,7 +378,7 @@ async function main() {
   const cmd = pos[0] || 'status';
   if (cmd === 'status') await cmdStatus(flags);
   else if (cmd === 'preprod-init') cmdPreprodInit(pos[1] || flags.project, flags);
-  else if (cmd === 'preprod-check') cmdPreprodCheck(pos[1] || flags.project);
+  else if (cmd === 'preprod-check') cmdPreprodCheck(pos[1] || flags.project, flags);
   else if (cmd === 'postprod-check') await cmdPostprodCheck(pos[1] || flags.project, flags);
   else if (cmd === 'push') await cmdPush(flags);
   else if (cmd === 'control') await cmdControl(pos[1], flags);

@@ -13,6 +13,7 @@ const http = require('http');
 const readline = require('readline');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { verifyPreprodGate, validateVideoPromptsNoMusic } = require(path.join(__dirname, '..', '..', 'preprod-gate.cjs'));
 
 const PORT = parseInt(process.env.FLOW_BRIDGE_PORT || '8765', 10);
@@ -123,8 +124,15 @@ function makeBatch(prompts, delaySeconds, autoStart, opts = {}) {
         audioRule.violations.slice(0, 6).map(v => `${v.shotLabel}: ${v.reason}`).join('\n- ')
       );
     }
+    if (process.env.FLOW_ENFORCE_MONEY_GATE === '1' || opts.strictV3) {
+      if (!opts.approvalId || !opts.reservationId) {
+        throw new Error(
+          '[MONEY_GATE_APPROVAL_REQUIRED — SOP V3.0] Chặn gen Video chế độ strict/MoneyGate vì thiếu approvalId hoặc reservationId (MoneyGate reservation)!'
+        );
+      }
+    }
     if (!opts.allowDraftT2v) {
-      const check = verifyPreprodGate(opts.projectDir || opts.preprodLockPath);
+      const check = verifyPreprodGate(opts.projectDir || opts.preprodLockPath, { strictV3: !!opts.strictV3 });
       if (!check.ok) {
         throw new Error(
           `[PREPROD_ASSET_LOCK_REQUIRED — AF-ERR-85/ENG-ERR-87] Chặn gen Video vì chưa vượt Cổng Tiền Kỳ 6 Bộ Tài Sản:\n- ` +
@@ -176,7 +184,34 @@ const VALID_COMMANDS = new Set([
 const SAVE_CLIPS_DIR = process.env.FLOW_CLIPS_DIR || path.join(__dirname, '..', '..', '..', 'PROJECTS', 'flow-pilot-ep01', 'clips');
 const ALLOWED_PROJECTS_ROOT = path.resolve(process.env.FLOW_PROJECTS_ROOT || path.join(__dirname, '..', '..', '..', 'PROJECTS'));
 const ALLOWED_DOWNLOAD_HOST_RE = /(?:^|\.)(?:googlevideo\.com|googleusercontent\.com|googleapis\.com|gstatic\.com|flow\.google\.com|labs\.google)$/i;
-const ALLOWED_CORS_ORIGIN_RE = /^(?:chrome-extension:\/\/[a-z]{32}|https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)$/i;
+const ALLOWED_CORS_ORIGIN_RE = /^(?:chrome-extension:\/\/([a-z]{32})|https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)$/i;
+const PINNED_EXTENSION_IDS = new Set(
+  String(process.env.FLOW_ALLOWED_EXTENSION_IDS || '')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean)
+);
+const BRIDGE_AUTH_TOKEN = String(process.env.FLOW_BRIDGE_TOKEN || '').trim();
+const PROTECTED_BRIDGE_PATHS = new Set(['/push', '/command', '/read-file', '/download-url', '/save-media', '/hold', '/clear-hold']);
+
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const m = String(origin).match(ALLOWED_CORS_ORIGIN_RE);
+  if (!m) return false;
+  if (m[1] && PINNED_EXTENSION_IDS.size > 0) {
+    return PINNED_EXTENSION_IDS.has(m[1].toLowerCase());
+  }
+  return true;
+}
+
+function isBridgeTokenValid(req) {
+  if (!BRIDGE_AUTH_TOKEN) return true;
+  const provided = String(req.headers['x-studio-bridge-token'] || '').trim();
+  if (!provided) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(BRIDGE_AUTH_TOKEN, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 function resolveSafeSaveDir(requestedDir) {
   if (!requestedDir) return SAVE_CLIPS_DIR;
@@ -190,7 +225,7 @@ function resolveSafeSaveDir(requestedDir) {
 
 const server = http.createServer((req, res) => {
   const reqOrigin = String(req.headers.origin || '');
-  if (reqOrigin && ALLOWED_CORS_ORIGIN_RE.test(reqOrigin)) {
+  if (reqOrigin && isOriginAllowed(reqOrigin)) {
     res.setHeader('Access-Control-Allow-Origin', reqOrigin);
     res.setHeader('Vary', 'Origin');
   } else if (reqOrigin) {
@@ -199,12 +234,18 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ error: 'CORS_ORIGIN_FORBIDDEN', origin: reqOrigin }));
     return;
   }
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Studio-Bridge-Token');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
     res.end();
+    return;
+  }
+  const reqPathname = String(req.url || '/').split('?')[0];
+  if (PROTECTED_BRIDGE_PATHS.has(reqPathname) && !isBridgeTokenValid(req)) {
+    res.statusCode = 401;
+    res.end(JSON.stringify({ error: 'BRIDGE_AUTH_REQUIRED', hint: 'Missing or invalid X-Studio-Bridge-Token header' }));
     return;
   }
   if (req.method === 'GET' && req.url === '/pending') {
@@ -299,15 +340,22 @@ const server = http.createServer((req, res) => {
         if (total > MAX_BYTES) throw new Error('File vượt giới hạn 150MB');
         const u = new URL(req.url, `http://127.0.0.1:${PORT}`);
         const rawName = u.searchParams.get('name') || `clip_${Date.now()}.mp4`;
+        const reqSaveDir = u.searchParams.get('saveDir') || '';
+        const projectIdMeta = u.searchParams.get('projectId') || null;
+        const takeIdMeta = u.searchParams.get('takeId') || null;
+        if (process.env.FLOW_STRICT_SAVE_DIR === '1' && !reqSaveDir) {
+          throw new Error('SAVE_DIR_REQUIRED: FLOW_STRICT_SAVE_DIR=1 yêu cầu chỉ rõ saveDir thuộc PROJECTS/ và projectId/takeId');
+        }
         const safeName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_');
         if (!safeName || safeName.startsWith('.')) throw new Error('Tên file không hợp lệ');
         const buf = Buffer.concat(chunks);
         if (!buf.length) throw new Error('Body rỗng');
-        await fs.promises.mkdir(SAVE_CLIPS_DIR, { recursive: true });
-        const outPath = path.join(SAVE_CLIPS_DIR, safeName);
+        const targetDir = resolveSafeSaveDir(reqSaveDir);
+        await fs.promises.mkdir(targetDir, { recursive: true });
+        const outPath = path.join(targetDir, safeName);
         await fs.promises.writeFile(outPath, buf);
         console.error(`[flow-bridge] /save-media: ${safeName} (${buf.length} bytes) -> ${outPath}`);
-        res.end(JSON.stringify({ ok: true, filename: safeName, path: outPath, bytes: buf.length }));
+        res.end(JSON.stringify({ ok: true, filename: safeName, path: outPath, bytes: buf.length, projectId: projectIdMeta, takeId: takeIdMeta }));
       } catch (e) {
         res.statusCode = 400;
         res.end(JSON.stringify({ error: e.message }));
@@ -391,7 +439,10 @@ const server = http.createServer((req, res) => {
             projectId: data.projectId,
             projectDir: data.projectDir,
             preprodLockPath: data.preprodLockPath,
-            allowDraftT2v: data.allowDraftT2v
+            allowDraftT2v: data.allowDraftT2v,
+            approvalId: data.approvalId,
+            reservationId: data.reservationId,
+            strictV3: data.strictV3
           });
           if (created.projectId) {
             pendingByProject.set(created.projectId, created);
@@ -448,11 +499,17 @@ const TOOLS = [
       type: 'object',
       properties: {
         prompts: { type: 'array', items: { type: 'string' }, description: 'Danh sách prompt tiếng Anh' },
+        labels: { type: 'array', items: { type: 'string' }, description: 'Nhãn tường minh từng shot (VD: SHOT_001..N)' },
+        referenceImages: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: 'Ảnh tham chiếu Tiền kỳ theo từng shot (nằm trong PROJECTS/)' },
+        projectId: { type: 'string', description: 'Flow projectId mục tiêu (chạy song song Dual-Profile)' },
         mode: { type: 'string', enum: ['image', 'video'], description: 'image = Nano Banana 2.1 Tiền kỳ | video = Veo 3 (mặc định video)' },
         aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'], description: 'Tỉ lệ khung hình (mặc định 16:9)' },
         labelPrefix: { type: 'string', description: 'Tiền tố nhãn (ASSET cho image, SHOT cho video)' },
         projectDir: { type: 'string', description: 'Đường dẫn thư mục dự án chứa preprod_lock.json & 6 Bộ Tài Sản (BẮT BUỘC khi mode=video)' },
         allowDraftT2v: { type: 'boolean', description: 'Chỉ bật true cho test kỹ thuật ngắn, CẤM bật khi sản xuất tập phim' },
+        approvalId: { type: 'string', description: 'Mã Approval (Human Pin) cho chế độ MoneyGate/strictV3' },
+        reservationId: { type: 'string', description: 'Mã MoneyGate reservationId cho chế độ strictV3' },
+        strictV3: { type: 'boolean', description: 'Bật kiểm định SOP V3.0 strict (yêu cầu Approval + MoneyGate reservation)' },
         delaySeconds: { type: 'number', description: 'Khoảng cách giây giữa 2 lần gửi (image >= 45s, video >= 90s)' },
         autoStart: { type: 'boolean', description: 'true = extension tự bấm ▶ Chạy ngay khi nhận' }
       },
@@ -503,7 +560,10 @@ async function handleToolCall(name, args) {
       projectId: args.projectId,
       projectDir: args.projectDir,
       preprodLockPath: args.preprodLockPath,
-      allowDraftT2v: args.allowDraftT2v
+      allowDraftT2v: args.allowDraftT2v,
+      approvalId: args.approvalId,
+      reservationId: args.reservationId,
+      strictV3: args.strictV3
     });
     if (batch.projectId) {
       pendingByProject.set(batch.projectId, batch);

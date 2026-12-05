@@ -54,12 +54,22 @@ function parseBody(req) {
   });
 }
 
-function sendJson(res, statusCode, data) {
+const ALLOWED_CORS_ORIGIN_RE = /^(?:chrome-extension:\/\/[a-z]{32}|https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)$/i;
+
+function corsHeadersFor(req) {
+  const reqOrigin = String((req && req.headers && req.headers.origin) || '');
+  if (reqOrigin && ALLOWED_CORS_ORIGIN_RE.test(reqOrigin)) {
+    return { 'Access-Control-Allow-Origin': reqOrigin, 'Vary': 'Origin' };
+  }
+  return {};
+}
+
+function sendJson(res, statusCode, data, req = null) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
+    ...corsHeadersFor(req),
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Studio-Bridge-Token'
   });
   res.end(JSON.stringify(data));
 }
@@ -106,12 +116,18 @@ let lastPollAt = null;
 
 // HTTP Request Handler
 const server = http.createServer(async (req, res) => {
+  const reqOrigin = String(req.headers.origin || '');
+  if (reqOrigin && !ALLOWED_CORS_ORIGIN_RE.test(reqOrigin)) {
+    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({ error: 'CORS_ORIGIN_FORBIDDEN', origin: reqOrigin }));
+  }
+
   // Handle CORS Preflight
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
+      ...corsHeadersFor(req),
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Studio-Bridge-Token'
     });
     return res.end();
   }
@@ -128,7 +144,7 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
         'Connection': 'keep-alive',
-        'Access-Control-Allow-Origin': '*'
+        ...corsHeadersFor(req)
       });
       res.write('retry: 5000\n\n');
       sseClients.add(res);

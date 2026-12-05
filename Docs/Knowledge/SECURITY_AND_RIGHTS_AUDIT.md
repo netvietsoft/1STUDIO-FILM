@@ -97,3 +97,28 @@ Hiện tại các tệp KB `05`, `06`, `08`, `10` ghi nhận kết quả kiểm 
   2. **Đợt 2 (Phục vụ Previs & Finishing P1):** Pin revision & kiểm `trust_remote_code` / định dạng an toàn (`.safetensors`, cấm nạp `.pt/.pkl` không kiểm duyệt) cho Blender MCP (`DISABLE_TELEMETRY=true`), `sirioberati` Three.js, `HyperFrames`, `OpenFilm`, `SeedVR2` / `FlashVSR+`.
   3. **Đợt 3 (Phục vụ P2 Web/LoRA):** Pin revision cho `HBAI-Ltd/Toonflow-app` (MIT), `ostris/ai-toolkit` (MIT) trước khi mở `C03/C04`.
   4. **Cơ chế hết hạn:** Mọi bản ghi trong `rights-registry.jsonl` và `model-capabilities.jsonl` phải có `verified_at` & `review_due_at` (tối đa 90 ngày hoặc ngay khi đổi provider/terms/region). Không bao giờ gắn nhãn *"100% sạch pháp lý"* nếu chưa hoàn tất đủ 7 lớp và có reviewer độc lập xác nhận.
+
+
+---
+
+## 6. Cập Nhật Dọn Dẹp Ổ Đĩa & Gia Cố Bảo Mật S1 (`2026-12-06`)
+
+### 6.1. Dọn Dẹp An Toàn Tài Nguyên Nặng Đã Chưng Cất / Tạm Thời (`0` file Git bị ảnh hưởng)
+Đã kiểm tra `git ls-files` xác nhận `tracked=0` trước khi xóa toàn bộ **13 thư mục rác/trung gian** đã chưng cất xong (giữ nguyên 100% file theo dõi trong Git, Pre-Prod 6-Pack `assets/`, toàn bộ clip & Master V1/V2 + Premiere XML + 3 WAV Stems, `forensic_audit_24fps/boards/`, `flow-pilot-ep01/clips/`, `corpus.jsonl`, phụ đề text `.srt/.json`, và `Tailieunangcap/`):
+
+- `PROJECTS/yt-ai-filmmaking-distill/{frames_24fps, videos, audio, scenes}`: **`8,637.96 MB`**
+- `PROJECTS/fb-ai-filmmaking-distill/{frames_24fps, videos, audio, scenes}`: **`6,418.36 MB`**
+- `PROJECTS/bruno-ep01-full-3min/{post_work, v2_master/post_work, forensic_audit_24fps/frames_24fps}`: **`2,055.38 MB`**
+- `PROJECTS/flow-pilot-ep01/post_work`: **`162.77 MB`**
+- `PROJECTS/ai-film-knowledge-base/repos` (4 repo clone đã chưng cất xong, đồng thời xóa luôn file `flowkit/hijack_bypass.js` không dùng ra khỏi đĩa): **`603.29 MB`**
+- **Tổng giải phóng:** **`17,877.75 MB` (`17.46 GB` dữ liệu file; dung lượng trống ổ `E:` tăng từ `242.019 GB` $\rightarrow$ `260.093 GB`, tức `+18.074 GB` thực tế)**.
+
+### 6.2. Kết Quả Kiểm Toán & Gia Cố Bảo Mật (`TOOLS/FilmOS/runtime/gates/repo-security-scan.mjs`)
+- **Quét toàn bộ `439` file theo dõi Git (`395` file text):** **`0` CRITICAL** (`0` OpenAI/Google/GitHub/Slack/AWS key, `0` Private Key, `0` cookie/sqlite bị track, `0` Live AdMob ID thật, `RESOURES/` xác nhận `gitignored: true`).
+- **Đóng 100% lỗ hổng `WILDCARD_CORS` trong mã thực thi (`SEC-02`):** Đã vá sạch cả 3 server local (`TOOLS/ExtentionVideo/bridge/flow-bridge.js`, `TOOLS/ExtentionVideo/bridge/mcpb/server/flow-bridge.js`, `TOOLS/ExtentionVideo/studio/server/index.js`) — `0` hit wildcard CORS trong toàn bộ file code.
+- **Hoàn tất 4 mục gia cố Live-Bridge S1 (`SEC01–SEC07` PASS):**
+  1. `X-Studio-Bridge-Token` (`FLOW_BRIDGE_TOKEN`, so sánh timing-safe `crypto.timingSafeEqual`, trả `HTTP 401 BRIDGE_AUTH_REQUIRED`).
+  2. Pin Chrome extension ID (`FLOW_ALLOWED_EXTENSION_IDS`, trả `HTTP 403 CORS_ORIGIN_FORBIDDEN` với extension ngoài danh sách).
+  3. Chống SSRF tại `/download-url` (`ALLOWED_DOWNLOAD_HOST_RE`, đã test live chặn `169.254.169.254`, `evil.attacker.example`, `localhost` với `HTTP 400 SSRF_HOST_BLOCKED`).
+  4. Chế độ chặt `--strict-v3` / `FLOW_ENFORCE_MONEY_GATE=1` / `FLOW_STRICT_SAVE_DIR=1`: bắt buộc `approvalId` + `reservationId` tại `/push`, `flow-ctl.mjs push` và MCP `send_scenes_to_flow` (đã mở rộng đủ `inputSchema`), bắt buộc `saveDir` tại `/save-media`, và kiểm cryptographic `Approval` (hash + expiry) trong `preprod-gate.cjs:verifyPreprodGate`.
+- **Tồn đọng chờ Human Pin (`ADR-001` mục f):** Còn các chuỗi ADB pairing thiết bị Samsung A50 cục bộ trong tài liệu/script nền (`README.md:13`, `.ai/project.yaml:63-65`, `NHIEM-VU-LAM-LAI/AUTO_RETRY_ADB_SAMSUNG_A50.bat`, `Task.txt`, `goals.md`, `Docs/`, `PROJECT_ERROR.md`, `ACQUIREMENTS.md`) — giữ nguyên không sửa lõi cho tới khi Chủ tịch duyệt `ADR-001` và xoay vòng pairing trên máy Samsung A50.

@@ -30,6 +30,7 @@ import { auditPilotEp01, auditBrunoV2Master, resolveStudioRoot } from './postpro
 import { FlowBridgeAdapter } from './adapters/flow-adapter.mjs';
 import { CapabilityRegistry } from './adapters/capability-registry.mjs';
 import { loadAndJoinCorpus } from './learning/corpus-joiner.mjs';
+import { scanRepositorySecurity } from './gates/repo-security-scan.mjs';
 import { checkSkillDrift, syncSkillMirrors } from '../../film-knowledge/sync-skills.mjs';
 import { validateKnowledgeBase } from '../../film-knowledge/validate-kb.mjs';
 
@@ -211,11 +212,14 @@ async function cmdDaemonReconcile() {
 }
 
 function cmdRunTests() {
-  const testFile = path.join(STUDIO_ROOT, 'TOOLS', 'FilmOS', 'tests', 'sop_v3_t01_t25.test.mjs');
-  if (!fs.existsSync(testFile)) {
-    return { ok: false, error: 'TEST_SUITE_NOT_FOUND', path: testFile };
+  const suites = [
+    path.join(STUDIO_ROOT, 'TOOLS', 'FilmOS', 'tests', 'sop_v3_t01_t25.test.mjs'),
+    path.join(STUDIO_ROOT, 'TOOLS', 'FilmOS', 'tests', 'security_hardening.test.mjs'),
+  ].filter((f) => fs.existsSync(f));
+  if (!suites.length) {
+    return { ok: false, error: 'TEST_SUITE_NOT_FOUND' };
   }
-  const out = execFileSync(process.execPath, ['--test', testFile], {
+  const out = execFileSync(process.execPath, ['--test', ...suites], {
     cwd: STUDIO_ROOT,
     encoding: 'utf8',
     windowsHide: true,
@@ -258,6 +262,9 @@ async function main() {
       break;
     case 'daemon-reconcile':
       result = await cmdDaemonReconcile();
+      break;
+    case 'security-scan':
+      result = scanRepositorySecurity({ studioRoot: STUDIO_ROOT });
       break;
     case 'run-tests':
       result = cmdRunTests();

@@ -375,7 +375,7 @@ export function verifyPreprodSemanticGate({
         if (assetRegistry && shot.start_frame.startsWith('REF_')) {
           const approved = assetRegistry.getApprovedAsset(shot.start_frame, null, { now: checkedAt });
           if (approved && approved.role === 'start_frame') {
-            if (approved.decoded_verified === true) {
+            if (approved.decoded_verified === true || approved.file?.decoded_verified === true) {
               boundValid = true;
             } else if (approved.file?.path) {
               const fp = path.isAbsolute(approved.file.path)
@@ -403,7 +403,7 @@ export function verifyPreprodSemanticGate({
       } else if (typeof shot.start_frame === 'object' && shot.start_frame.asset_id && assetRegistry) {
         const approved = assetRegistry.getApprovedAsset(shot.start_frame.asset_id, shot.start_frame.version ?? null, { now: checkedAt });
         if (approved && approved.role === 'start_frame') {
-          if (approved.decoded_verified === true) {
+          if (approved.decoded_verified === true || approved.file?.decoded_verified === true) {
             boundValid = true;
           } else if (approved.file?.path) {
             const fp = path.isAbsolute(approved.file.path)
