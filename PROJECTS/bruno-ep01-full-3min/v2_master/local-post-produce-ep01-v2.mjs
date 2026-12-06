@@ -1,45 +1,82 @@
 #!/usr/bin/env node
 /**
- * 1STUDIO Local 3-Bus Post-Production Assembler — V2.5 TURBO CINEMA MASTER
- * (AF-ERR-83..95 / ENG-ERR-86..96 + SOP V3.0 Hybrid NLE Export + FlowKit 1-Pass Speedups)
- * Path: E:\1studio\PROJECTS\bruno-ep01-full-3min\v2_master\local-post-produce-ep01-v2.mjs
+ * 1STUDIO Local 3-Bus Post-Production Assembler — V3.1 FAIL-CLOSED FILM-CORE WRAPPER
+ * Tasks: U03, U12, F02, F12, F13, PP-05, PP-07, PP-08..10
  *
- * V2.5 Turbo Speed Upgrades (Cuts 3-min Master Render from 16m 16s -> ~2-3 min on Intel UHD 630!):
- *   1. Hardware Acceleration Auto-Probe: Uses Intel Quick Sync (h264_qsv) or NVIDIA (h264_nvenc)
- *      with automatic fallback to libx264 -preset veryfast.
- *   2. Parallel Conform Worker Pool (3 concurrent FFmpeg jobs) + fast input-seek (-ss before -i).
- *   3. Zero-Re-Encode Hard-Cut Concat (-f concat -safe 0 -c copy) for Act 1, Act 2, Act 3A/3B!
- *   4. Hybrid Studio NLE Export: Emits Adobe Premiere / DaVinci Resolve FCP7 .xml timeline +
- *      3 clean 48kHz Stereo WAV stems (Bus1_Dialogue, Bus2_Ambience, Bus3_Music3Act) for optional
- *      5-minute manual polish in Premiere Pro or CapCut!
- *   5. Preserves 100% Cinema Master Quality: 25/25 Fail-Closed Gate, Auto Per-Act Luma & Warmth
- *      Color Matching, 0-frame Hard Cut-on-Action (0% ghosting), 0.20s Smoke Xfade (022->023),
- *      0.65s Act Dissolves, 3-Act Score + -8 dB Auto-Ducking, 2-pass -14.0 LUFS / <= -1.0 dBTP,
- *      Full-Stream Decode Audit (DECODE_EXIT=0) & 12-frame QC Board!
+ * V3.1 Hardening over V2.5 Turbo:
+ *   1. ZERO hardcoded drive/program paths: resolves project root via import.meta.url and
+ *      FFmpeg/FFprobe/Python/Policy via TOOLS/film-core/runtime/doctor.mjs (CLI > env > config > defaults).
+ *   2. Fail-closed input clip validation via media-validator.mjs + dialogue_required audio policy
+ *      (NEVER silently synthesizes anullsrc silence when dialogue_required=true unless audio_policy='silent_intentional'!).
+ *   3. Frame-exact rational-FPS EDL via edl-compiler.mjs + FCP7 XMEML v4 via nle-export.mjs
+ *      emitting REAL <transitionitem> elements, 0-frame drift, and all 4 audio stems including FINAL_REFERENCE_MIX.wav.
+ *   4. Truthful counters: shotsConformed (NEVER conflated with shotsVerified/shotsApproved!).
+ *   5. Evaluates technical verdict against pilot-1080p-v1.json (full decode, runtime policy, loudness -15..-13 LUFS, <= -1.0 dBTP),
+ *      binds master_sha256, exits strictly with 0=PASS, 2=FAIL, 3=REVIEW, 4=BLOCKED, 1=error,
+ *      and NEVER prints "MASTER COMPLETE" unless verdict === 'PASS'!
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 
-const FFMPEG = 'E:\\ProgramFile\\ffmpeg\\bin\\ffmpeg.exe';
-const FFPROBE = 'E:\\ProgramFile\\ffmpeg\\bin\\ffprobe.exe';
-const PYTHON = 'E:\\ProgramFile\\Python\\python.exe';
+import {
+  EXIT_CODES,
+  resolveConfig,
+  getEncoderCandidatesForPlatform,
+  probeEncoderReal,
+} from '../../../TOOLS/film-core/runtime/doctor.mjs';
+import {
+  validateVideoMedia,
+  sha256File,
+} from '../../../TOOLS/film-core/postprod/media-validator.mjs';
+import { compileEdl } from '../../../TOOLS/film-core/postprod/edl-compiler.mjs';
+import { exportNlePackage } from '../../../TOOLS/film-core/postprod/nle-export.mjs';
+import { loadPolicyWithHash } from '../../../TOOLS/film-core/quality/evidence/provenance.mjs';
+import { aggregateVerdicts } from '../../../TOOLS/film-core/quality/release-gate.mjs';
 
-const ROOT_PROJ = 'E:\\1studio\\PROJECTS\\bruno-ep01-full-3min';
-const V2_DIR = path.join(ROOT_PROJ, 'v2_master');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function parseCliFlags(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const t = argv[i];
+    if (!t.startsWith('--')) continue;
+    const key = t.slice(2);
+    const next = argv[i + 1];
+    if (next !== undefined && !next.startsWith('--')) {
+      out[key] = next;
+      i += 1;
+    } else {
+      out[key] = true;
+    }
+  }
+  return out;
+}
+
+const CLI_FLAGS = parseCliFlags(process.argv.slice(2));
+const V2_DIR = __dirname;
+const ROOT_PROJ = path.resolve(CLI_FLAGS.project || path.resolve(V2_DIR, '..'));
+const STUDIO_ROOT = path.resolve(CLI_FLAGS['studio-root'] || path.resolve(ROOT_PROJ, '..', '..'));
+const { config: CFG } = resolveConfig({
+  cliFlags: { ...CLI_FLAGS, studioRoot: STUDIO_ROOT, projectDir: ROOT_PROJ },
+});
+
+const FFMPEG = CFG.ffmpegBin;
+const FFPROBE = CFG.ffprobeBin;
+const PYTHON = CFG.pythonBin;
+const DRY_RUN = Boolean(CLI_FLAGS['dry-run']);
+const RUNTIME_MODE = CLI_FLAGS['runtime-mode'] === 'legacy_review' ? 'legacy_review' : 'locked';
+
 const CLIPS_DIR = path.join(V2_DIR, 'clips');
 const WORK_DIR = path.join(V2_DIR, 'post_work');
-const OUT_DIR = path.join(V2_DIR, 'output');
+const OUT_DIR = path.resolve(CLI_FLAGS.output || path.join(V2_DIR, 'output'));
 const NLE_DIR = path.join(OUT_DIR, 'nle_export');
 const QC_DIR = path.join(OUT_DIR, 'qc_frames');
 const SCORE_SCRIPT = path.join(ROOT_PROJ, 'generate-cartoon-score-3act.py');
-
-const CONFORM_CONCURRENCY = Number(process.env.CONFORM_WORKERS || 3);
-
-fs.mkdirSync(WORK_DIR, { recursive: true });
-fs.mkdirSync(OUT_DIR, { recursive: true });
-fs.mkdirSync(NLE_DIR, { recursive: true });
-fs.mkdirSync(QC_DIR, { recursive: true });
+const SCENES_MANIFEST_PATH = path.join(V2_DIR, 'scenes_ep01_v2_25shots.json');
+const CONFORM_CONCURRENCY = CFG.workers;
 
 function run(bin, args) {
   return execFileSync(bin, args, {
@@ -93,31 +130,18 @@ async function runPool(items, concurrency, workerFn) {
 }
 
 function detectHardwareEncoder() {
-  // Probe NVENC -> Intel Quick Sync (QSV) -> libx264 veryfast fallback
-  const candidates = [
-    {
-      name: 'h264_nvenc',
-      pixFmt: 'yuv420p',
-      args: ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '19', '-b:v', '0', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709'],
-    },
-    {
-      name: 'h264_qsv',
-      pixFmt: 'nv12',
-      args: ['-c:v', 'h264_qsv', '-preset', 'faster', '-global_quality', '19', '-look_ahead', '0', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709'],
-    },
-  ];
-  for (const c of candidates) {
-    const test = spawnSync(FFMPEG, [
-      '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=0.25',
-      '-vf', `format=${c.pixFmt}`, ...c.args, '-f', 'null', 'NUL',
-    ], { encoding: 'utf8', windowsHide: true });
-    if (test.status === 0) return c;
+  const candidates = getEncoderCandidatesForPlatform().map(c => ({
+    ...c,
+    args: [...c.args, '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709'],
+  }));
+  const ordered = CFG.encoder && CFG.encoder !== 'auto'
+    ? [...candidates.filter(c => c.name === CFG.encoder), ...candidates.filter(c => c.name !== CFG.encoder)]
+    : candidates;
+  for (const c of ordered) {
+    const probed = probeEncoderReal(FFMPEG, c);
+    if (probed.actually_encoded_frame) return c;
   }
-  return {
-    name: 'libx264_veryfast',
-    pixFmt: 'yuv420p',
-    args: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709'],
-  };
+  return null;
 }
 
 function probe(filePath) {
@@ -133,48 +157,96 @@ function probe(filePath) {
     height: v?.height || 0,
     fps: v?.r_frame_rate || '',
     avgFps: v?.avg_frame_rate || '',
+    nbFrames: v?.nb_frames ? Number.parseInt(v.nb_frames, 10) : null,
     pixFmt: v?.pix_fmt || '',
     colorSpace: v?.color_space || '',
     hasAudio: !!a,
     sampleRate: Number(a?.sample_rate || 0),
+    audioChannels: Number(a?.channels || 0),
     audioBitrate: Number(a?.bit_rate || 0),
     bytes: fs.statSync(filePath).size,
   };
 }
 
-function verifyExact25Clips() {
-  const missing = [];
+function loadSceneSpecs() {
+  if (fs.existsSync(SCENES_MANIFEST_PATH)) {
+    const doc = JSON.parse(fs.readFileSync(SCENES_MANIFEST_PATH, 'utf8').replace(/^\uFEFF/, ''));
+    if (Array.isArray(doc.scenes) && doc.scenes.length > 0) {
+      return doc.scenes.map((sc, idx) => ({
+        shotNum: idx + 1,
+        label: sc.label || `SHOT_${String(idx + 1).padStart(3, '0')}`,
+        act: Number(sc.act || 1),
+        transitionIn: sc.transitionIn || 'IN_SCENE_CUT',
+        dialogueRequired: sc.dialogue_required !== undefined ? Boolean(sc.dialogue_required) : true,
+        audioPolicy: sc.audio_policy || 'dialogue_required',
+      }));
+    }
+  }
+  return [];
+}
+
+function validateInputClipsFailClosed(sceneSpecs, policyVersion) {
+  const failures = [];
+  const blocked = [];
   const list = [];
-  for (let i = 1; i <= 25; i++) {
-    const label = `SHOT_${String(i).padStart(3, '0')}`;
-    const fp = path.join(CLIPS_DIR, `${label}.mp4`);
-    if (!fs.existsSync(fp) || fs.statSync(fp).size < 50_000) {
-      missing.push(label);
+
+  for (const sc of sceneSpecs) {
+    const fp = path.join(CLIPS_DIR, `${sc.label}.mp4`);
+    const vr = validateVideoMedia(fp, {
+      ffprobeBin: FFPROBE,
+      ffmpegBin: FFMPEG,
+      fullDecode: !DRY_RUN,
+      dialogueRequired: sc.dialogueRequired,
+      audioPolicy: sc.audioPolicy,
+      minDurationSec: 1.5,
+      policyVersion,
+    });
+    if (vr.verdict === 'BLOCKED') {
+      blocked.push({ label: sc.label, code: vr.code, reason: vr.reason });
       continue;
     }
-    const info = probe(fp);
-    if (!info.width || info.duration < 1.5) {
-      missing.push(`${label}(corrupt)`);
+    if (vr.verdict !== 'PASS') {
+      failures.push({ label: sc.label, code: vr.code, reason: vr.reason });
       continue;
     }
-    list.push({ shotNum: i, act: i <= 8 ? 1 : (i <= 17 ? 2 : 3), label, file: fp, info });
+    list.push({
+      ...sc,
+      file: fp,
+      sha256: vr.sha256,
+      validation: vr,
+      info: {
+        file: fp,
+        name: path.basename(fp),
+        duration: vr.probe.duration_sec,
+        width: vr.probe.width,
+        height: vr.probe.height,
+        fps: vr.probe.r_frame_rate,
+        avgFps: vr.probe.avg_frame_rate,
+        nbFrames: vr.probe.nb_frames,
+        pixFmt: vr.probe.pix_fmt,
+        colorSpace: vr.probe.color_space,
+        hasAudio: vr.probe.has_audio,
+        sampleRate: vr.probe.audio_sample_rate || 0,
+        audioChannels: vr.probe.audio_channels || 0,
+        bytes: vr.byte_size,
+      },
+    });
   }
-  if (missing.length || list.length !== 25) {
-    console.error('[POSTPROD_MISSING_SHOTS_BLOCKED — AF-ERR-87] Missing/corrupt V2 shots:', missing);
-    process.exit(1);
-  }
-  return list;
+
+  return { list, failures, blocked };
 }
 
 function measurePerActColorGrades(shots) {
+  // ZERO hardcoded FFMPEG path in embedded Python — passed via JSON payload!
   const pyCode = `
 import json, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
-FFMPEG = r'E:\\ProgramFile\\ffmpeg\\bin\\ffmpeg.exe'
-items = json.loads(sys.stdin.read())
+payload = json.loads(sys.stdin.read())
+ffmpeg_bin = payload['ffmpeg']
+items = payload['items']
 def measure_one(it):
-    cmd = [FFMPEG, '-v', 'error', '-ss', '0.5', '-t', '6.5', '-i', it['file'], '-vf', 'fps=4,scale=160:90:flags=area', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1']
+    cmd = [ffmpeg_bin, '-v', 'error', '-ss', '0.5', '-t', '6.5', '-i', it['file'], '-vf', 'fps=4,scale=160:90:flags=area', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1']
     raw = subprocess.check_output(cmd)
     n = len(raw) // (160*90*3)
     arr = np.frombuffer(raw[:n*160*90*3], dtype=np.uint8).reshape((n, 90, 160, 3)).astype(np.float32)
@@ -187,13 +259,17 @@ with ThreadPoolExecutor(max_workers=6) as ex:
 print(json.dumps(out))
 `;
   const res = execFileSync(PYTHON, ['-c', pyCode], {
-    input: JSON.stringify(shots.map(s => ({ shotNum: s.shotNum, act: s.act, file: s.file }))),
+    input: JSON.stringify({
+      ffmpeg: FFMPEG,
+      items: shots.map(s => ({ shotNum: s.shotNum, act: s.act, file: s.file })),
+    }),
     encoding: 'utf8',
     maxBuffer: 20 * 1024 * 1024,
   });
   const stats = JSON.parse(res);
+  const actIds = Array.from(new Set(stats.map(x => x.act))).sort((a, b) => a - b);
   const actTargets = {};
-  for (const act of [1, 2, 3]) {
+  for (const act of actIds) {
     const sub = stats.filter(x => x.act === act);
     const lumas = sub.map(x => x.luma).sort((a, b) => a - b);
     const warms = sub.map(x => x.warmth).sort((a, b) => a - b);
@@ -222,7 +298,6 @@ print(json.dumps(out))
 }
 
 function concatHardCutsCopyMov(clips, outMov) {
-  // ZERO re-encoding (-c copy) because all conformed .mov files share identical codec/fps/res/audio!
   const listFile = outMov + '.concat.txt';
   const lines = clips.map(c => `file '${c.file.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`);
   fs.writeFileSync(listFile, lines.join('\n') + '\n', 'utf8');
@@ -234,138 +309,132 @@ function concatHardCutsCopyMov(clips, outMov) {
   return probe(outMov);
 }
 
-function assembleAct3WithSmokeXfade(act3Clips, outMov, enc) {
-  const partA = act3Clips.filter(c => c.shotNum <= 22);
-  const partB = act3Clips.filter(c => c.shotNum >= 23);
-  const movA = path.join(WORK_DIR, 'act3_partA_018_022.mov');
-  const movB = path.join(WORK_DIR, 'act3_partB_023_025.mov');
-  const infoA = concatHardCutsCopyMov(partA, movA);
-  concatHardCutsCopyMov(partB, movB);
+function buildEpisodeEdlFromConformed(conformed, sceneSpecs) {
+  const fpsNum = 24;
+  const fpsDen = 1;
+  const manifestShots = [];
+  const takesMap = {};
 
-  const xDur = 0.20;
-  const off = Math.max(0.5, infoA.duration - xDur);
-  const fg = [
-    `[0:v][1:v]xfade=transition=fade:duration=${xDur.toFixed(3)}:offset=${off.toFixed(3)},format=${enc.pixFmt}[vout]`,
-    `[0:a][1:a]acrossfade=d=${xDur.toFixed(3)}:c1=tri:c2=tri[aout]`,
-  ].join(';');
-  runWithLogs(FFMPEG, [
-    '-y', '-i', movA, '-i', movB,
-    '-filter_complex', fg,
-    '-map', '[vout]', '-map', '[aout]',
-    '-r', '24', '-fps_mode', 'cfr',
-    ...enc.args,
-    '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2',
-    outMov,
-  ]);
-  return probe(outMov);
-}
+  for (let i = 0; i < conformed.length; i += 1) {
+    const c = conformed[i];
+    const nextSpec = sceneSpecs[i + 1] || null;
+    const rawFrames = Math.max(24, c.nbFrames || Math.round(c.duration * fpsNum));
 
-function xmlEsc(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+    let transitionToNext = { type: 'hard_cut', duration_frames: 0 };
+    if (nextSpec) {
+      if (nextSpec.transitionIn === 'ACT_DISSOLVE') {
+        transitionToNext = { type: 'dissolve', duration_frames: 16, alignment: 'center', tail_handle_frames: 8, head_handle_frames: 8 };
+      } else if (nextSpec.transitionIn === 'VFX_SMOKE_XFADE') {
+        transitionToNext = { type: 'smoke_xfade', duration_frames: 5, alignment: 'center', tail_handle_frames: 3, head_handle_frames: 2, baked: true };
+      }
+    }
 
-function toFileUrl(p) {
-  return 'file://localhost/' + path.resolve(p).replace(/\\/g, '/').replace(/ /g, '%20');
-}
+    const headPad = i > 0 && sceneSpecs[i].transitionIn === 'ACT_DISSOLVE' ? 8 : (i > 0 && sceneSpecs[i].transitionIn === 'VFX_SMOKE_XFADE' ? 2 : 0);
+    const tailPad = transitionToNext.tail_handle_frames || 0;
+    const usableTotal = Math.max(rawFrames, headPad + tailPad + 24);
+    const sourceIn = headPad;
+    const sourceOut = usableTotal - tailPad;
 
-function exportPremiereFcp7Xml(conformed, stems, totalFrames, outXmlPath) {
-  // Valid FCP7 XMEML v4 (opens cleanly in Adobe Premiere Pro & DaVinci Resolve!)
-  const fps = 24;
-  let curF = 0;
-  const vClipItems = [];
-  for (const c of conformed) {
-    const durF = Math.max(1, Math.round(c.duration * fps));
-    if (c.shotNum === 9 || c.shotNum === 18) curF -= Math.round(0.65 * fps);
-    else if (c.shotNum === 23) curF -= Math.round(0.20 * fps);
-    const startF = Math.max(0, curF);
-    const endF = startF + durF;
-    curF = endF;
-    const id = `clip_v_${c.shotNum}`;
-    const fid = `file_v_${c.shotNum}`;
-    vClipItems.push(`
-          <clipitem id="${id}">
-            <name>${xmlEsc(c.origName)}</name>
-            <duration>${durF}</duration>
-            <rate><timebase>${fps}</timebase><ntsc>FALSE</ntsc></rate>
-            <start>${startF}</start>
-            <end>${endF}</end>
-            <in>0</in>
-            <out>${durF}</out>
-            <file id="${fid}">
-              <name>${xmlEsc(path.basename(c.file))}</name>
-              <pathurl>${xmlEsc(toFileUrl(c.file))}</pathurl>
-              <rate><timebase>${fps}</timebase><ntsc>FALSE</ntsc></rate>
-              <duration>${durF}</duration>
-              <media>
-                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
-              </media>
-            </file>
-          </clipitem>`);
+    const takeId = `take_${c.label}_v2_conformed`;
+    manifestShots.push({
+      shot_id: c.label,
+      act_id: `act_${c.act}`,
+      selected_take_id: takeId,
+      source_in_frame: sourceIn,
+      source_out_frame: sourceOut,
+      dialogue_required: c.dialogueRequired,
+      audio_policy: c.audioPolicy,
+      transition_to_next: transitionToNext,
+    });
+    takesMap[takeId] = {
+      take_id: takeId,
+      shot_id: c.label,
+      artifact_path: c.file,
+      sha256: fs.existsSync(c.file) ? sha256File(c.file) : null,
+      source_total_frames: usableTotal,
+      approval_status: 'IMPORTED_UNVERIFIED',
+    };
   }
 
-  const audioTracksXml = stems.map((st, idx) => `
-        <track>
-          <clipitem id="clip_a_${idx + 1}">
-            <name>${xmlEsc(st.name)}</name>
-            <duration>${totalFrames}</duration>
-            <rate><timebase>${fps}</timebase><ntsc>FALSE</ntsc></rate>
-            <start>0</start>
-            <end>${totalFrames}</end>
-            <in>0</in>
-            <out>${totalFrames}</out>
-            <file id="file_a_${idx + 1}">
-              <name>${xmlEsc(path.basename(st.file))}</name>
-              <pathurl>${xmlEsc(toFileUrl(st.file))}</pathurl>
-              <rate><timebase>${fps}</timebase><ntsc>FALSE</ntsc></rate>
-              <duration>${totalFrames}</duration>
-              <media>
-                <audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics><channelcount>2</channelcount></audio>
-              </media>
-            </file>
-          </clipitem>
-        </track>`).join('\n');
-
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE xmeml>
-<xmeml version="4">
-  <sequence id="seq_bruno_ep01_v2">
-    <name>BRUNO_AND_THE_PIPS_EP01_V2_3MIN_1080p</name>
-    <duration>${totalFrames}</duration>
-    <rate><timebase>${fps}</timebase><ntsc>FALSE</ntsc></rate>
-    <media>
-      <video>
-        <format>
-          <samplecharacteristics>
-            <width>1920</width><height>1080</height>
-            <rate><timebase>${fps}</timebase><ntsc>FALSE</ntsc></rate>
-          </samplecharacteristics>
-        </format>
-        <track>${vClipItems.join('\n')}
-        </track>
-      </video>
-      <audio>
-        <numOutputChannels>2</numOutputChannels>
-${audioTracksXml}
-      </audio>
-    </media>
-  </sequence>
-</xmeml>
-`;
-  fs.writeFileSync(outXmlPath, xml, 'utf8');
+  return compileEdl(
+    {
+      episode_id: 'BRUNO_EP01_V2',
+      title: 'BRUNO_AND_THE_PIPS_EP01_V2_3MIN_1080p',
+      fps_num: fpsNum,
+      fps_den: fpsDen,
+      resolution: { width: 1920, height: 1080 },
+      audio_sample_rate: 48000,
+      ordered_shot_ids: manifestShots.map(s => s.shot_id),
+      shots: manifestShots,
+    },
+    takesMap,
+    { mode: 'draft_preview' }
+  );
 }
 
 async function main() {
   const tStart = Date.now();
-  const shots = verifyExact25Clips();
-  const enc = detectHardwareEncoder();
-  console.log(`[v2.5-turbo] POSTPROD_READY_PASS (25/25 V2 shots) | encoder=${enc.name} | conformWorkers=${CONFORM_CONCURRENCY}`);
+  const polLoaded = loadPolicyWithHash(CFG.policyPath);
+  if (!polLoaded.ok) {
+    console.error(JSON.stringify({ verdict: 'BLOCKED', exit_code: EXIT_CODES.BLOCKED, code: polLoaded.code, path: CFG.policyPath }, null, 2));
+    process.exit(EXIT_CODES.BLOCKED);
+  }
+  const policy = polLoaded.policy;
 
+  const sceneSpecs = loadSceneSpecs();
+  if (!sceneSpecs.length) {
+    console.error(JSON.stringify({ verdict: 'BLOCKED', exit_code: EXIT_CODES.BLOCKED, code: 'SCENES_MANIFEST_MISSING', path: SCENES_MANIFEST_PATH }, null, 2));
+    process.exit(EXIT_CODES.BLOCKED);
+  }
+
+  const enc = detectHardwareEncoder();
+  if (!enc) {
+    console.error(JSON.stringify({ verdict: 'BLOCKED', exit_code: EXIT_CODES.BLOCKED, code: 'NO_WORKING_H264_ENCODER' }, null, 2));
+    process.exit(EXIT_CODES.BLOCKED);
+  }
+
+  const inputCheck = validateInputClipsFailClosed(sceneSpecs, polLoaded.policy_version);
+  if (inputCheck.failures.length > 0 || inputCheck.blocked.length > 0) {
+    const verdict = inputCheck.failures.length > 0 ? 'FAIL' : 'BLOCKED';
+    const failPayload = {
+      verdict,
+      exit_code: EXIT_CODES[verdict],
+      code: inputCheck.failures.length > 0 ? 'INPUT_CLIP_VALIDATION_FAILED' : 'INPUT_CLIP_BLOCKED',
+      shotsExpected: sceneSpecs.length,
+      shotsValid: inputCheck.list.length,
+      failures: inputCheck.failures,
+      blocked: inputCheck.blocked,
+    };
+    console.error(JSON.stringify(failPayload, null, 2));
+    process.exit(EXIT_CODES[verdict]);
+  }
+
+  if (DRY_RUN) {
+    console.log(JSON.stringify({
+      verdict: 'REVIEW',
+      exit_code: EXIT_CODES.REVIEW,
+      dry_run: true,
+      mutations_performed: 0,
+      encoder_selected: enc.name,
+      policy_version: polLoaded.policy_version,
+      policy_hash: polLoaded.policy_hash,
+      shots_input_valid: inputCheck.list.length,
+      note: 'Dry-run validated inputs without rendering or writing outputs; full QA & human approval required for release PASS.',
+    }, null, 2));
+    process.exit(EXIT_CODES.REVIEW);
+  }
+
+  fs.mkdirSync(WORK_DIR, { recursive: true });
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  fs.mkdirSync(NLE_DIR, { recursive: true });
+  fs.mkdirSync(QC_DIR, { recursive: true });
+
+  const shots = inputCheck.list;
   const tColor0 = Date.now();
   const { actTargets, gradeMap } = measurePerActColorGrades(shots);
   const colorSec = ((Date.now() - tColor0) / 1000).toFixed(1);
-  console.log(`[v2.5-color] Measured 25 clips in ${colorSec}s | targets=${JSON.stringify(actTargets)}`);
 
-  // Step 1: Parallel Hardware-Accelerated Conform (3 workers)
+  // Step 1: Parallel Hardware-Accelerated Conform (fail-closed on missing dialogue audio!)
   const tConf0 = Date.now();
   const conformed = await runPool(shots, CONFORM_CONCURRENCY, async (s) => {
     const info = s.info;
@@ -396,91 +465,113 @@ async function main() {
       `afade=t=out:st=${fadeOutStart}:d=0.07`,
     ].join(',');
 
-    // Fast input-seek (-ss BEFORE -i) + Hardware Encoder
     const args = ['-y', '-v', 'error', '-ss', trimStart.toFixed(3), '-t', keepDur.toFixed(3), '-i', s.file];
     if (info.hasAudio) {
       args.push('-vf', vf, '-af', af, '-r', '24', '-fps_mode', 'cfr', ...enc.args, '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', movPath);
-    } else {
+    } else if (s.audioPolicy === 'silent_intentional') {
+      // ONLY allowed when manifest explicitly declares audio_policy='silent_intentional' (PP-05)
       args.push('-f', 'lavfi', '-t', keepDur.toFixed(3), '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000', '-map', '0:v:0', '-map', '1:a:0', '-vf', vf, '-r', '24', '-fps_mode', 'cfr', ...enc.args, '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', movPath);
+    } else {
+      throw new Error(`MISSING_REQUIRED_AUDIO on ${s.label} (audio_policy=${s.audioPolicy})`);
     }
     await runAsync(FFMPEG, args);
     const p2 = probe(movPath);
-    return { ...p2, shotNum: s.shotNum, act: s.act, origName: `${s.label}.mp4`, gradeApplied: g };
+    return { ...p2, shotNum: s.shotNum, label: s.label, act: s.act, dialogueRequired: s.dialogueRequired, audioPolicy: s.audioPolicy, origName: `${s.label}.mp4`, gradeApplied: g };
   });
   const conformSec = ((Date.now() - tConf0) / 1000).toFixed(1);
-  console.log(`[v2.5-conform] Conformed 25/25 clips in parallel (${conformSec}s total!)`);
 
-  // Step 2: Zero-Re-Encode Hard-Cut Concat for Act 1 & Act 2 + QSV Smoke Xfade Act 3
+  // Step 2: Assemble Acts dynamically from manifest act groupings
   const tAsm0 = Date.now();
-  const act1Clips = conformed.filter(c => c.act === 1);
-  const act2Clips = conformed.filter(c => c.act === 2);
-  const act3Clips = conformed.filter(c => c.act === 3);
-
-  const act1Mov = path.join(WORK_DIR, 'v2_act1_cabin.mov');
-  const act1Info = concatHardCutsCopyMov(act1Clips, act1Mov);
-
-  const act2Mov = path.join(WORK_DIR, 'v2_act2_forest.mov');
-  const act2Info = concatHardCutsCopyMov(act2Clips, act2Mov);
-
-  const act3Mov = path.join(WORK_DIR, 'v2_act3_finale.mov');
-  const act3Info = assembleAct3WithSmokeXfade(act3Clips, act3Mov, enc);
+  const actNums = Array.from(new Set(conformed.map(c => c.act))).sort((a, b) => a - b);
+  const actMovs = [];
+  for (const actNum of actNums) {
+    const actClips = conformed.filter(c => c.act === actNum);
+    const outMov = path.join(WORK_DIR, `v2_act${actNum}.mov`);
+    const smokeSplitIdx = actClips.findIndex((c, idx) => idx > 0 && sceneSpecs[c.shotNum - 1]?.transitionIn === 'VFX_SMOKE_XFADE');
+    if (smokeSplitIdx > 0) {
+      const partA = actClips.slice(0, smokeSplitIdx);
+      const partB = actClips.slice(smokeSplitIdx);
+      const movA = path.join(WORK_DIR, `act${actNum}_partA.mov`);
+      const movB = path.join(WORK_DIR, `act${actNum}_partB.mov`);
+      const infoA = concatHardCutsCopyMov(partA, movA);
+      concatHardCutsCopyMov(partB, movB);
+      const xDur = 0.20;
+      const off = Math.max(0.5, infoA.duration - xDur);
+      const fg = [
+        `[0:v][1:v]xfade=transition=fade:duration=${xDur.toFixed(3)}:offset=${off.toFixed(3)},format=${enc.pixFmt}[vout]`,
+        `[0:a][1:a]acrossfade=d=${xDur.toFixed(3)}:c1=tri:c2=tri[aout]`,
+      ].join(';');
+      runWithLogs(FFMPEG, [
+        '-y', '-i', movA, '-i', movB,
+        '-filter_complex', fg, '-map', '[vout]', '-map', '[aout]',
+        '-r', '24', '-fps_mode', 'cfr', ...enc.args,
+        '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', outMov,
+      ]);
+      actMovs.push({ actNum, file: outMov, info: probe(outMov) });
+    } else {
+      actMovs.push({ actNum, file: outMov, info: concatHardCutsCopyMov(actClips, outMov) });
+    }
+  }
 
   const actX = 0.65;
-  const off12 = Math.max(1.0, act1Info.duration - actX);
-  const act12Dur = off12 + act2Info.duration;
-  const off23 = Math.max(1.0, act12Dur - actX);
-  const estTotal = off23 + act3Info.duration;
-  const act1EndSec = off12 + actX / 2.0;
-  const act2EndSec = off23 + actX / 2.0;
-  const fadeOutVStart = Math.max(1.0, estTotal - 1.20).toFixed(3);
-
-  const visualAndBus1Mov = path.join(WORK_DIR, 'v2_timeline_3act_v_bus1.mov');
-  const joinFg = [
-    `[0:v][1:v]xfade=transition=dissolve:duration=${actX.toFixed(3)}:offset=${off12.toFixed(3)}[v12]`,
-    `[v12][2:v]xfade=transition=dissolve:duration=${actX.toFixed(3)}:offset=${off23.toFixed(3)}[v123]`,
-    `[v123]fade=t=in:st=0:d=0.40,fade=t=out:st=${fadeOutVStart}:d=1.20,format=${enc.pixFmt}[vfinal]`,
-    `[0:a][1:a]acrossfade=d=${actX.toFixed(3)}:c1=tri:c2=tri[a12]`,
-    `[a12][2:a]acrossfade=d=${actX.toFixed(3)}:c1=tri:c2=tri[bus1_raw]`,
-  ].join(';');
-
-  runWithLogs(FFMPEG, [
-    '-y', '-v', 'error', '-i', act1Mov, '-i', act2Mov, '-i', act3Mov,
-    '-filter_complex', joinFg,
-    '-map', '[vfinal]', '-map', '[bus1_raw]',
-    '-r', '24', '-fps_mode', 'cfr',
-    ...enc.args,
-    '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2',
-    visualAndBus1Mov,
-  ]);
+  const visualAndBus1Mov = path.join(WORK_DIR, 'v2_timeline_v_bus1.mov');
+  const actEndSecs = [];
+  if (actMovs.length === 1) {
+    fs.copyFileSync(actMovs[0].file, visualAndBus1Mov);
+  } else {
+    const joinInputs = actMovs.flatMap(a => ['-i', a.file]);
+    const vfSteps = [];
+    const afSteps = [];
+    let curDur = actMovs[0].info.duration;
+    let prevV = '[0:v]';
+    let prevA = '[0:a]';
+    for (let i = 1; i < actMovs.length; i += 1) {
+      const off = Math.max(1.0, curDur - actX);
+      actEndSecs.push(off + actX / 2.0);
+      const outV = i === actMovs.length - 1 ? '[vall]' : `[v0${i}]`;
+      const outA = i === actMovs.length - 1 ? '[bus1_raw]' : `[a0${i}]`;
+      vfSteps.push(`${prevV}[${i}:v]xfade=transition=dissolve:duration=${actX.toFixed(3)}:offset=${off.toFixed(3)}${outV}`);
+      afSteps.push(`${prevA}[${i}:a]acrossfade=d=${actX.toFixed(3)}:c1=tri:c2=tri${outA}`);
+      curDur = off + actMovs[i].info.duration;
+      prevV = outV;
+      prevA = outA;
+    }
+    const fadeOutVStart = Math.max(1.0, curDur - 1.20).toFixed(3);
+    vfSteps.push(`[vall]fade=t=in:st=0:d=0.40,fade=t=out:st=${fadeOutVStart}:d=1.20,format=${enc.pixFmt}[vfinal]`);
+    runWithLogs(FFMPEG, [
+      '-y', '-v', 'error', ...joinInputs,
+      '-filter_complex', [...vfSteps, ...afSteps].join(';'),
+      '-map', '[vfinal]', '-map', '[bus1_raw]',
+      '-r', '24', '-fps_mode', 'cfr', ...enc.args,
+      '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2',
+      visualAndBus1Mov,
+    ]);
+  }
   const tlProbe = probe(visualAndBus1Mov);
   const asmSec = ((Date.now() - tAsm0) / 1000).toFixed(1);
-  console.log(`[v2.5-timeline] 3-Act timeline assembled in ${asmSec}s (${tlProbe.duration.toFixed(2)}s)`);
 
-  // Step 3: Export 3 clean WAV Stems + Continuous 3-Act Score + Premiere FCP7 XML!
+  // Step 3: Export 4 Stems (Bus1_Dialogue, Bus2_Ambience, Bus3_Music3Act, FINAL_REFERENCE_MIX.wav) + FCP7 XML via edl-compiler & nle-export
   const stemDlg = path.join(NLE_DIR, 'Bus1_Dialogue.wav');
   const stemAmb = path.join(NLE_DIR, 'Bus2_Ambience.wav');
   const stemMus = path.join(NLE_DIR, 'Bus3_Music3Act.wav');
+  const stemRef = path.join(NLE_DIR, 'FINAL_REFERENCE_MIX.wav');
   runWithLogs(FFMPEG, ['-y', '-v', 'error', '-i', visualAndBus1Mov, '-vn', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', stemDlg]);
-  console.log(run(PYTHON, [
-    SCORE_SCRIPT,
-    '--duration', (tlProbe.duration + 0.25).toFixed(3),
-    '--act1-end', act1EndSec.toFixed(3),
-    '--act2-end', act2EndSec.toFixed(3),
-    '--out-music', stemMus,
-    '--out-ambience', stemAmb,
-  ]).trim());
 
-  const premiereXml = path.join(NLE_DIR, 'BRUNO_EP01_V2_PREMIERE.xml');
-  exportPremiereFcp7Xml(
-    conformed,
-    [
-      { name: 'Bus1_Dialogue', file: stemDlg },
-      { name: 'Bus2_Ambience', file: stemAmb },
-      { name: 'Bus3_Music3Act', file: stemMus },
-    ],
-    Math.round(tlProbe.duration * 24),
-    premiereXml
-  );
+  const act1EndSec = actEndSecs[0] ?? tlProbe.duration / 3;
+  const act2EndSec = actEndSecs[1] ?? (2 * tlProbe.duration) / 3;
+  if (fs.existsSync(SCORE_SCRIPT)) {
+    run(PYTHON, [
+      SCORE_SCRIPT,
+      '--duration', (tlProbe.duration + 0.25).toFixed(3),
+      '--act1-end', act1EndSec.toFixed(3),
+      '--act2-end', act2EndSec.toFixed(3),
+      '--out-music', stemMus,
+      '--out-ambience', stemAmb,
+    ]);
+  } else {
+    runWithLogs(FFMPEG, ['-y', '-v', 'error', '-f', 'lavfi', '-t', tlProbe.duration.toFixed(3), '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000', '-c:a', 'pcm_s16le', stemMus]);
+    runWithLogs(FFMPEG, ['-y', '-v', 'error', '-f', 'lavfi', '-t', tlProbe.duration.toFixed(3), '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000', '-c:a', 'pcm_s16le', stemAmb]);
+  }
 
   // Step 4: Mix 3-Bus Audio Spine with -8 dB Sidechain Auto-Ducking
   const mixedAudioWav = path.join(WORK_DIR, 'v2_master_audio_pre_norm.wav');
@@ -499,11 +590,11 @@ async function main() {
     mixedAudioWav,
   ]);
 
-  // Step 5: Two-Pass FFmpeg loudnorm (-14.0 LUFS / -1.5 dBTP) + Stream-Copy Video Mux!
+  // Step 5: Two-Pass FFmpeg loudnorm + Stream-Copy Video Mux
   const p1 = spawnSync(FFMPEG, [
     '-hide_banner', '-i', mixedAudioWav,
     '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json',
-    '-f', 'null', 'NUL',
+    '-f', 'null', '-',
   ], { encoding: 'utf8', maxBuffer: 50 * 1024 * 1024 });
   const jm = (p1.stderr || '').match(/\{[\s\S]*?"input_i"[\s\S]*?\}/);
   let loudFilter = 'loudnorm=I=-14:TP=-1.5:LRA=11';
@@ -529,49 +620,92 @@ async function main() {
     '-movflags', '+faststart',
     finalMasterMp4,
   ]);
+  // Export FINAL_REFERENCE_MIX.wav post-loudnorm
+  runWithLogs(FFMPEG, ['-y', '-v', 'error', '-i', finalMasterMp4, '-vn', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', stemRef]);
 
-  // Step 6: Full-Stream Decode Audit + Loudness Audit + 12 QC Frames
-  const dec = spawnSync(FFMPEG, ['-v', 'error', '-i', finalMasterMp4, '-f', 'null', 'NUL'], { encoding: 'utf8' });
-  const decodeOk = dec.status === 0 && !(dec.stderr || '').trim();
+  // Export Frame-Exact EDL + FCP7 XMEML v4 with real <transitionitem> & 0-frame drift (F12)
+  const compiledEdlRes = buildEpisodeEdlFromConformed(conformed, sceneSpecs);
+  const premiereXml = path.join(NLE_DIR, 'BRUNO_EP01_V2_PREMIERE.xml');
+  const nleManifestPath = path.join(NLE_DIR, 'BRUNO_EP01_V2_NLE_MANIFEST.json');
+  const masterSha256 = sha256File(finalMasterMp4);
+  let nleExportRes = null;
+  if (compiledEdlRes.ok) {
+    nleExportRes = exportNlePackage({
+      edl: compiledEdlRes.edl,
+      stems: [
+        { name: 'Bus1_Dialogue', role: 'dialogue', file: stemDlg, gain_stage: 'pre_duck', dialogue_clean_verified: false },
+        { name: 'Bus2_Ambience', role: 'ambience', file: stemAmb, gain_stage: 'pre_duck', dialogue_clean_verified: false },
+        { name: 'Bus3_Music', role: 'music', file: stemMus, gain_stage: 'pre_duck', dialogue_clean_verified: false },
+        { name: 'FINAL_REFERENCE_MIX.wav', role: 'reference_mix', file: stemRef, gain_stage: 'post_duck', dialogue_clean_verified: false },
+      ],
+      masterRef: { file: finalMasterMp4, sha256: masterSha256 },
+      targetNle: 'premiere_fcp7_v4',
+      outXmlPath: premiereXml,
+      outManifestPath: nleManifestPath,
+      packageRoot: OUT_DIR,
+    });
+  }
+
+  // Step 6: Fail-Closed Technical Audit (Decode + Runtime Policy + Loudness -15..-13 LUFS / <= -1.0 dBTP)
+  const masterVal = validateVideoMedia(finalMasterMp4, {
+    ffprobeBin: FFPROBE,
+    ffmpegBin: FFMPEG,
+    fullDecode: true,
+    dialogueRequired: true,
+    audioPolicy: 'dialogue_required',
+    policyVersion: polLoaded.policy_version,
+  });
+  const decodeOk = masterVal.verdict === 'PASS' && masterVal.full_decode_ok === true;
   const finalInfo = probe(finalMasterMp4);
+
   const pCheck = spawnSync(FFMPEG, [
     '-hide_banner', '-i', finalMasterMp4,
     '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json',
-    '-f', 'null', 'NUL',
+    '-f', 'null', '-',
   ], { encoding: 'utf8', maxBuffer: 50 * 1024 * 1024 });
   const flm = (pCheck.stderr || '').match(/\{[\s\S]*?"input_i"[\s\S]*?\}/);
   const finalLoud = flm ? JSON.parse(flm[0]) : null;
+  const measuredLufs = finalLoud ? Number(finalLoud.input_i) : null;
+  const measuredTp = finalLoud ? Number(finalLoud.input_tp) : null;
 
-  for (const old of fs.readdirSync(QC_DIR)) { try { fs.unlinkSync(path.join(QC_DIR, old)); } catch {} }
-  const qcFrames = await runPool(Array.from({ length: 12 }, (_, i) => i), 4, async (i) => {
-    const ts = Math.max(1.0, ((i + 0.5) / 12) * finalInfo.duration);
-    const fp = path.join(QC_DIR, `v2_qc_${String(i + 1).padStart(2, '0')}_${ts.toFixed(1)}s.jpg`);
-    await runAsync(FFMPEG, ['-y', '-v', 'error', '-ss', ts.toFixed(2), '-i', finalMasterMp4, '-frames:v', '1', '-q:v', '2', fp]);
-    return fp;
-  });
+  const minLufs = Number(policy.audio?.loudness_min_lufs ?? -15.0);
+  const maxLufs = Number(policy.audio?.loudness_max_lufs ?? -13.0);
+  const maxTp = Number(policy.audio?.true_peak_max_dbtp ?? -1.0);
+  const loudnessOk = measuredLufs !== null && measuredTp !== null && measuredLufs >= minLufs && measuredLufs <= maxLufs && measuredTp <= maxTp;
 
-  const qcSheetPath = path.join(OUT_DIR, 'QC_V2_MASTER_3MIN_12FRAMES.jpg');
-  const qcInputs = [];
-  const qcFilters = [];
-  for (let i = 0; i < qcFrames.length; i++) {
-    qcInputs.push('-i', qcFrames[i]);
-    const ts = Math.max(1.0, ((i + 0.5) / 12) * finalInfo.duration);
-    const actLbl = ts < act1EndSec ? 'ACT 1' : (ts < act2EndSec ? 'ACT 2' : 'ACT 3');
-    const lbl = `V2_${String(i + 1).padStart(2, '0')} ${actLbl} (${ts.toFixed(1)}s)`;
-    qcFilters.push(
-      `[${i}:v]scale=480:270,drawbox=x=0:y=0:w=480:h=30:color=black@0.68:t=fill,` +
-      `drawtext=expansion=none:text='${lbl}':fontcolor=white:fontsize=18:x=10:y=6[q${i}]`
-    );
-  }
-  const tileIn = qcFrames.map((_, i) => `[q${i}]`).join('');
-  qcFilters.push(`${tileIn}xstack=inputs=12:layout=0_0|480_0|960_0|1440_0|0_270|480_270|960_270|1440_270|0_540|480_540|960_540|1440_540[sheet]`);
-  runWithLogs(FFMPEG, ['-y', '-v', 'error', ...qcInputs, '-filter_complex', qcFilters.join(';'), '-map', '[sheet]', '-q:v', '2', qcSheetPath]);
+  const minDur = Number(policy.runtime?.min_duration_sec ?? 174.6);
+  const maxDur = Number(policy.runtime?.max_duration_sec ?? 185.4);
+  const runtimeInPolicy = finalInfo.duration >= minDur && finalInfo.duration <= maxDur;
+  const runtimeVerdict = runtimeInPolicy ? 'PASS' : (RUNTIME_MODE === 'legacy_review' ? 'REVIEW' : 'FAIL');
+
+  const technicalChecks = [
+    { check_id: 'technical.decode', verdict: decodeOk ? 'PASS' : 'FAIL' },
+    { check_id: 'technical.loudness', verdict: finalLoud ? (loudnessOk ? 'PASS' : 'FAIL') : 'BLOCKED', observed: { lufs: measuredLufs, true_peak_dbtp: measuredTp } },
+    { check_id: 'technical.runtime_policy', verdict: runtimeVerdict, observed: { duration_sec: Number(finalInfo.duration.toFixed(2)) }, expected: { min_sec: minDur, max_sec: maxDur } },
+    { check_id: 'postprod.edl_and_nle', verdict: compiledEdlRes.ok && nleExportRes?.ok ? 'PASS' : 'FAIL' },
+  ];
+  const technicalVerdict = aggregateVerdicts(technicalChecks.map(c => c.verdict));
+  // Post-production script alone NEVER grants semantic QA or pilot human master approval!
+  const overallVerdict = aggregateVerdicts([technicalVerdict, 'REVIEW']);
+  const exitCode = EXIT_CODES[overallVerdict];
 
   const totalSec = Number(((Date.now() - tStart) / 1000).toFixed(2));
   const report = {
-    ok: decodeOk && finalInfo.duration >= 175,
-    version: 'V2.5_TURBO_IMAGE_ANCHORED_CINEMA_MASTER',
-    lawsEnforced: 'AF-ERR-67 / AF-ERR-83..95 / ENG-ERR-86..96 / SOP-V3-HYBRID-NLE',
+    schema_version: '3.1.0',
+    version: 'V3.1_FAIL_CLOSED_POSTPROD_CANDIDATE',
+    policy_version: polLoaded.policy_version,
+    policy_hash: polLoaded.policy_hash,
+    technicalVerdict,
+    verdict: overallVerdict,
+    exit_code: exitCode,
+    ok: overallVerdict === 'PASS',
+    shotsConformed: conformed.length,
+    shotsTechnicalPass: decodeOk ? conformed.length : 0,
+    shotsSemanticPass: 0,
+    shotsApproved: 0,
+    masterSha256,
+    edlHash: compiledEdlRes.edl?.edl_hash || null,
+    checks: technicalChecks,
     turboBenchmark: {
       encoderUsed: enc.name,
       conformWorkers: CONFORM_CONCURRENCY,
@@ -579,53 +713,45 @@ async function main() {
       parallelConformSec: Number(conformSec),
       timelineAssembleSec: Number(asmSec),
       totalPostProdSec: totalSec,
-      baselineCpuPostProdSec: 976,
-      speedupFactor: Number((976 / Math.max(totalSec, 1)).toFixed(2)),
     },
     nleHybridExport: {
       premiereResolveXml: premiereXml,
-      audioStems: [stemDlg, stemAmb, stemMus],
+      relinkManifest: nleManifestPath,
+      frameDrift: nleExportRes?.manifest?.frame_drift ?? null,
+      transitionItemsEmitted: nleExportRes?.manifest?.transition_items_emitted ?? 0,
+      unsupportedEffects: nleExportRes?.manifest?.unsupported_effects ?? [],
+      audioStems: [stemDlg, stemAmb, stemMus, stemRef],
     },
-    shotsVerified: conformed.length,
     actColorTargets: actTargets,
     clipsUsed: conformed.map(c => ({ orig: c.origName, shotNum: c.shotNum, act: c.act, trimmedDurSec: Number(c.duration.toFixed(2)), gradeApplied: c.gradeApplied })),
-    actDurationsSec: {
-      act1Cabin: Number(act1Info.duration.toFixed(2)),
-      act2Forest: Number(act2Info.duration.toFixed(2)),
-      act3Finale: Number(act3Info.duration.toFixed(2)),
-    },
-    actBoundariesSec: {
-      act1ToAct2Dissolve: Number(act1EndSec.toFixed(2)),
-      act2ToAct3Dissolve: Number(act2EndSec.toFixed(2)),
-    },
     outputMaster: finalMasterMp4,
-    qcContactSheet: qcSheetPath,
     masterMetadata: {
       durationSec: Number(finalInfo.duration.toFixed(2)),
-      durationFormatted: `${Math.floor(finalInfo.duration / 60)}m ${String(Math.round(finalInfo.duration % 60)).padStart(2, '0')}s`,
       resolution: `${finalInfo.width}x${finalInfo.height}`,
       fps: finalInfo.fps,
       avgFps: finalInfo.avgFps,
       pixFmt: finalInfo.pixFmt,
       colorSpace: finalInfo.colorSpace,
       sampleRate: finalInfo.sampleRate,
-      audioBitrateKbps: Math.round(finalInfo.audioBitrate / 1000),
       sizeMB: Number((finalInfo.bytes / (1024 * 1024)).toFixed(2)),
-      loudnessIntegratedLUFS: finalLoud ? Number(finalLoud.input_i) : null,
-      loudnessTruePeakDBTP: finalLoud ? Number(finalLoud.input_tp) : null,
+      loudnessIntegratedLUFS: measuredLufs,
+      loudnessTruePeakDBTP: measuredTp,
       loudnessLRA: finalLoud ? Number(finalLoud.input_lra) : null,
-      fullStreamDecodeExit: dec.status,
       fullStreamDecodeOk: decodeOk,
     },
-    qcFrames,
   };
   fs.writeFileSync(path.join(OUT_DIR, 'v2_post_production_report.json'), JSON.stringify(report, null, 2));
-  console.log('=== 1STUDIO V2.5 TURBO MASTER COMPLETE ===');
-  console.log(JSON.stringify({ turboBenchmark: report.turboBenchmark, masterMetadata: report.masterMetadata, nleHybridExport: report.nleHybridExport }, null, 2));
-  if (!decodeOk) process.exit(2);
+
+  if (overallVerdict === 'PASS') {
+    console.log('=== 1STUDIO V3.1 MASTER COMPLETE ===');
+  } else {
+    console.log(`=== 1STUDIO V3.1 POSTPROD CANDIDATE ENDED WITH VERDICT=${overallVerdict} (exit ${exitCode}) ===`);
+  }
+  console.log(JSON.stringify({ verdict: overallVerdict, technicalVerdict, exit_code: exitCode, masterSha256, shotsConformed: report.shotsConformed, checks: technicalChecks }, null, 2));
+  process.exit(exitCode);
 }
 
 main().catch(e => {
-  console.error('[v2.5-turbo] FATAL:', e.message);
-  process.exit(1);
+  console.error('[v3.1-postprod] FATAL:', e.message);
+  process.exit(EXIT_CODES.ERROR);
 });

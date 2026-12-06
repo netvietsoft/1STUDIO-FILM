@@ -1,0 +1,9 @@
+# Runtime SQLite database & local circuit-breaker state (never commit to Git)
+.runtime_data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+flow_generation_hold.json

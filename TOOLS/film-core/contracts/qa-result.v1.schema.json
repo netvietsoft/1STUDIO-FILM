@@ -1,0 +1,158 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://1studio.local/film-core/contracts/qa-result.v1.schema.json",
+  "title": "1STUDIO Film-Core V3.1 QA Result Schema (v1)",
+  "description": "Strict schema for film QA check results. Rejects placeholder hashes/IDs, distinguishes execution_status from verdict, treats STALE as evidence freshness metadata (never a 5th verdict), and enforces explicit applicability reason.",
+  "version": "1.0.0",
+  "type": "object",
+  "required": [
+    "run_id",
+    "episode_id",
+    "shot_id",
+    "take_id",
+    "check_id",
+    "execution_status",
+    "verdict",
+    "applicability",
+    "reason_codes",
+    "severity",
+    "evidence",
+    "detector_name",
+    "detector_version",
+    "policy_version",
+    "policy_hash",
+    "started_at",
+    "finished_at",
+    "actor_type",
+    "actor_id"
+  ],
+  "$defs": {
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "IsoDateTime": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "Verdict": {
+      "type": "string",
+      "enum": ["PASS", "FAIL", "REVIEW", "BLOCKED"]
+    },
+    "EvidenceItem": {
+      "type": "object",
+      "required": ["artifact_id", "sha256"],
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!.*<[^>]+>)(?!.*\\b(?:TODO|TBD|PLACEHOLDER)\\b).+$"
+        },
+        "sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "uri_or_path": { "type": ["string", "null"] },
+        "frame_index": { "type": ["integer", "null"], "minimum": 0 },
+        "timecode_sec": { "type": ["number", "null"], "minimum": 0 },
+        "sheet_id": { "type": ["string", "null"] },
+        "cell_ref": { "type": ["string", "null"] },
+        "observation_method": { "type": ["string", "null"] },
+        "expected_value": {},
+        "observed_value": {},
+        "bounding_boxes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["x", "y", "w", "h"],
+            "properties": {
+              "label": { "type": "string" },
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "w": { "type": "number", "exclusiveMinimum": 0 },
+              "h": { "type": "number", "exclusiveMinimum": 0 },
+              "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "type": "string", "default": "1.0.0" },
+    "run_id": { "type": "string", "minLength": 1 },
+    "episode_id": { "type": "string", "minLength": 1 },
+    "shot_id": { "type": ["string", "null"] },
+    "take_id": { "type": ["string", "null"] },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "episode_id": { "type": "string", "minLength": 1 },
+        "shot_id": { "type": ["string", "null"] },
+        "take_id": { "type": ["string", "null"] },
+        "artifact_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "check_id": { "type": "string", "minLength": 1 },
+    "execution_status": {
+      "type": "string",
+      "enum": ["PENDING", "RUNNING", "COMPLETED", "ERROR"]
+    },
+    "verdict": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/Verdict" }
+      ]
+    },
+    "applicability": {
+      "oneOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "required": ["applicable"],
+          "properties": {
+            "applicable": { "type": "boolean" },
+            "reason": { "type": ["string", "null"] },
+            "policy_allows_na": { "type": "boolean" }
+          }
+        }
+      ]
+    },
+    "applicability_reason": { "type": ["string", "null"] },
+    "policy_allows_na": { "type": "boolean" },
+    "reason_codes": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["critical", "major", "minor", "info"]
+    },
+    "expected": {},
+    "observed": {},
+    "evidence": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/EvidenceItem" }
+    },
+    "detector_name": { "type": "string", "minLength": 1 },
+    "detector_version": { "type": "string", "minLength": 1 },
+    "policy_version": { "type": "string", "minLength": 1 },
+    "policy_hash": { "$ref": "#/$defs/Sha256Hex" },
+    "evidence_freshness": {
+      "type": "string",
+      "enum": ["FRESH", "STALE"]
+    },
+    "stale": { "type": "boolean" },
+    "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "started_at": { "$ref": "#/$defs/IsoDateTime" },
+    "finished_at": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/IsoDateTime" }
+      ]
+    },
+    "actor_type": {
+      "type": "string",
+      "enum": ["human", "agent", "service"]
+    },
+    "actor_id": { "type": "string", "minLength": 1 },
+    "auth_source": { "type": ["string", "null"] }
+  }
+}

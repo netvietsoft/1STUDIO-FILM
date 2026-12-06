@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://1studio.local/film-core/contracts/release-manifest.v1.schema.json",
+  "title": "1STUDIO Film-Core V3.1 Release Manifest Schema (v1)",
+  "description": "Immutable release manifest binding master bytes, timeline hash, policy hash, selected approved takes, gate results, verified approvals, and provenance metadata. Compatible with FilmOS V3.0 ReleaseManifest.",
+  "version": "1.0.0",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "release_id",
+    "episode_id",
+    "series_id",
+    "manifest_revision",
+    "master_artifact_id",
+    "master_sha256",
+    "timeline_hash",
+    "policy_version",
+    "policy_hash",
+    "aggregate_verdict",
+    "selected_take_snapshot",
+    "gate_results",
+    "approval_ids",
+    "evidence_manifest_uri",
+    "source_commit",
+    "build_id",
+    "config_hash",
+    "created_at"
+  ],
+  "$defs": {
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "IsoDateTime": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "Verdict": {
+      "type": "string",
+      "enum": ["PASS", "FAIL", "REVIEW", "BLOCKED"]
+    },
+    "SelectedTakeSnapshotItem": {
+      "type": "object",
+      "required": ["shot_id", "take_id", "artifact_id", "sha256", "approval_status", "approval_event_id"],
+      "properties": {
+        "shot_id": { "type": "string", "minLength": 1 },
+        "legacy_alias": { "type": ["string", "null"] },
+        "take_id": { "type": "string", "minLength": 1 },
+        "artifact_id": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "approval_status": {
+          "type": "string",
+          "enum": ["IMPORTED_UNVERIFIED", "DRAFT", "PENDING_REVIEW", "APPROVED", "REJECTED", "SUPERSEDED"]
+        },
+        "approval_event_id": { "type": ["string", "null"] },
+        "qc_revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "GateSummaryItem": {
+      "type": "object",
+      "required": ["gate_id", "verdict", "reason_codes"],
+      "properties": {
+        "gate_id": { "type": "string", "minLength": 1 },
+        "run_id": { "type": ["string", "null"] },
+        "verdict": { "$ref": "#/$defs/Verdict" },
+        "reason_codes": { "type": "array", "items": { "type": "string" } },
+        "evidence_refs": { "type": "array", "items": { "type": "string" } },
+        "evidence_freshness": { "type": "string", "enum": ["FRESH", "STALE"] },
+        "policy_version": { "type": "string" }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "type": "string", "minLength": 1 },
+    "release_id": { "type": "string", "minLength": 1 },
+    "project_id": { "type": "string", "minLength": 1 },
+    "episode_id": { "type": "string", "minLength": 1 },
+    "series_id": { "type": "string", "minLength": 1 },
+    "manifest_revision": { "type": "integer", "minimum": 1 },
+    "master_artifact_id": { "type": "string", "minLength": 1 },
+    "master_sha256": { "$ref": "#/$defs/Sha256Hex" },
+    "master_relative_path": { "type": ["string", "null"] },
+    "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+    "timeline_hash": { "$ref": "#/$defs/Sha256Hex" },
+    "policy_version": { "type": "string", "minLength": 1 },
+    "policy_hash": { "$ref": "#/$defs/Sha256Hex" },
+    "aggregate_verdict": { "$ref": "#/$defs/Verdict" },
+    "selected_take_snapshot": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/SelectedTakeSnapshotItem" }
+    },
+    "gate_results": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/GateSummaryItem" }
+    },
+    "approval_ids": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "human_approval_id": { "type": ["string", "null"] },
+    "evidence_manifest_uri": { "type": "string", "minLength": 1 },
+    "audio_stems": { "type": "array", "items": { "type": "string" } },
+    "nle_exports": { "type": "array", "items": { "type": "string" } },
+    "rights_summary": { "type": "object" },
+    "ai_disclosure": { "type": "object" },
+    "package_hash": { "$ref": "#/$defs/Sha256Hex" },
+    "source_commit": { "type": "string", "pattern": "^[a-f0-9]{7,40}$" },
+    "build_id": { "type": "string", "minLength": 1 },
+    "config_hash": { "$ref": "#/$defs/Sha256Hex" },
+    "implementation_status": {
+      "type": "string",
+      "enum": ["SPEC_ONLY", "IMPLEMENTED", "OFFLINE_VERIFIED", "LIVE_VERIFIED", "PILOT_ACCEPTED"]
+    },
+    "created_at": { "$ref": "#/$defs/IsoDateTime" }
+  }
+}

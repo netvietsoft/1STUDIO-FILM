@@ -1,0 +1,67 @@
+{
+  "schema_version": "1.0.0",
+  "policy_id": "pilot-1080p-v1",
+  "policy_version": "pilot-1080p-v1",
+  "description": "1STUDIO-FILM V3.1 Pilot 1080p Film Technical, Semantic & Release Policy",
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps_num": 24,
+    "fps_den": 1,
+    "cfr_required": true,
+    "pix_fmt": "yuv420p",
+    "color_space": "bt709",
+    "color_primaries": "bt709",
+    "color_trc": "bt709"
+  },
+  "audio": {
+    "channels": 2,
+    "channel_layout": "stereo",
+    "sample_rate": 48000,
+    "loudness_target_lufs": -14.0,
+    "loudness_min_lufs": -15.0,
+    "loudness_max_lufs": -13.0,
+    "true_peak_max_dbtp": -1.0,
+    "mix_target_true_peak_dbtp": -1.5
+  },
+  "runtime": {
+    "target_duration_sec": 180.0,
+    "tolerance_pct": 0.03,
+    "min_duration_sec": 174.6,
+    "max_duration_sec": 185.4,
+    "rounding_rule": "nearest_integer_frame"
+  },
+  "forensic_detector": {
+    "resize_width": 320,
+    "resize_height": 180,
+    "boundary_margin_frames": 15,
+    "jump_cut_mad_threshold": 26.0,
+    "jump_cut_ratio_threshold": 4.5,
+    "freeze_mad_threshold": 0.35,
+    "freeze_min_run_frames": 4,
+    "black_luma_threshold": 8.0
+  },
+  "image_reference": {
+    "min_width": 64,
+    "min_height": 64,
+    "min_bytes": 100
+  },
+  "required_checks": [
+    "technical.decode",
+    "technical.video_profile",
+    "technical.audio_profile",
+    "technical.loudness",
+    "technical.runtime_policy",
+    "semantic.character_count",
+    "semantic.props_and_transform",
+    "semantic.dialogue_and_voice",
+    "continuity.cross_shot",
+    "approval.pilot_human_master_review"
+  ],
+  "pilot_rules": {
+    "require_human_master_approval": true,
+    "require_human_review_for_prompt_only_voice": true,
+    "require_approved_selected_takes": true,
+    "allow_draft_preview_release": false
+  }
+}

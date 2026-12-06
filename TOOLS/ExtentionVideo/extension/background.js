@@ -19,6 +19,11 @@ const ALARM_NEXT = 'nextScene';
 const ALARM_WATCHDOG = 'queueWatchdog';
 const ALARM_BRIDGE = 'bridgePoll';
 
+const MAX_PROVIDER_REFS = 3;
+const WORKER_SESSION_ID = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+  ? crypto.randomUUID()
+  : ('ws_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10));
+
 function isFlowUrl(url) {
   try {
     const u = new URL(url || '');
@@ -29,6 +34,70 @@ function isFlowUrl(url) {
   }
 }
 
+// V3.1 (RT-01 / F05): Parse exact Flow project ID via URL parsing (NEVER substring .includes()!)
+function extractFlowProjectIdFromUrl(url) {
+  try {
+    const u = new URL(url || '');
+    if (!isFlowUrl(u.href)) return null;
+    const m = u.pathname.match(/\/project\/([^/?#]+)/i);
+    return m && m[1] ? decodeURIComponent(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildFlowProjectUrl(projectId) {
+  return `https://flow.google.com/project/${encodeURIComponent(String(projectId).trim())}`;
+}
+
+// V3.1 (CRIT-03 #1): Separate internal DB FK default ('default_project') from external Flow URL projectId
+function normalizeProviderProjectId(pid) {
+  const clean = String(pid || '').trim();
+  if (!clean || clean === 'default_project') return null;
+  return clean;
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// V3.1 (MAJ-04 #2 / ADV-01): Exact filename/boundary matcher — prevents 'a.png' matching 'đang' or 'pip.png' matching 'pips_group.png'
+function matchesUploadedOptionText(optionText, fileName, expectedMeta = null) {
+  const t = String(optionText || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const fn = String(fileName || '').split(/[\\/]/).pop().trim().toLowerCase();
+  if (!t || !fn) return false;
+
+  if (expectedMeta && expectedMeta.sha256 && expectedMeta.requireHashMatch) {
+    const hashMatch = t.match(/\b([a-f0-9]{8,64})\b/);
+    if (!hashMatch || !String(expectedMeta.sha256).toLowerCase().startsWith(hashMatch[1])) {
+      return false;
+    }
+  }
+
+  // 1. Exact full filename with non-identifier boundaries
+  const exactFnRe = new RegExp(`(?:^|[^a-z0-9_.-])${escapeRegExp(fn)}(?:$|[^a-z0-9_.-])`, 'i');
+  if (exactFnRe.test(t)) return true;
+
+  // 2. Fallback to stem ONLY when option omits file extension, stem.length >= 4, and stem has strict boundaries
+  const stem = fn.replace(/\.[^.]+$/, '');
+  if (stem.length >= 4 && !/\.[a-z0-9]{2,5}\b/.test(t)) {
+    const exactStemRe = new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(stem)}(?:$|[^a-z0-9_-])`, 'i');
+    if (exactStemRe.test(t)) return true;
+  }
+  return false;
+}
+
+// V3.1 (RT-10): Persist profileId UUID once in chrome.storage.local (NEVER chrome.storage.sync!)
+async function getOrCreateProfileId() {
+  const { profileId } = await chrome.storage.local.get('profileId');
+  if (profileId && typeof profileId === 'string') return profileId;
+  const fresh = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+    ? crypto.randomUUID()
+    : ('prof_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10));
+  await chrome.storage.local.set({ profileId: fresh });
+  return fresh;
+}
+
 // ===== Mutex trong đời worker =====
 let lockChain = Promise.resolve();
 function withLock(fn) {
@@ -36,7 +105,146 @@ function withLock(fn) {
   lockChain = run.catch(() => {});
   return run;
 }
+
+// V3.1 (RT-13): Dedicated UI mutex serializing preupload_assets, set_mode, attach & submit on the composer
+let uiLockChain = Promise.resolve();
+function withUiLock(fn) {
+  const run = uiLockChain.then(fn, fn);
+  uiLockChain = run.catch(() => {});
+  return run;
+}
+
 let inFlight = false; // đang điền 1 cảnh (chỉ có nghĩa trong đời worker hiện tại)
+
+// V3.1 (CRIT-03 #5): Shared bridge auth header helper attaching X-Studio-Bridge-Token when configured
+async function getBridgeAuthToken(settingsOverride = null) {
+  const settings = settingsOverride || await getSettings();
+  if (settings && typeof settings.bridgeToken === 'string' && settings.bridgeToken.trim()) {
+    return settings.bridgeToken.trim();
+  }
+  try {
+    const stored = await chrome.storage.local.get('bridgeToken');
+    if (stored && typeof stored.bridgeToken === 'string' && stored.bridgeToken.trim()) {
+      return stored.bridgeToken.trim();
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
+async function buildBridgeHeaders(extra = {}, settingsOverride = null) {
+  const headers = Object.assign({}, extra || {});
+  const token = await getBridgeAuthToken(settingsOverride);
+  if (token) headers['X-Studio-Bridge-Token'] = token;
+  return headers;
+}
+
+async function reportAccountHoldToBridge(accountId, reason, durationSec = 3600) {
+  const settings = await getSettings();
+  const acctId = String(accountId || settings.accountLabel || 'default').trim() || 'default';
+  const nowIso = new Date().toISOString();
+  const expiresIso = new Date(Date.now() + Math.max(60, Number(durationSec) || 3600) * 1000).toISOString();
+
+  // Fail-closed local hold cache BEFORE HTTP call so auth/offline failures NEVER drop the hold!
+  try {
+    const { cachedAccountHolds } = await chrome.storage.local.get('cachedAccountHolds');
+    const nextCache = Object.assign({}, cachedAccountHolds || {});
+    nextCache[acctId] = {
+      account_id: acctId,
+      scope: 'account',
+      reason: String(reason || 'UNUSUAL_ACTIVITY').slice(0, 160),
+      status: 'ACTIVE',
+      active: true,
+      created_at: nowIso,
+      expires_at: expiresIso
+    };
+    await chrome.storage.local.set({ cachedAccountHolds: nextCache });
+  } catch (cacheErr) {
+    console.error('[Bridge] Failed to cache local account hold:', cacheErr && cacheErr.message);
+  }
+
+  const base = (settings.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/$/, '');
+  const headers = await buildBridgeHeaders({ 'Content-Type': 'application/json' }, settings);
+  try {
+    const res = await fetch(base + '/hold', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        account_id: acctId,
+        reason: String(reason || 'UNUSUAL_ACTIVITY').slice(0, 160),
+        duration_sec: Math.max(60, Number(durationSec) || 3600),
+        actor: 'extension'
+      })
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      console.error(`[Bridge] POST /hold failed (HTTP ${res.status}):`, txt.slice(0, 200));
+      return { ok: false, status: res.status, error: txt };
+    }
+    const data = await res.json().catch(() => ({ ok: true }));
+    if (data && data.hold) {
+      const { cachedAccountHolds } = await chrome.storage.local.get('cachedAccountHolds');
+      const nextCache = Object.assign({}, cachedAccountHolds || {});
+      nextCache[acctId] = data.hold;
+      await chrome.storage.local.set({ cachedAccountHolds: nextCache }).catch(() => {});
+    }
+    return { ok: true, data };
+  } catch (e) {
+    console.error('[Bridge] POST /hold network error:', e && e.message);
+    return { ok: false, status: 0, error: e && e.message };
+  }
+}
+
+// V3.1 (CRIT-03 #2): Invoke SQLite job lifecycle endpoints (/jobs/claim-lease, /jobs/submit-grant, /jobs/begin-submit, /jobs/submit-result, /jobs/reconcile)
+async function callBridgeJobEndpoint(pathname, payload, settingsOverride = null) {
+  const settings = settingsOverride || await getSettings();
+  const base = (settings.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/$/, '');
+  const headers = await buildBridgeHeaders({ 'Content-Type': 'application/json' }, settings);
+  try {
+    const res = await fetch(`${base}${pathname}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload || {})
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      reachable: true,
+      ok: res.ok && data.ok !== false,
+      status: res.status,
+      code: (data && (data.code || data.error)) || (res.ok ? null : `HTTP_${res.status}`),
+      data
+    };
+  } catch (e) {
+    return { reachable: false, ok: false, status: 0, code: 'BRIDGE_UNREACHABLE', error: e.message, data: null };
+  }
+}
+
+// V3.1 (F06 / RT-02): Check shared account hold from bridge (with chrome.storage.local fallback cache)
+async function checkAccountHold(accountId) {
+  const settings = await getSettings();
+  const acctId = String(accountId || settings.accountLabel || 'default').trim() || 'default';
+  const base = (settings.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/$/, '');
+  try {
+    const headers = await buildBridgeHeaders({}, settings);
+    const res = await fetch(`${base}/holds?accountId=${encodeURIComponent(acctId)}`, { headers });
+    if (res.ok) {
+      const data = await res.json();
+      const activeHold = (data && data.active_hold) || (Array.isArray(data && data.holds) ? data.holds.find(h => h && h.active) : null) || null;
+      const { cachedAccountHolds } = await chrome.storage.local.get('cachedAccountHolds');
+      const nextCache = Object.assign({}, cachedAccountHolds || {});
+      if (activeHold) nextCache[acctId] = activeHold;
+      else delete nextCache[acctId];
+      await chrome.storage.local.set({ cachedAccountHolds: nextCache });
+      return activeHold;
+    }
+  } catch {
+    // Bridge temporarily unreachable — honor cached hold so restarts/offline gaps NEVER bypass holds!
+  }
+  const { cachedAccountHolds } = await chrome.storage.local.get('cachedAccountHolds');
+  const cached = cachedAccountHolds && cachedAccountHolds[acctId];
+  if (!cached) return null;
+  // Even after expires_at elapses, hold requires explicit RECOVERY_CHECK / audited clear!
+  return cached;
+}
 
 // ===== Settings =====
 
@@ -49,6 +257,7 @@ const DEFAULT_SETTINGS = {
   shotPrefix: true,     // prefix "SHOT_001: " vào prompt để Flow Downloader V2 khớp tên file
   bridgeEnabled: true,  // tự poll cầu nối Claude Desktop (flow-bridge MCP) mỗi 30s
   bridgeUrl: 'http://127.0.0.1:8765',
+  bridgeToken: '',      // X-Studio-Bridge-Token khi cầu nối bật FLOW_BRIDGE_TOKEN (CRIT-03 #5)
   bridgeAutoStart: false, // true = tự ▶ Chạy ngay khi nhận kịch bản từ bridge
   accountLabel: ''      // nhãn tài khoản Veo/Google đang dùng — ghi vào corpus (FilmOS TASK-001)
 };
@@ -154,13 +363,15 @@ async function setQueue(queue) {
   reportStateToBridge(queue).catch(() => {});
 }
 
-function buildQueueItems(prompts, labelPrefix = 'SHOT', customLabels = null, referenceImages = null) {
+function buildQueueItems(prompts, labelPrefix = 'SHOT', customLabels = null, referenceImages = null, jobIds = null, requiredAssetsByShot = null) {
   const safePrefix = String(labelPrefix || 'SHOT').replace(/[^A-Za-z0-9_-]/g, '') || 'SHOT';
   return prompts.map((p, i) => ({
     id: i,
+    jobId: (Array.isArray(jobIds) && jobIds[i]) ? String(jobIds[i]) : null,
     label: (Array.isArray(customLabels) && customLabels[i]) ? String(customLabels[i]).trim() : `${safePrefix}_${String(i + 1).padStart(3, '0')}`,
     prompt: String(p).trim(),
     refs: (Array.isArray(referenceImages) && Array.isArray(referenceImages[i])) ? referenceImages[i].filter(Boolean) : [],
+    requiredAssets: (Array.isArray(requiredAssetsByShot) && Array.isArray(requiredAssetsByShot[i])) ? requiredAssetsByShot[i] : [],
     status: 'pending'
   }));
 }
@@ -176,19 +387,32 @@ async function replaceQueue(prompts, delaySeconds, opts = {}) {
   const labelPrefix = (opts && opts.labelPrefix) || (mediaMode === 'image' ? 'ASSET' : 'SHOT');
   const customLabels = (opts && Array.isArray(opts.labels)) ? opts.labels : null;
   const referenceImages = (opts && Array.isArray(opts.referenceImages)) ? opts.referenceImages : null;
+  const jobIds = (opts && Array.isArray(opts.jobIds)) ? opts.jobIds : null;
+  const requiredAssetsByShot = (opts && Array.isArray(opts.requiredAssetsByShot)) ? opts.requiredAssetsByShot : null;
+  const projectId = (opts && opts.projectId) ? String(opts.projectId).trim() : null;
+  // CRIT-03 #1: NEVER treat internal 'default_project' as a Flow URL providerProjectId!
+  const rawProvProj = (opts && opts.providerProjectId !== undefined) ? opts.providerProjectId : projectId;
+  const providerProjectId = normalizeProviderProjectId(rawProvProj);
+  const accountId = (opts && opts.accountId)
+    ? String(opts.accountId).trim()
+    : (settings.accountLabel ? String(settings.accountLabel).trim() : 'default');
   const queue = {
-    items: buildQueueItems(prompts, labelPrefix, customLabels, referenceImages),
+    items: buildQueueItems(prompts, labelPrefix, customLabels, referenceImages, jobIds, requiredAssetsByShot),
     index: 0,
     running: false,
     mediaMode,
     aspectRatio,
     labelPrefix,
+    projectId,
+    providerProjectId,
+    accountId,
+    idempotencyKey: (opts && opts.idempotencyKey) ? String(opts.idempotencyKey) : null,
     delaySeconds: delaySeconds || (mediaMode === 'image' ? 45 : settings.delaySeconds),
     tabId: null,
     epoch: Date.now(),
     // batchId BỀN cho corpus: epoch đổi mỗi lần ▶ Chạy/Tiếp tục, batchId thì không —
     // mọi dòng corpus của cùng 1 đợt kịch bản join được với nhau
-    batchId: 'q' + Date.now()
+    batchId: (opts && opts.batchId) ? String(opts.batchId) : ('q' + Date.now())
   };
   await setQueue(queue);
   return queue;
@@ -196,18 +420,58 @@ async function replaceQueue(prompts, delaySeconds, opts = {}) {
 
 // ===== Tab Flow =====
 
-async function isTabAlive(tabId) {
+async function isTabAlive(tabId, expectedProjectId = null) {
   if (!tabId) return false;
   try {
     const t = await chrome.tabs.get(tabId);
-    return isFlowUrl(t.url || t.pendingUrl);
+    const url = t.url || t.pendingUrl || '';
+    if (!isFlowUrl(url)) return false;
+    if (expectedProjectId) {
+      return extractFlowProjectIdFromUrl(url) === String(expectedProjectId).trim();
+    }
+    return true;
   } catch {
     return false;
   }
 }
 
-async function findOrOpenFlowTab() {
+async function verifyTabMatchesProject(tabId, expectedProjectId) {
+  if (!expectedProjectId) return { ok: true };
+  try {
+    const t = await chrome.tabs.get(tabId);
+    const actualProjectId = extractFlowProjectIdFromUrl(t && (t.url || t.pendingUrl));
+    if (actualProjectId !== String(expectedProjectId).trim()) {
+      return {
+        ok: false,
+        code: 'PROJECT_CONTEXT_MISMATCH',
+        expectedProjectId: String(expectedProjectId).trim(),
+        actualProjectId,
+        tabUrl: t && t.url
+      };
+    }
+    return { ok: true, actualProjectId, tabUrl: t.url };
+  } catch (e) {
+    return { ok: false, code: 'PROJECT_CONTEXT_MISMATCH', error: e.message };
+  }
+}
+
+async function findOrOpenFlowTab(targetProjectId = null) {
   const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
+  const target = normalizeProviderProjectId(targetProjectId);
+
+  if (target) {
+    // V3.1 (RT-01 / F05): Exact URL-parsed project match ONLY — NEVER pick arbitrary first Flow tab!
+    const exactTab = tabs.find(t => extractFlowProjectIdFromUrl(t.url) === target);
+    if (exactTab) {
+      if (exactTab.status !== 'complete') await waitTabComplete(exactTab.id);
+      return exactTab.id;
+    }
+    const tab = await chrome.tabs.create({ url: buildFlowProjectUrl(target), active: false });
+    await waitTabComplete(tab.id);
+    await new Promise(r => setTimeout(r, 3000));
+    return tab.id;
+  }
+
   const flowTab = tabs.find(t => isFlowUrl(t.url));
   if (flowTab) {
     if (flowTab.status !== 'complete') await waitTabComplete(flowTab.id);
@@ -320,9 +584,22 @@ async function dbgKey(tabId, key, code, vk, modifiers = 0) {
 // 2. Nếu chưa có -> bẫy <input type="file">.click(), bơm file thật qua CDP DOM.setFileInputFiles, tự bấm "Tôi đồng ý" nếu có,
 //    chờ đúng tên file hiện trong tab "Tệp tải lên" (~5-10s), chọn đúng file + bấm "Thêm vào câu lệnh"!
 // 3. Xác minh bắt buộc: count tăng đủ & errorCount === 0 (tuyệt đối không gắn nhầm video hay rơi về Text-Only!).
-async function attachFilesViaChooser(tabId, filePaths) {
-  const files = (Array.isArray(filePaths) ? filePaths : []).filter(Boolean).slice(0, 3);
+async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
+  const maxProviderRefs = (opts && opts.maxProviderRefs) || MAX_PROVIDER_REFS;
+  const files = (Array.isArray(filePaths) ? filePaths : []).filter(Boolean);
   if (!files.length) return { ok: true, attached: 0, errorCount: 0 };
+  // V3.1 (RT-09): NEVER silently slice(0, 3)! Explicitly block UNSUPPORTED_REF_COUNT!
+  if (files.length > maxProviderRefs) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_REF_COUNT',
+      requestedCount: files.length,
+      maxProviderRefs,
+      error: `UNSUPPORTED_REF_COUNT: Shot requires ${files.length} reference files, exceeding Flow limit (${maxProviderRefs})`,
+      attached: 0,
+      errorCount: 0
+    };
+  }
 
   const steps = [];
   await dbgCmd(tabId, 'DOM.enable', {}).catch(() => {});
@@ -378,6 +655,9 @@ async function attachFilesViaChooser(tabId, filePaths) {
         }
 
         const matchOption = () => {
+          const escRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const exactFnRe = new RegExp(`(?:^|[^a-z0-9_.-])${escRe(fnLow)}(?:$|[^a-z0-9_.-])`, 'i');
+          const exactStemRe = stem.length >= 4 ? new RegExp(`(?:^|[^a-z0-9_-])${escRe(stem)}(?:$|[^a-z0-9_-])`, 'i') : null;
           const opts = [...document.querySelectorAll('[role="option"]')].filter(el => {
             const r = el.getBoundingClientRect();
             return r.width > 20 && r.height > 20;
@@ -386,7 +666,9 @@ async function attachFilesViaChooser(tabId, filePaths) {
             const t = norm((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
             if (/đang tải lên|uploading/i.test(t)) return false;
             if (/\bvideo\b/.test(t) && !/hình ảnh|image/.test(t)) return false;
-            return t.includes(fnLow) || t.includes(stem);
+            if (exactFnRe.test(t)) return true;
+            if (exactStemRe && !/\.[a-z0-9]{2,5}\b/.test(t) && exactStemRe.test(t)) return true;
+            return false;
           }) || null;
         };
 
@@ -608,122 +890,225 @@ async function attachFilesViaChooser(tabId, filePaths) {
   };
 }
 
-// v1.7.0 TURBO: Upload hàng loạt TOÀN BỘ ảnh Tiền kỳ (10-25 ảnh) trong 1 phát gọi CDP DOM.setFileInputFiles
-// tận dụng <input type="file" multiple> sẵn có của Google Flow (~20-30s cho cả tập phim thay vì 11 phút upload lẻ!)
-async function preuploadAssetsBatch(tabId, filePaths) {
+// V3.1 (F07 / RT-08): Per-file pre-upload with single-file sequential fallback & fail-closed readiness verification!
+async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
   const uniqueFiles = [...new Set((Array.isArray(filePaths) ? filePaths : []).filter(Boolean))];
-  if (!uniqueFiles.length) return { ok: true, uploaded: 0, skipped: 0 };
+  if (!uniqueFiles.length) {
+    return { ok: true, code: 'READY', uploaded: 0, skipped: 0, total: 0, ready: [], failed: [], unknown: [], missing: [] };
+  }
+  const timeoutMs = Number((opts && opts.timeoutMs) || 45000);
 
   await dbgCmd(tabId, 'DOM.enable', {}).catch(() => {});
   await sendToContent(tabId, { action: 'closeAddPopoverIfOpen' }).catch(() => {});
   await sleep(300);
 
-  // Bước 1: Quét danh sách file đã tồn tại trong tab "Tệp tải lên" để bỏ qua (idempotent)
-  const [scanRes] = await chrome.scripting.executeScript({
-    target: { tabId },
-    world: 'MAIN',
-    func: async () => {
-      const sleep = ms => new Promise(r => setTimeout(r, ms));
-      const norm = s => (s || '').replace(/\s+/g, ' ').trim();
-      const findTab = (re) => [...document.querySelectorAll('button, [role="tab"], [role="menuitem"], [role="button"]')].find(b => {
-        const r = b.getBoundingClientRect();
-        return r.width > 12 && r.height > 12 && r.top > 140 && r.top < window.innerHeight - 60 && re.test(norm((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')));
-      });
-      let upTab = findTab(/Tệp tải lên|Uploads/i);
-      if (!upTab) {
-        const addBtn = [...document.querySelectorAll('button, [role="button"]')].find(b =>
-          /Thêm thành phần|Add ingredient|Add frame|Add to prompt/i.test(b.getAttribute('aria-label') || '')
-        );
-        if (addBtn) { addBtn.click(); await sleep(800); upTab = findTab(/Tệp tải lên|Uploads/i); }
-      }
-      if (!upTab) return { existing: [] };
-      upTab.click();
-      await sleep(1600);
-      const found = new Set();
-      const grab = () => {
-        for (const el of document.querySelectorAll('[role="option"]')) {
-          const t = norm(el.innerText || '').toLowerCase();
-          if (t && !/đang tải lên|uploading/i.test(t)) found.add(t);
+  const scanUploadsListbox = async () => {
+    const [scanRes] = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+        const findTab = (re) => [...document.querySelectorAll('button, [role="tab"], [role="menuitem"], [role="button"]')].find(b => {
+          const r = b.getBoundingClientRect();
+          return r.width > 12 && r.height > 12 && r.top > 140 && r.top < window.innerHeight - 60 && re.test(norm((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')));
+        });
+        let upTab = findTab(/Tệp tải lên|Uploads/i);
+        if (!upTab) {
+          const addBtn = [...document.querySelectorAll('button, [role="button"]')].find(b =>
+            /Thêm thành phần|Add ingredient|Add frame|Add to prompt/i.test(b.getAttribute('aria-label') || '')
+          );
+          if (addBtn) { addBtn.click(); await sleep(800); upTab = findTab(/Tệp tải lên|Uploads/i); }
         }
-      };
-      grab();
-      const sc = document.querySelector('[role="listbox"]');
-      if (sc && sc.scrollHeight > sc.clientHeight + 20) {
-        for (let y = 0; y <= sc.scrollHeight; y += 300) { sc.scrollTop = y; await sleep(150); grab(); }
+        if (!upTab) return { readyTexts: [], uploadingTexts: [], failedTexts: [] };
+        const alreadySelected = upTab.getAttribute('aria-selected') === 'true' || upTab.getAttribute('aria-pressed') === 'true';
+        if (!alreadySelected || document.querySelectorAll('[role="option"]').length === 0) {
+          upTab.click();
+          await sleep(1400);
+        }
+        const readyTexts = new Set();
+        const uploadingTexts = new Set();
+        const failedTexts = new Set();
+        const grab = () => {
+          for (const el of document.querySelectorAll('[role="option"]')) {
+            const t = norm((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+            if (!t) continue;
+            if (/đang tải lên|uploading/i.test(t)) uploadingTexts.add(t);
+            else if (/lỗi|error|failed|thất bại/i.test(t)) failedTexts.add(t);
+            else readyTexts.add(t);
+          }
+        };
+        grab();
+        const sc = document.querySelector('[role="listbox"]');
+        if (sc && sc.scrollHeight > sc.clientHeight + 20) {
+          for (let y = 0; y <= sc.scrollHeight; y += 300) { sc.scrollTop = y; await sleep(120); grab(); }
+        }
+        return {
+          readyTexts: [...readyTexts],
+          uploadingTexts: [...uploadingTexts],
+          failedTexts: [...failedTexts]
+        };
       }
-      return { existing: [...found] };
+    });
+    return (scanRes && scanRes.result) || { readyTexts: [], uploadingTexts: [], failedTexts: [] };
+  };
+
+  const classifyFiles = (filesList, snapshot) => {
+    const ready = [];
+    const failed = [];
+    const unknown = [];
+    const missing = [];
+    const rTexts = snapshot.readyTexts || [];
+    const uTexts = snapshot.uploadingTexts || [];
+    const fTexts = snapshot.failedTexts || [];
+    const metaByFile = (opts && opts.expectedMetaByFile && typeof opts.expectedMetaByFile === 'object') ? opts.expectedMetaByFile : {};
+    for (const fp of filesList) {
+      const fn = String(fp).split(/[\\/]/).pop().toLowerCase();
+      const expectedMeta = metaByFile[fp] || metaByFile[fn] || null;
+      const matches = (t) => matchesUploadedOptionText(t, fn, expectedMeta);
+      if (fTexts.some(matches)) failed.push(fp);
+      else if (uTexts.some(matches)) unknown.push(fp);
+      else if (rTexts.some(matches)) ready.push(fp);
+      else missing.push(fp);
     }
-  });
-  const existingTexts = (scanRes && scanRes.result && scanRes.result.existing) || [];
-  const missingFiles = uniqueFiles.filter(fp => {
-    const fn = String(fp).split(/[\\/]/).pop().toLowerCase();
-    const stem = fn.replace(/\.[^.]+$/, '');
-    return !existingTexts.some(t => t.includes(fn) || t.includes(stem));
-  });
-  if (!missingFiles.length) {
+    return { ready, failed, unknown, missing };
+  };
+
+  const trapFileInput = async () => {
+    const [trapRes] = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        for (const old of document.querySelectorAll('[data-1studio-caught="1"]')) {
+          old.removeAttribute('data-1studio-caught');
+          if (old.getAttribute('data-1studio-appended') === '1') old.remove();
+        }
+        const origClick = HTMLInputElement.prototype.click;
+        let caught = false;
+        let isMultiple = false;
+        HTMLInputElement.prototype.click = function (...args) {
+          if (this && this.type === 'file') {
+            this.setAttribute('data-1studio-caught', '1');
+            if (!this.isConnected) {
+              this.setAttribute('data-1studio-appended', '1');
+              this.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none;';
+              document.body.appendChild(this);
+            }
+            caught = true;
+            isMultiple = !!this.multiple;
+            return;
+          }
+          return origClick.apply(this, args);
+        };
+        try {
+          const findUpBtn = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"]')].find(b => {
+            const r = b.getBoundingClientRect();
+            if (r.width < 12 || r.height < 12 || r.top < 150) return false;
+            const t = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
+            return /Tải nội dung nghe nhìn lên|Upload media|Upload image|Tải lên/i.test(t) && !/Tệp tải lên/i.test(t);
+          });
+          let upBtn = findUpBtn();
+          if (!upBtn) {
+            const addBtn = [...document.querySelectorAll('button, [role="button"]')].find(b =>
+              /Thêm thành phần|Add ingredient|Add frame|Add to prompt/i.test(b.getAttribute('aria-label') || '')
+            );
+            if (addBtn) { addBtn.click(); await sleep(700); upBtn = findUpBtn(); }
+          }
+          if (!upBtn) return { ok: false, error: 'no_upload_btn' };
+          upBtn.click();
+          await sleep(300);
+          return { ok: caught, isMultiple };
+        } finally {
+          HTMLInputElement.prototype.click = origClick;
+        }
+      }
+    });
+    return trapRes && trapRes.result;
+  };
+
+  // Bước 1: Quét per-file đã READY trong tab "Tệp tải lên"
+  const initialSnap = await scanUploadsListbox();
+  const initialClass = classifyFiles(uniqueFiles, initialSnap);
+  const missingFiles = [...initialClass.missing, ...initialClass.failed];
+  if (!missingFiles.length && !initialClass.unknown.length) {
     await sendToContent(tabId, { action: 'closeAddPopoverIfOpen' }).catch(() => {});
-    return { ok: true, uploaded: 0, skipped: uniqueFiles.length, total: uniqueFiles.length };
+    return {
+      ok: true,
+      code: 'READY',
+      uploaded: 0,
+      skipped: initialClass.ready.length,
+      total: uniqueFiles.length,
+      ready: initialClass.ready,
+      failed: [],
+      unknown: [],
+      missing: [],
+      remainingUploading: 0
+    };
   }
 
-  // Bước 2: Bẫy <input type="file">.click() 1 lần và truyền cả mảng missingFiles (multiple:true!)
-  const [trapRes] = await chrome.scripting.executeScript({
-    target: { tabId },
-    world: 'MAIN',
-    func: async () => {
-      const sleep = ms => new Promise(r => setTimeout(r, ms));
-      for (const old of document.querySelectorAll('[data-1studio-caught="1"]')) {
-        old.removeAttribute('data-1studio-caught');
-        if (old.getAttribute('data-1studio-appended') === '1') old.remove();
-      }
-      const origClick = HTMLInputElement.prototype.click;
-      let caught = false;
-      let isMultiple = false;
-      HTMLInputElement.prototype.click = function (...args) {
-        if (this && this.type === 'file') {
-          this.setAttribute('data-1studio-caught', '1');
-          if (!this.isConnected) {
-            this.setAttribute('data-1studio-appended', '1');
-            this.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none;';
-            document.body.appendChild(this);
-          }
-          caught = true;
-          isMultiple = !!this.multiple;
-          return;
-        }
-        return origClick.apply(this, args);
+  // Bước 2: Bẫy <input type="file"> — nếu multiple=true gửi cả lô, nếu single-file chạy TUẦN TỰ HẾT TẤT CẢ missingFiles (KHÔNG BAO GIỜ bỏ missingFiles.slice(1)!)
+  const t0 = Date.now();
+  let uploadedAttempts = 0;
+  let singleFileMode = false;
+
+  if (missingFiles.length > 0) {
+    const firstTrap = await trapFileInput();
+    if (!firstTrap || !firstTrap.ok) {
+      return {
+        ok: false,
+        code: 'UPLOAD_TRAP_FAILED',
+        error: 'preupload_trap_failed',
+        trap: firstTrap,
+        ready: initialClass.ready,
+        failed: initialClass.failed,
+        unknown: initialClass.unknown,
+        missing: missingFiles
       };
-      try {
-        const upBtn = [...document.querySelectorAll('button, [role="menuitem"], [role="button"]')].find(b => {
-          const r = b.getBoundingClientRect();
-          if (r.width < 12 || r.height < 12 || r.top < 150) return false;
-          const t = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
-          return /Tải nội dung nghe nhìn lên|Upload media|Upload image|Tải lên/i.test(t) && !/Tệp tải lên/i.test(t);
-        });
-        if (!upBtn) return { ok: false, error: 'no_upload_btn' };
-        upBtn.click();
-        await sleep(300);
-        return { ok: caught, isMultiple };
-      } finally {
-        HTMLInputElement.prototype.click = origClick;
+    }
+
+    const doc0 = await dbgCmd(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
+    const q0 = await dbgCmd(tabId, 'DOM.querySelector', { nodeId: doc0.root.nodeId, selector: '[data-1studio-caught="1"]' });
+    if (!q0 || !q0.nodeId) {
+      return {
+        ok: false,
+        code: 'UPLOAD_INPUT_NOT_FOUND',
+        error: 'preupload_nodeId_0',
+        ready: initialClass.ready,
+        failed: initialClass.failed,
+        unknown: initialClass.unknown,
+        missing: missingFiles
+      };
+    }
+
+    if (firstTrap.isMultiple) {
+      await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q0.nodeId, files: missingFiles });
+      uploadedAttempts = missingFiles.length;
+    } else {
+      // Single-file <input> sequential upload for EVERY missing file (RT-08!)
+      singleFileMode = true;
+      await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q0.nodeId, files: [missingFiles[0]] });
+      uploadedAttempts = 1;
+      for (let i = 1; i < missingFiles.length; i += 1) {
+        if (Date.now() - t0 >= timeoutMs) break;
+        await sleep(1500);
+        const nextTrap = await trapFileInput();
+        if (!nextTrap || !nextTrap.ok) break;
+        const docN = await dbgCmd(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
+        const qN = await dbgCmd(tabId, 'DOM.querySelector', { nodeId: docN.root.nodeId, selector: '[data-1studio-caught="1"]' });
+        if (!qN || !qN.nodeId) break;
+        await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: qN.nodeId, files: [missingFiles[i]] });
+        uploadedAttempts += 1;
       }
     }
-  });
-  const trap = trapRes && trapRes.result;
-  if (!trap || !trap.ok) return { ok: false, error: 'preupload_trap_failed', trap };
+  }
 
-  const doc = await dbgCmd(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
-  const q = await dbgCmd(tabId, 'DOM.querySelector', { nodeId: doc.root.nodeId, selector: '[data-1studio-caught="1"]' });
-  if (!q || !q.nodeId) return { ok: false, error: 'preupload_nodeId_0' };
-
-  const toSend = trap.isMultiple ? missingFiles : [missingFiles[0]];
-  await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q.nodeId, files: toSend });
-
-  // Bước 3: Tự bấm "Tôi đồng ý" nếu hiện + chờ sạch hết trạng thái "Đang tải lên" (tối đa 45s cho lô 18 ảnh!)
-  const t0 = Date.now();
-  let uploadingCount = toSend.length;
-  while (Date.now() - t0 < 45000) {
+  // Bước 3: Bấm modal đồng ý nếu có + xác minh TỪNG FILE đã READY (KHÔNG tin mỗi totalOpts hay việc hết chữ uploading!)
+  let lastClass = { ready: [], failed: [], unknown: missingFiles, missing: [] };
+  let uploadingCount = missingFiles.length;
+  while (Date.now() - t0 < timeoutMs) {
     await sleep(1500);
-    const [chk] = await chrome.scripting.executeScript({
+    await chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
       func: () => {
@@ -732,118 +1117,213 @@ async function preuploadAssetsBatch(tabId, filePaths) {
           const r = b.getBoundingClientRect();
           return r.width >= 20 && r.height >= 16 && /^(Tôi đồng ý|I agree|Đồng ý|Agree)$/i.test(norm(b.innerText || ''));
         });
-        if (agree) { agree.click(); return { clickedAgree: true, uploading: 1 }; }
-        const opts = [...document.querySelectorAll('[role="option"]')];
-        const up = opts.filter(el => /đang tải lên|uploading/i.test(norm(el.innerText || ''))).length;
-        return { clickedAgree: false, totalOpts: opts.length, uploading: up };
+        if (agree) { agree.click(); return { clickedAgree: true }; }
+        return { clickedAgree: false };
       }
     }).catch(() => [null]);
-    const r = chk && chk.result;
-    if (r && !r.clickedAgree) {
-      uploadingCount = r.uploading;
-      if (Date.now() - t0 > 5000 && r.uploading === 0 && r.totalOpts >= toSend.length) break;
+
+    const snap = await scanUploadsListbox();
+    uploadingCount = (snap.uploadingTexts || []).length;
+    lastClass = classifyFiles(uniqueFiles, snap);
+    if (
+      lastClass.ready.length === uniqueFiles.length &&
+      lastClass.failed.length === 0 &&
+      lastClass.unknown.length === 0 &&
+      lastClass.missing.length === 0 &&
+      uploadingCount === 0
+    ) {
+      break;
     }
   }
+
   await sendToContent(tabId, { action: 'closeAddPopoverIfOpen' }).catch(() => {});
-  return { ok: true, uploaded: toSend.length, skipped: uniqueFiles.length - missingFiles.length, total: uniqueFiles.length, remainingUploading: uploadingCount, elapsedSec: Math.round((Date.now() - t0) / 1000) };
+
+  const allReady =
+    lastClass.ready.length === uniqueFiles.length &&
+    lastClass.failed.length === 0 &&
+    lastClass.unknown.length === 0 &&
+    lastClass.missing.length === 0 &&
+    uploadingCount === 0;
+
+  // V3.1 (F07 / RT-08): NEVER return ok:true if any file is failed, still uploading, unknown, or missing!
+  return {
+    ok: allReady,
+    code: allReady ? 'READY' : 'UPLOAD_TIMEOUT',
+    singleFileMode,
+    uploaded: uploadedAttempts,
+    skipped: initialClass.ready.length,
+    total: uniqueFiles.length,
+    ready: lastClass.ready,
+    failed: lastClass.failed,
+    unknown: lastClass.unknown,
+    missing: lastClass.missing,
+    remainingUploading: uploadingCount,
+    elapsedSec: Math.round((Date.now() - t0) / 1000)
+  };
 }
 
 async function trustedFill(tabId, prompt, opts = {}) {
-  const mode = opts && opts.mode === 'image' ? 'image' : 'video';
-  const aspectRatio = (opts && opts.aspectRatio) || '16:9';
-  const refs = (opts && Array.isArray(opts.refs)) ? opts.refs.filter(Boolean) : [];
-  // Đưa cả cửa sổ Chrome và tab Flow ra tiền cảnh để focus + tọa độ viewport luôn chính xác
-  try {
-    const t = await chrome.tabs.get(tabId);
-    if (t && t.windowId) {
-      await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
-    }
-    await chrome.tabs.update(tabId, { active: true }).catch(() => {});
-  } catch { /* ignore */ }
-  await sleep(500);
-  await dbgAttach(tabId); // throw nếu tab đang bị DevTools khác attach → caller fallback
-  try {
-    // Banner "đang debug" đẩy layout xuống → đợi ổn định rồi mới đo tọa độ
-    await sleep(1200);
+  return withUiLock(async () => {
+    const mode = opts && opts.mode === 'image' ? 'image' : 'video';
+    const aspectRatio = (opts && opts.aspectRatio) || '16:9';
+    const refs = (opts && Array.isArray(opts.refs)) ? opts.refs.filter(Boolean) : [];
+    const expectedProjectId = (opts && opts.expectedProjectId) ? String(opts.expectedProjectId).trim() : null;
+    const accountId = (opts && opts.accountId) ? String(opts.accountId).trim() : 'default';
 
-    let loc = await sendToContent(tabId, { action: 'locateComposer', mode, aspectRatio, wantIngredients: refs.length > 0 });
-    if (loc && loc.error === 'PAGE_CRASHED') {
-      // React app của Flow crash → reload tab rồi thử lại 1 lần
-      await chrome.tabs.reload(tabId);
-      await sleep(8000);
-      loc = await sendToContent(tabId, { action: 'locateComposer', mode, aspectRatio, wantIngredients: refs.length > 0 });
-    }
-    if (!loc || !loc.ok) return { submitted: false, error: (loc && loc.error) || 'Không định vị được composer' };
-
-    // Text cảnh trước còn trong composer → clear bằng NÚT "Xoá câu lệnh" của Flow
-    // (KHÔNG dùng Ctrl+A + Delete: từng làm crash React app của Flow)
-    if (loc.clearRect) {
-      await dbgClick(tabId, loc.clearRect.x, loc.clearRect.y);
-      await sleep(500);
-      loc = await sendToContent(tabId, { action: 'locateComposer', mode, aspectRatio });
-      if (!loc || !loc.ok) return { submitted: false, error: 'Mất composer sau khi bấm Xoá câu lệnh' };
+    // V3.1 (RT-09): Block excessive refs BEFORE touching the tab (NEVER silently slice(0,3)!)
+    if (refs.length > MAX_PROVIDER_REFS) {
+      return {
+        submitted: false,
+        code: 'UNSUPPORTED_REF_COUNT',
+        error: `UNSUPPORTED_REF_COUNT: ${refs.length} refs exceed provider limit (${MAX_PROVIDER_REFS})`
+      };
     }
 
-    // LUẬT AF-ERR-88 / ENG-ERR-89: Đính kèm ảnh Tài sản Tiền kỳ (Ingredients / Start Frame) TRƯỚC khi gõ prompt!
-    if (refs.length) {
-      const att = await attachFilesViaChooser(tabId, refs);
-      if (!att || !att.ok || att.errorCount > 0) {
-        return { submitted: false, error: 'Đính kèm ảnh tham chiếu thất bại (chặn rơi về T2V): ' + ((att && att.error) || 'errorCount=' + (att && att.errorCount)) };
+    // V3.1 (RT-01): Verify active tab belongs to exact expectedProjectId BEFORE attaching refs!
+    const preCheck = await verifyTabMatchesProject(tabId, expectedProjectId);
+    if (!preCheck.ok) {
+      return {
+        submitted: false,
+        code: 'PROJECT_CONTEXT_MISMATCH',
+        error: `PROJECT_CONTEXT_MISMATCH before attach: expected ${expectedProjectId}, actual ${preCheck.actualProjectId || 'unknown'}`
+      };
+    }
+
+    // Đưa cả cửa sổ Chrome và tab Flow ra tiền cảnh để focus + tọa độ viewport luôn chính xác
+    try {
+      const t = await chrome.tabs.get(tabId);
+      if (t && t.windowId) {
+        await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
       }
-      // Re-locate composer vì hàng chip ảnh vừa đẩy vị trí ô nhập
-      await sleep(400);
-      loc = await sendToContent(tabId, { action: 'locateComposer', mode, aspectRatio });
-      if (!loc || !loc.ok) return { submitted: false, error: 'Mất composer sau khi đính kèm ảnh tham chiếu' };
-    }
+      await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+    } catch { /* ignore */ }
+    await sleep(500);
+    await dbgAttach(tabId); // throw nếu tab đang bị DevTools khác attach → caller fallback
+    try {
+      // Banner "đang debug" đẩy layout xuống → đợi ổn định rồi mới đo tọa độ
+      await sleep(1200);
 
-    // Click trusted vào composer để focus + đặt caret; verify focus, lệch thì click lại 1 lần
-    await dbgClick(tabId, loc.rect.x, loc.rect.y);
-    await sleep(300);
-    let fc = await sendToContent(tabId, { action: 'focusCheck' });
-    if (!fc || !fc.focused) {
+      let loc = await sendToContent(tabId, { action: 'locateComposer', mode, aspectRatio, wantIngredients: refs.length > 0 });
+      if (loc && loc.error === 'PAGE_CRASHED') {
+        await chrome.tabs.reload(tabId);
+        await sleep(8000);
+        loc = await sendToContent(tabId, { action: 'locateComposer', mode, aspectRatio, wantIngredients: refs.length > 0 });
+      }
+      if (!loc || !loc.ok) return { submitted: false, error: (loc && loc.error) || 'Không định vị được composer' };
+
+      if (loc.clearRect) {
+        await dbgClick(tabId, loc.clearRect.x, loc.clearRect.y);
+        await sleep(500);
+        loc = await sendToContent(tabId, { action: 'locateComposer', mode, aspectRatio });
+        if (!loc || !loc.ok) return { submitted: false, error: 'Mất composer sau khi bấm Xoá câu lệnh' };
+      }
+
+      // LUẬT AF-ERR-88 / ENG-ERR-89: Đính kèm ảnh Tài sản Tiền kỳ TRƯỚC khi gõ prompt!
+      if (refs.length) {
+        const attPre = await verifyTabMatchesProject(tabId, expectedProjectId);
+        if (!attPre.ok) {
+          return { submitted: false, code: 'PROJECT_CONTEXT_MISMATCH', error: `PROJECT_CONTEXT_MISMATCH at attach: expected ${expectedProjectId}, actual ${attPre.actualProjectId || 'unknown'}` };
+        }
+        const att = await attachFilesViaChooser(tabId, refs, { maxProviderRefs: MAX_PROVIDER_REFS });
+        if (!att || !att.ok || att.errorCount > 0) {
+          return {
+            submitted: false,
+            code: (att && att.code) || 'ATTACH_FAILED',
+            error: 'Đính kèm ảnh tham chiếu thất bại (chặn rơi về T2V): ' + ((att && att.error) || 'errorCount=' + (att && att.errorCount))
+          };
+        }
+        await sleep(400);
+        loc = await sendToContent(tabId, { action: 'locateComposer', mode, aspectRatio });
+        if (!loc || !loc.ok) return { submitted: false, error: 'Mất composer sau khi đính kèm ảnh tham chiếu' };
+      }
+
       await dbgClick(tabId, loc.rect.x, loc.rect.y);
       await sleep(300);
-      fc = await sendToContent(tabId, { action: 'focusCheck' });
-      if (!fc || !fc.focused) return { submitted: false, error: 'Click vào composer nhưng focus không vào (tọa độ lệch?). Thử lại hoặc cài inputSelector.' };
+      let fc = await sendToContent(tabId, { action: 'focusCheck' });
+      if (!fc || !fc.focused) {
+        await dbgClick(tabId, loc.rect.x, loc.rect.y);
+        await sleep(300);
+        fc = await sendToContent(tabId, { action: 'focusCheck' });
+        if (!fc || !fc.focused) return { submitted: false, error: 'Click vào composer nhưng focus không vào (tọa độ lệch?). Thử lại hoặc cài inputSelector.' };
+      }
+
+      const res = await sendToContent(tabId, { action: 'measureResidue' });
+      const residue = (res && res.residue) || '';
+
+      await dbgCmd(tabId, 'Input.insertText', { text: prompt });
+      await sleep(600);
+
+      const v = await sendToContent(tabId, { action: 'verifyComposer', prompt, residue });
+      if (!v || !v.ok) return { submitted: false, error: (v && v.error) || 'Điền trusted nhưng composer không giữ giá trị — kiểm tra selector.' };
+
+      // V3.1 (RT-01 & RT-02): Re-verify exact tab project URL & shared account hold RIGHT BEFORE clicking Generate!
+      const preSubmitTab = await verifyTabMatchesProject(tabId, expectedProjectId);
+      if (!preSubmitTab.ok) {
+        return {
+          submitted: false,
+          code: 'PROJECT_CONTEXT_MISMATCH',
+          error: `PROJECT_CONTEXT_MISMATCH right before submit: expected ${expectedProjectId}, actual ${preSubmitTab.actualProjectId || 'unknown'}`
+        };
+      }
+      const holdNow = await checkAccountHold(accountId);
+      if (holdNow) {
+        return {
+          submitted: false,
+          code: 'ACCOUNT_HELD',
+          error: `ACCOUNT_HELD (${holdNow.reason || holdNow.status}) for account ${accountId} — aborted before submit click`
+        };
+      }
+
+      const btn = await sendToContent(tabId, { action: 'locateSubmit', prompt, residue });
+      if (!btn || !btn.ok) return { submitted: false, error: (btn && btn.error) || 'Không thấy nút Generate' };
+
+      // V3.1 (CRIT-03 #2): Pre-click SQLite journal hook (LEASED -> SUBMITTING right before clicking Generate!)
+      if (typeof opts.beforeSubmitClick === 'function') {
+        const journalRes = await opts.beforeSubmitClick();
+        if (journalRes && journalRes.ok === false) {
+          return {
+            submitted: false,
+            code: journalRes.code || 'BEGIN_SUBMIT_REJECTED',
+            error: journalRes.error || 'Pre-click begin-submit rejected'
+          };
+        }
+      }
+
+      let clickedSubmit = false;
+      try {
+        clickedSubmit = true;
+        await dbgClick(tabId, btn.rect.x, btn.rect.y);
+        await sleep(1500);
+
+        const st = await sendToContent(tabId, { action: 'composerStatus' }).catch(() => null);
+        const attAfter = await sendToContent(tabId, { action: 'inspectComposerAttachments' }).catch(() => null);
+        const alertJoined = (attAfter && Array.isArray(attAfter.alerts)) ? attAfter.alerts.join(' | ') : '';
+        if (/unusual activity|hoạt động bất thường|quota reached|hết tín dụng|daily limit/i.test(alertJoined)) {
+          await reportAccountHoldToBridge(accountId, alertJoined.slice(0, 160), 3600);
+          await handlers.stopQueue().catch(() => {});
+          // V3.1 (MAJ-04 #3): Generate was already clicked -> postSubmitUnknown = true so item becomes 'unknown' (NEVER auto-retried!)
+          return {
+            submitted: false,
+            postSubmitUnknown: true,
+            code: 'ACCOUNT_HELD',
+            error: 'CIRCUIT_BREAKER_TRIPPED: ' + alertJoined.slice(0, 140)
+          };
+        }
+        const cleared = !st || !st.text || !st.text.includes(prompt.slice(0, 30).replace(/\s+/g, ' '));
+        return { submitted: true, clickedSubmit: true, cleared };
+      } catch (postClickErr) {
+        // V3.1 (MAJ-04 #3): Any failure/disconnect AFTER Generate click -> postSubmitUnknown = true!
+        return {
+          submitted: false,
+          postSubmitUnknown: clickedSubmit,
+          code: 'SUBMISSION_UNKNOWN',
+          error: 'SUBMISSION_UNKNOWN after submit click: ' + ((postClickErr && postClickErr.message) || String(postClickErr))
+        };
+      }
+    } finally {
+      await dbgDetach(tabId);
     }
-
-    // Đo phần dư (placeholder Flow nằm trong innerText) làm baseline verify
-    const res = await sendToContent(tabId, { action: 'measureResidue' });
-    const residue = (res && res.residue) || '';
-
-    // Gõ trusted
-    await dbgCmd(tabId, 'Input.insertText', { text: prompt });
-    await sleep(600);
-
-    const v = await sendToContent(tabId, { action: 'verifyComposer', prompt, residue });
-    if (!v || !v.ok) return { submitted: false, error: (v && v.error) || 'Điền trusted nhưng composer không giữ giá trị — kiểm tra selector.' };
-
-    // Tìm nút Generate (content chờ enabled + verify lần cuối) rồi click trusted
-    const btn = await sendToContent(tabId, { action: 'locateSubmit', prompt, residue });
-    if (!btn || !btn.ok) return { submitted: false, error: (btn && btn.error) || 'Không thấy nút Generate' };
-    await dbgClick(tabId, btn.rect.x, btn.rect.y);
-    await sleep(1500);
-
-    // Tín hiệu phụ: Flow xóa composer sau khi nhận lệnh + kiểm tra cảnh báo khóa/hết tín dụng (Circuit Breaker)
-    const st = await sendToContent(tabId, { action: 'composerStatus' }).catch(() => null);
-    const attAfter = await sendToContent(tabId, { action: 'inspectComposerAttachments' }).catch(() => null);
-    const alertJoined = (attAfter && Array.isArray(attAfter.alerts)) ? attAfter.alerts.join(' | ') : '';
-    if (/unusual activity|hoạt động bất thường|quota reached|hết tín dụng|daily limit/i.test(alertJoined)) {
-      const settings = await getSettings();
-      const base = (settings.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/$/, '');
-      await fetch(base + '/hold', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: alertJoined.slice(0, 160), durationSec: 3600 })
-      }).catch(() => {});
-      await handlers.stopQueue().catch(() => {});
-      return { submitted: false, error: 'CIRCUIT_BREAKER_TRIPPED: ' + alertJoined.slice(0, 140) };
-    }
-    const cleared = !st || !st.text || !st.text.includes(prompt.slice(0, 30).replace(/\s+/g, ' '));
-    return { submitted: true, cleared };
-  } finally {
-    await dbgDetach(tabId);
-  }
+  });
 }
 
 // ===== Vòng xử lý hàng đợi =====
@@ -866,12 +1346,12 @@ async function processNext(expectedEpoch) {
       if (!queue || !queue.running || queue.epoch !== expectedEpoch) return null;
       const batchId = queue.batchId || ('q' + queue.epoch);
 
-      // Cảnh 'submitting' mồ côi (worker chết giữa lần gửi trước) → error, KHÔNG gửi lại
+      // Cảnh 'submitting' mồ côi (worker chết giữa lần gửi trước) → 'unknown' (RT-06: KHÔNG tự trả về pending!)
       const orphans = [];
       queue.items.forEach(i => {
         if (i.status === 'submitting') {
-          i.status = 'error';
-          i.error = 'Worker bị ngắt giữa lúc gửi — kiểm tra trên Flow xem cảnh đã chạy chưa, rồi 🔁 Thử lại nếu cần.';
+          i.status = 'unknown';
+          i.error = 'SUBMISSION_UNKNOWN: Worker bị ngắt giữa lúc gửi — phải đối soát trên Flow trước khi quyết định gửi lại.';
           orphans.push({ label: i.label, prompt: i.prompt });
         }
       });
@@ -893,6 +1373,9 @@ async function processNext(expectedEpoch) {
           pos,
           item,
           tabId: queue.tabId,
+          projectId: queue.projectId || null,
+          providerProjectId: normalizeProviderProjectId(queue.providerProjectId),
+          accountId: queue.accountId || 'default',
           batchId,
           mediaMode: queue.mediaMode || 'video',
           aspectRatio: queue.aspectRatio || '16:9'
@@ -935,29 +1418,206 @@ async function processNext(expectedEpoch) {
     let status = 'error';
     let error = null;
     let newTabId = null;
+    let heldPause = false;
+    let leaseEpoch = null;
+    let submitGrantId = null;
+    let beginSubmitSent = false;
+    const profileId = await getOrCreateProfileId();
+    const jobId = (job.item && job.item.jobId) ? String(job.item.jobId) : null;
+    const targetProjectId = normalizeProviderProjectId(job.providerProjectId);
+
+    const recordBridgeSubmitResult = async (outcome, extra = {}) => {
+      if (!jobId || !beginSubmitSent || leaseEpoch == null) return;
+      await callBridgeJobEndpoint('/jobs/submit-result', {
+        job_id: jobId,
+        lease_epoch: leaseEpoch,
+        outcome,
+        actor: profileId,
+        ...extra
+      }, settings);
+    };
+
     try {
-      let tabId = job.tabId;
-      // Tab có thể đã bị đóng / điều hướng đi nơi khác giữa 2 cảnh → mở lại
-      if (!(await isTabAlive(tabId))) {
-        tabId = await findOrOpenFlowTab();
-        newTabId = tabId;
-      }
-      let result;
-      try {
-        // Đường chính: trusted input qua chrome.debugger (Flow check isTrusted) + đính kèm ảnh Ingredients nếu có
-        result = await trustedFill(tabId, text, { mode: job.mediaMode, aspectRatio: job.aspectRatio, refs: job.item.refs || [] });
-      } catch (e) {
-        if (job.item.refs && job.item.refs.length) {
-          throw new Error('trustedFill kèm ảnh tham chiếu thất bại (không fallback T2V): ' + e.message);
+      // V3.1 (RT-02 / F06): Check shared account hold BEFORE opening tab or submitting!
+      const activeHold = await checkAccountHold(job.accountId);
+      if (activeHold) {
+        heldPause = true;
+        status = 'pending'; // Never clicked external provider; pause safely preserving item!
+        error = `ACCOUNT_HELD (${activeHold.reason || activeHold.status}) until ${activeHold.expires_at || 'recovery_check'}`;
+      } else {
+        // V3.1 (CRIT-03 #2): Wire SQLite job lease & submit-grant lifecycle when jobId is present (graceful offline skip)
+        let abortedByBridgeLifecycle = false;
+        if (jobId && settings.bridgeEnabled !== false) {
+          const leaseRes = await callBridgeJobEndpoint('/jobs/claim-lease', {
+            job_id: jobId,
+            profile_id: profileId,
+            worker_session_id: WORKER_SESSION_ID,
+            lease_ttl_sec: 120
+          }, settings);
+          if (leaseRes.reachable) {
+            if (!leaseRes.ok) {
+              abortedByBridgeLifecycle = true;
+              const errCode = leaseRes.code || 'LEASE_DENIED';
+              error = `${errCode}: ${(leaseRes.data && (leaseRes.data.message || leaseRes.data.error)) || 'claim-lease rejected'}`;
+              if (errCode === 'ACCOUNT_HELD' || errCode === 'RATE_LIMITED' || leaseRes.status === 429) {
+                heldPause = true;
+                status = 'pending';
+              } else {
+                status = 'error';
+              }
+            } else {
+              leaseEpoch = leaseRes.data && leaseRes.data.lease_epoch;
+              const grantRes = await callBridgeJobEndpoint('/jobs/submit-grant', {
+                job_id: jobId,
+                profile_id: profileId,
+                lease_epoch: leaseEpoch,
+                project_id: job.projectId || undefined,
+                provider_project_id: targetProjectId || undefined,
+                grant_ttl_sec: 30
+              }, settings);
+              if (grantRes.reachable && !grantRes.ok) {
+                abortedByBridgeLifecycle = true;
+                const errCode = grantRes.code || 'SUBMIT_GRANT_DENIED';
+                error = `${errCode}: ${(grantRes.data && (grantRes.data.message || grantRes.data.error)) || 'submit-grant rejected'}`;
+                if (errCode === 'ACCOUNT_HELD' || errCode === 'RATE_LIMITED' || grantRes.status === 429) {
+                  heldPause = true;
+                  status = 'pending';
+                } else {
+                  status = 'error';
+                }
+              } else if (grantRes.ok && grantRes.data) {
+                submitGrantId = grantRes.data.submit_grant_id || grantRes.data.grant_id || null;
+              }
+            }
+          }
         }
-        // debugger attach fail (DevTools đang mở tab đó / policy chặn) → fallback synthetic
-        console.warn('[Claude→Flow] trustedFill lỗi, fallback synthetic:', e.message);
-        result = await sendToContent(tabId, { action: 'fillPrompt', prompt: text, label: job.item.label });
+
+        if (!abortedByBridgeLifecycle) {
+          let tabId = job.tabId;
+          // V3.1 (RT-01 / F05 / CRIT-03 #1): Route ONLY by real providerProjectId (never 'default_project')
+          if (!(await isTabAlive(tabId, targetProjectId))) {
+            tabId = await findOrOpenFlowTab(targetProjectId);
+            newTabId = tabId;
+          }
+
+          const performBeginSubmit = async () => {
+            if (!jobId || leaseEpoch == null || !submitGrantId) return { ok: true };
+            const attManifest = (Array.isArray(job.item.requiredAssets) && job.item.requiredAssets.length > 0)
+              ? job.item.requiredAssets.map(a => ({
+                  asset_id: a.asset_id,
+                  asset_revision: a.asset_revision,
+                  sha256: a.sha256
+                }))
+              : null;
+            const begRes = await callBridgeJobEndpoint('/jobs/begin-submit', {
+              job_id: jobId,
+              profile_id: profileId,
+              lease_epoch: leaseEpoch,
+              submit_grant_id: submitGrantId,
+              attachment_manifest: attManifest,
+              max_provider_refs: MAX_PROVIDER_REFS
+            }, settings);
+            if (!begRes.reachable) return { ok: true };
+            if (!begRes.ok) {
+              return {
+                ok: false,
+                code: begRes.code || 'BEGIN_SUBMIT_REJECTED',
+                error: (begRes.data && (begRes.data.message || begRes.data.error)) || 'begin-submit rejected'
+              };
+            }
+            beginSubmitSent = true;
+            return { ok: true };
+          };
+
+          let result;
+          try {
+            result = await trustedFill(tabId, text, {
+              mode: job.mediaMode,
+              aspectRatio: job.aspectRatio,
+              refs: job.item.refs || [],
+              expectedProjectId: targetProjectId,
+              accountId: job.accountId,
+              beforeSubmitClick: performBeginSubmit
+            });
+          } catch (e) {
+            if (beginSubmitSent) {
+              // Click phase already journaled — never fallback and double-submit!
+              result = { submitted: false, postSubmitUnknown: true, code: 'SUBMISSION_UNKNOWN', error: 'SUBMISSION_UNKNOWN: ' + e.message };
+            } else if (job.item.refs && job.item.refs.length) {
+              throw new Error('trustedFill kèm ảnh tham chiếu thất bại (không fallback T2V): ' + e.message);
+            } else {
+              // V3.1 (MAJ-04 #3): Enforce BOTH project verification AND checkAccountHold BEFORE synthetic fallback!
+              const preFallbackHold = await checkAccountHold(job.accountId);
+              if (preFallbackHold) {
+                heldPause = true;
+                result = {
+                  submitted: false,
+                  code: 'ACCOUNT_HELD',
+                  error: `ACCOUNT_HELD (${preFallbackHold.reason || preFallbackHold.status}) before fallback fillPrompt`
+                };
+              } else {
+                const preFallbackTab = await verifyTabMatchesProject(tabId, targetProjectId);
+                if (!preFallbackTab.ok) {
+                  throw new Error(`PROJECT_CONTEXT_MISMATCH before fallback: expected ${targetProjectId}`);
+                }
+                const begFallback = await performBeginSubmit();
+                if (!begFallback.ok) {
+                  result = { submitted: false, code: begFallback.code, error: begFallback.error };
+                } else {
+                  console.warn('[Claude→Flow] trustedFill lỗi, fallback synthetic:', e.message);
+                  try {
+                    result = await withUiLock(() => sendToContent(tabId, { action: 'fillPrompt', prompt: text, label: job.item.label }));
+                  } catch (fallbackErr) {
+                    result = {
+                      submitted: false,
+                      postSubmitUnknown: true,
+                      code: 'SUBMISSION_UNKNOWN',
+                      error: 'SUBMISSION_UNKNOWN during fallback fillPrompt: ' + fallbackErr.message
+                    };
+                  }
+                }
+              }
+            }
+          }
+
+          if (result && result.submitted) {
+            status = 'sent';
+            await recordBridgeSubmitResult('SUBMITTED', {
+              evidence_ref: `ext://tab/${tabId}/shot/${job.item.label}`
+            });
+          } else if (result && result.postSubmitUnknown) {
+            // V3.1 (MAJ-04 #3): Post-click uncertainty ALWAYS marks 'unknown' (NEVER 'error'!)
+            status = 'unknown';
+            error = result.error || 'SUBMISSION_UNKNOWN: Kết quả sau khi bấm Generate không xác định — cần đối soát trước khi gửi lại.';
+            if (result.code === 'ACCOUNT_HELD') heldPause = true;
+            await recordBridgeSubmitResult(
+              result.code === 'ACCOUNT_HELD' ? 'PROVIDER_HOLD' : 'UNKNOWN',
+              { error_code: result.code || 'SUBMISSION_UNKNOWN', error_message: error }
+            );
+          } else {
+            error = (result && result.error) || 'Không gửi được';
+            if (result && result.code === 'ACCOUNT_HELD') {
+              heldPause = true;
+              if (!beginSubmitSent) status = 'pending';
+            }
+            if (beginSubmitSent) {
+              status = 'unknown';
+              await recordBridgeSubmitResult('UNKNOWN', {
+                error_code: (result && result.code) || 'SUBMISSION_UNKNOWN',
+                error_message: error
+              });
+            }
+          }
+        }
       }
-      if (result && result.submitted) status = 'sent';
-      else error = (result && result.error) || 'Không gửi được';
     } catch (e) {
-      error = 'Không kết nối được tab Flow: ' + e.message;
+      if (beginSubmitSent) {
+        status = 'unknown';
+        error = 'SUBMISSION_UNKNOWN: ' + e.message;
+        await recordBridgeSubmitResult('UNKNOWN', { error_code: 'SUBMISSION_UNKNOWN', error_message: error });
+      } else {
+        error = 'Không kết nối được tab Flow: ' + e.message;
+      }
     }
 
     // ---- Pha 3 (lock): merge kết quả vào bản MỚI NHẤT (Stop/Xóa có thể đã xảy ra) ----
@@ -970,13 +1630,14 @@ async function processNext(expectedEpoch) {
         if (error) fi.error = error; else delete fi.error;
       }
       if (newTabId) fresh.tabId = newTabId;
+      if (heldPause) fresh.running = false;
 
       const hasPending = fresh.items.some(i => i.status === 'pending');
       if (fresh.running && hasPending) {
         const delayMin = Math.max(0.5, (fresh.delaySeconds || 90) / 60); // alarms tối thiểu 30s
         await chrome.alarms.create(ALARM_NEXT, { delayInMinutes: delayMin });
       } else {
-        fresh.running = false; // xong hết, hoặc user đã Dừng giữa chừng (giữ nguyên kết quả)
+        fresh.running = false; // xong hết, bị hold, hoặc user đã Dừng giữa chừng (giữ nguyên kết quả)
         await chrome.alarms.clear(ALARM_NEXT);
         await chrome.alarms.clear(ALARM_WATCHDOG);
       }
@@ -1032,6 +1693,12 @@ async function watchdogCheck() {
     chrome.alarms.clear(ALARM_WATCHDOG);
     return;
   }
+  // V3.1 (RT-02 / F06): Watchdog MUST respect shared account hold and pause queue instead of resuming!
+  const activeHold = await checkAccountHold(queue.accountId);
+  if (activeHold) {
+    await handlers.stopQueue().catch(() => {});
+    return;
+  }
   const next = await chrome.alarms.get(ALARM_NEXT);
   if (!next && !inFlight && !wakePending) processNext(queue.epoch);
 }
@@ -1055,10 +1722,39 @@ chrome.runtime.onInstalled.addListener(reconcile);
 
 let lastInspect = null;
 
+async function reportCommandResultToBridge({
+  commandId,
+  status = 'SUCCEEDED',
+  result = null,
+  errorCode = null,
+  errorMessage = null,
+  evidenceRef = null
+}) {
+  if (!commandId) return;
+  const settings = await getSettings();
+  const base = (settings.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/$/, '');
+  const profileId = await getOrCreateProfileId();
+  const headers = await buildBridgeHeaders({ 'Content-Type': 'application/json' }, settings);
+  await fetch(base + '/command-result', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      command_id: commandId,
+      profile_id: profileId,
+      status,
+      result,
+      error_code: errorCode,
+      error_message: errorMessage,
+      evidence_ref: evidenceRef
+    })
+  }).catch(() => {});
+}
+
 async function reportStateToBridge(queueOverride) {
   const settings = await getSettings();
   if (!settings.bridgeEnabled) return;
   const base = (settings.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/$/, '');
+  const profileId = await getOrCreateProfileId();
   const queue = queueOverride !== undefined ? queueOverride : await getQueue();
   let flowTabs = [];
   try {
@@ -1066,18 +1762,22 @@ async function reportStateToBridge(queueOverride) {
     flowTabs = tabs.filter(t => isFlowUrl(t.url)).map(t => ({
       id: t.id,
       url: t.url,
+      projectId: extractFlowProjectIdFromUrl(t.url),
       active: !!t.active,
       status: t.status || ''
     }));
   } catch { /* ignore */ }
   let qSummary = null;
   if (queue && Array.isArray(queue.items)) {
-    const counts = { total: queue.items.length, pending: 0, submitting: 0, sent: 0, error: 0 };
+    const counts = { total: queue.items.length, pending: 0, submitting: 0, sent: 0, error: 0, unknown: 0 };
     for (const it of queue.items) {
       if (it.status in counts) counts[it.status]++;
     }
     qSummary = {
       batchId: queue.batchId || ('q' + queue.epoch),
+      projectId: queue.projectId || null,
+      providerProjectId: queue.providerProjectId || null,
+      accountId: queue.accountId || settings.accountLabel || 'default',
       running: !!queue.running,
       mediaMode: queue.mediaMode || 'video',
       aspectRatio: queue.aspectRatio || '16:9',
@@ -1087,27 +1787,63 @@ async function reportStateToBridge(queueOverride) {
       items: queue.items.map(i => ({ id: i.id, label: i.label, status: i.status, error: i.error || null }))
     };
   }
+  const primaryTab = flowTabs.find(t => t.active) || flowTabs[0] || null;
+  const accountId = (queue && queue.accountId) || (settings.accountLabel ? String(settings.accountLabel).trim() : 'default');
+  const activeProjId = (queue && normalizeProviderProjectId(queue.providerProjectId)) || (primaryTab && primaryTab.projectId) || null;
+  const version = chrome.runtime.getManifest().version;
+  const jsonHeaders = await buildBridgeHeaders({ 'Content-Type': 'application/json' }, settings);
+
+  // V3.1 (RT-10 / F08): Per-profile heartbeat persisted in SQLite `profiles` (NEVER overwrites other profiles!)
+  await fetch(base + '/heartbeat', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      profile_id: profileId,
+      account_id: accountId,
+      worker_session_id: WORKER_SESSION_ID,
+      tab_id: (queue && queue.tabId) || (primaryTab && primaryTab.id) || null,
+      project_id: (queue && queue.projectId) || activeProjId,
+      provider_project_id: activeProjId,
+      extension_version: version,
+      flow_tabs: flowTabs,
+      queue_summary: qSummary
+    })
+  }).catch(() => {});
+
+  // Legacy /state mirror kept for backwards compatibility
   await fetch(base + '/state', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: jsonHeaders,
     body: JSON.stringify({
-      version: chrome.runtime.getManifest().version,
+      profileId,
+      accountId,
+      workerSessionId: WORKER_SESSION_ID,
+      projectId: (queue && queue.projectId) || activeProjId,
+      providerProjectId: activeProjId,
+      version,
       updatedAt: new Date().toISOString(),
       flowTabs,
       queue: qSummary,
       lastInspect
     })
-  });
+  }).catch(() => {});
 }
 
 async function pullFromBridge(manual) {
   const settings = await getSettings();
   if (!manual && !settings.bridgeEnabled) return { success: true, imported: false, reason: 'bridge tắt trong Options' };
   const base = (settings.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/$/, '');
+  const profileId = await getOrCreateProfileId();
+
+  const flowTabsHere = (await chrome.tabs.query({ url: FLOW_TAB_PATTERNS })).filter(t => isFlowUrl(t.url));
+  const openProjectIds = [...new Set(flowTabsHere.map(t => extractFlowProjectIdFromUrl(t.url)).filter(Boolean))];
+  const pendingUrl = `${base}/pending?profileId=${encodeURIComponent(profileId)}&projectIds=${encodeURIComponent(openProjectIds.join(','))}`;
 
   let batch;
+  const authHeaders = await buildBridgeHeaders({}, settings);
+  const authJsonHeaders = await buildBridgeHeaders({ 'Content-Type': 'application/json' }, settings);
   try {
-    const res = await fetch(base + '/pending');
+    const res = await fetch(pendingUrl, { headers: authHeaders });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     batch = await res.json();
   } catch (e) {
@@ -1119,38 +1855,152 @@ async function pullFromBridge(manual) {
   // Luôn báo trạng thái tab Flow + tiến độ hàng đợi về cầu nối
   reportStateToBridge().catch(() => {});
 
+  const findExactProjectTab = (tabsList, targetProj) => {
+    const cleanTarget = normalizeProviderProjectId(targetProj);
+    if (cleanTarget) {
+      return tabsList.find(t => extractFlowProjectIdFromUrl(t.url) === cleanTarget) || null;
+    }
+    return tabsList.find(t => isFlowUrl(t.url)) || null;
+  };
+
   // Xử lý lệnh điều khiển từ xa từ 1STUDIO Agent
   if (batch && batch.command && batch.command.id && batch.command.action) {
     const cmd = batch.command;
-    // Nếu có nhiều profile Chrome cùng chạy extension: chỉ profile ĐANG MỞ tab Flow (và khớp projectId nếu có) mới nhận lệnh!
-    const needsTab = ['start', 'stop', 'retry_errors', 'clear', 'inspect_tab', 'reload_tab', 'harvest_videos', 'harvest_images', 'set_mode', 'open_project', 'new_project', 'test_attach', 'preupload_assets'].includes(cmd.action);
-    const tabsNow = needsTab ? (await chrome.tabs.query({ url: FLOW_TAB_PATTERNS })).filter(t => isFlowUrl(t.url)) : [];
-    const reqProj = (cmd.args && cmd.args.projectId) ? String(cmd.args.projectId) : '';
+    if (cmd.target_profile_id && String(cmd.target_profile_id) !== profileId) {
+      return { success: true, imported: false, reason: 'skip_cmd_different_target_profile' };
+    }
+    // V3.1 (MAJ-04 #1): open_project, new_project & health_ping MUST NOT require an already-open target project tab!
+    const needsTab = ['start', 'stop', 'retry_errors', 'clear', 'inspect_tab', 'reload_tab', 'harvest_videos', 'harvest_images', 'set_mode', 'test_attach', 'preupload_assets', 'submit_job', 'reconcile_job'].includes(cmd.action);
+    const requiresExistingProjectTab = !['open_project', 'new_project', 'health_ping', 'reload'].includes(cmd.action);
+    const tabsNow = needsTab ? flowTabsHere : [];
+    const reqProj = normalizeProviderProjectId(cmd.target_project_id || (cmd.args && (cmd.args.providerProjectId || cmd.args.projectId))) || '';
     if (needsTab && tabsNow.length === 0) {
       return { success: true, imported: false, reason: 'skip_tab_cmd_no_flow_tab_in_this_profile' };
     }
-    if (reqProj && !tabsNow.some(t => (t.url || '').includes(reqProj))) {
+    if (reqProj && requiresExistingProjectTab && !tabsNow.some(t => extractFlowProjectIdFromUrl(t.url) === reqProj)) {
       return { success: true, imported: false, reason: 'skip_tab_cmd_wrong_project_profile' };
     }
     try {
       await fetch(base + '/ack', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ commandId: cmd.id })
+        headers: authJsonHeaders,
+        body: JSON.stringify({ commandId: cmd.id, profileId })
       });
     } catch { /* ignore */ }
+
+    // V3.1 (CRIT-03 #4): NEVER default cmdStatus = 'SUCCEEDED'! Fail-closed on unrecognized actions!
+    let cmdStatus = 'FAILED';
+    let cmdResult = null;
+    let cmdErrCode = 'UNSUPPORTED_COMMAND_ACTION';
+    let cmdErrMsg = `Unsupported command action: ${cmd.action}`;
+
     try {
-      if (cmd.action === 'start') await handlers.startQueue();
-      else if (cmd.action === 'stop') await handlers.stopQueue();
-      else if (cmd.action === 'retry_errors') await handlers.retryErrors();
-      else if (cmd.action === 'clear') await handlers.clearQueue();
-      else if (cmd.action === 'reload_tab') {
+      if (cmd.action === 'start') {
+        cmdResult = await handlers.startQueue();
+        cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+      } else if (cmd.action === 'stop') {
+        cmdResult = await handlers.stopQueue();
+        cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+      } else if (cmd.action === 'retry_errors') {
+        cmdResult = await handlers.retryErrors();
+        cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+      } else if (cmd.action === 'clear') {
+        cmdResult = await handlers.clearQueue();
+        cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+      } else if (cmd.action === 'health_ping') {
+        cmdResult = {
+          ok: true,
+          action: 'health_ping',
+          commandId: cmd.id,
+          profileId,
+          workerSessionId: WORKER_SESSION_ID,
+          flowTabCount: flowTabsHere.length,
+          openProjectIds,
+          ts: new Date().toISOString()
+        };
+        cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+      } else if (cmd.action === 'submit_job') {
+        const cmdAccountId = String(cmd.target_account_id || (cmd.args && (cmd.args.accountId || cmd.args.account_id)) || settings.accountLabel || 'default').trim() || 'default';
+        const activeHold = await checkAccountHold(cmdAccountId);
+        if (activeHold) {
+          cmdStatus = 'FAILED';
+          cmdErrCode = 'ACCOUNT_HELD';
+          cmdErrMsg = `ACCOUNT_HELD (${activeHold.reason || activeHold.status}) for account ${cmdAccountId}`;
+          cmdResult = { submitted: false, code: 'ACCOUNT_HELD', hold: activeHold };
+        } else {
+          const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
+          const ft = findExactProjectTab(tabs, reqProj);
+          const promptText = cmd.args && typeof cmd.args.prompt === 'string' ? cmd.args.prompt.trim() : '';
+          if (!ft || !promptText) {
+            cmdStatus = 'FAILED';
+            cmdErrCode = !ft ? 'PROJECT_CONTEXT_MISMATCH' : 'INVALID_COMMAND_ARGS';
+            cmdErrMsg = !ft ? 'no_matching_flow_tab' : 'submit_job requires args.prompt';
+          } else {
+            const subRes = await trustedFill(ft.id, promptText, {
+              mode: (cmd.args && cmd.args.mode) || 'video',
+              aspectRatio: (cmd.args && cmd.args.aspectRatio) || '16:9',
+              refs: (cmd.args && Array.isArray(cmd.args.refs)) ? cmd.args.refs : [],
+              expectedProjectId: reqProj || null,
+              accountId: cmdAccountId
+            });
+            cmdResult = subRes;
+            if (subRes && subRes.submitted) {
+              cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+            } else if (subRes && subRes.postSubmitUnknown) {
+              cmdStatus = 'UNKNOWN';
+              cmdErrCode = subRes.code || 'SUBMISSION_UNKNOWN';
+              cmdErrMsg = subRes.error || 'SUBMISSION_UNKNOWN';
+            } else {
+              cmdStatus = 'FAILED';
+              cmdErrCode = (subRes && subRes.code) || null;
+              cmdErrMsg = (subRes && subRes.error) || 'submit_job failed';
+            }
+          }
+        }
+      } else if (cmd.action === 'reconcile_job') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        const ft = tabs.find(t => isFlowUrl(t.url));
-        if (ft) await chrome.tabs.reload(ft.id);
+        const ft = findExactProjectTab(tabs, reqProj);
+        if (!ft) {
+          cmdStatus = 'FAILED';
+          cmdErrCode = 'PROJECT_CONTEXT_MISMATCH';
+          cmdErrMsg = 'no_matching_flow_tab_for_reconcile';
+        } else {
+          const mediaKind = (cmd.args && cmd.args.mode === 'image') ? 'image' : 'video';
+          const scanAction = mediaKind === 'image' ? 'scanImages' : 'scanVideos';
+          const scan = await sendToContent(ft.id, { action: scanAction, maxCards: Number((cmd.args && cmd.args.maxCards) || 12) }, 60000).catch(err => ({ error: err.message }));
+          if (scan && scan.error) {
+            cmdStatus = 'FAILED';
+            cmdErrCode = null;
+            cmdErrMsg = scan.error;
+            cmdResult = { action: 'reconcile_job', tabUrl: ft.url, scan };
+          } else {
+            cmdResult = {
+              action: 'reconcile_job',
+              commandId: cmd.id,
+              tabId: ft.id,
+              tabUrl: ft.url,
+              providerProjectId: extractFlowProjectIdFromUrl(ft.url),
+              observedCount: mediaKind === 'image' ? ((scan && scan.images && scan.images.length) || 0) : ((scan && scan.videos && scan.videos.length) || 0),
+              scan
+            };
+            cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+          }
+        }
+      } else if (cmd.action === 'reload_tab') {
+        const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
+        const ft = findExactProjectTab(tabs, reqProj);
+        if (ft) {
+          await chrome.tabs.reload(ft.id);
+          cmdResult = { reloaded: true, tabId: ft.id, url: ft.url };
+          cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+        } else {
+          cmdStatus = 'FAILED';
+          cmdErrCode = 'PROJECT_CONTEXT_MISMATCH';
+          cmdErrMsg = 'no_matching_flow_tab';
+        }
       } else if (cmd.action === 'inspect_tab') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        const ft = (reqProj && tabs.find(t => (t.url || '').includes(reqProj))) || tabs.find(t => isFlowUrl(t.url));
+        const ft = findExactProjectTab(tabs, reqProj);
         if (ft) {
           try {
             if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
@@ -1159,14 +2009,20 @@ async function pullFromBridge(manual) {
           await sleep(500);
           const insp = await sendToContent(ft.id, { action: 'inspectDom' }).catch(err => ({ error: err.message }));
           lastInspect = { ...insp, commandId: cmd.id };
+          cmdResult = lastInspect;
+          if (insp && insp.error) { cmdStatus = 'FAILED'; cmdErrCode = null; cmdErrMsg = insp.error; }
+          else { cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null; }
         } else {
           lastInspect = { error: 'no_flow_tab', commandId: cmd.id };
+          cmdStatus = 'FAILED';
+          cmdErrCode = 'PROJECT_CONTEXT_MISMATCH';
+          cmdErrMsg = 'no_flow_tab';
         }
       } else if (cmd.action === 'open_project') {
-        const targetUrl = (cmd.args && cmd.args.url) || FLOW_URL;
+        const targetUrl = (cmd.args && cmd.args.url) || (reqProj ? buildFlowProjectUrl(reqProj) : FLOW_URL);
         const freshTab = !!(cmd.args && cmd.args.freshTab);
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        let ft = (reqProj && tabs.find(t => (t.url || '').includes(reqProj))) || tabs.find(t => isFlowUrl(t.url));
+        let ft = findExactProjectTab(tabs, reqProj);
         if (!ft || freshTab) {
           const oldId = ft ? ft.id : null;
           const winId = ft ? ft.windowId : undefined;
@@ -1189,9 +2045,16 @@ async function pullFromBridge(manual) {
         }
         const refreshed = await chrome.tabs.get(ft.id).catch(() => ft);
         lastInspect = { action: 'open_project', commandId: cmd.id, tabId: ft.id, url: refreshed.url || targetUrl };
+        cmdResult = lastInspect;
+        cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
       } else if (cmd.action === 'new_project') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        const ft = (reqProj && tabs.find(t => (t.url || '').includes(reqProj))) || tabs.find(t => isFlowUrl(t.url));
+        let ft = findExactProjectTab(tabs, reqProj) || tabs.find(t => isFlowUrl(t.url)) || null;
+        if (!ft) {
+          ft = await chrome.tabs.create({ url: 'https://flow.google.com/', active: true });
+          await waitTabComplete(ft.id);
+          await sleep(3000);
+        }
         if (ft) {
           try {
             if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
@@ -1204,25 +2067,34 @@ async function pullFromBridge(manual) {
             while (Date.now() - t0 < 15000) {
               await sleep(800);
               const tNow = await chrome.tabs.get(ft.id).catch(() => null);
-              if (tNow && /\/project\/[a-f0-9-]{8,}/i.test(tNow.url || '')) {
+              if (tNow && extractFlowProjectIdFromUrl(tNow.url)) {
                 finalUrl = tNow.url;
                 break;
               }
             }
-            const m = finalUrl.match(/\/project\/([a-f0-9-]+)/i);
-            lastInspect = { action: 'new_project', commandId: cmd.id, tabId: ft.id, clickResult: clk, url: finalUrl, newProjectId: m ? m[1] : null };
+            const newProjectId = extractFlowProjectIdFromUrl(finalUrl);
+            lastInspect = { action: 'new_project', commandId: cmd.id, tabId: ft.id, clickResult: clk, url: finalUrl, newProjectId };
+            cmdResult = lastInspect;
+            if (!newProjectId) { cmdStatus = 'UNKNOWN'; cmdErrCode = null; cmdErrMsg = 'new_project_url_not_observed'; }
+            else { cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null; }
           } catch (e) {
             lastInspect = { action: 'new_project', commandId: cmd.id, error: e.message };
+            cmdStatus = 'FAILED';
+            cmdErrCode = null;
+            cmdErrMsg = e.message;
           }
         } else {
           lastInspect = { action: 'new_project', commandId: cmd.id, error: 'no_flow_tab' };
+          cmdStatus = 'FAILED';
+          cmdErrCode = null;
+          cmdErrMsg = 'no_flow_tab';
         }
       } else if (cmd.action === 'test_attach') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        const ft = (reqProj && tabs.find(t => (t.url || '').includes(reqProj))) || tabs.find(t => isFlowUrl(t.url));
+        const ft = findExactProjectTab(tabs, reqProj);
         const files = (cmd.args && Array.isArray(cmd.args.files)) ? cmd.args.files : [];
         if (ft && files.length) {
-          try {
+          cmdResult = await withUiLock(async () => {
             if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
             await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
             await sleep(600);
@@ -1231,239 +2103,296 @@ async function pullFromBridge(manual) {
               await sleep(1000);
               const locRes = await sendToContent(ft.id, { action: 'locateComposer', mode: 'video', aspectRatio: '16:9', wantIngredients: true }).catch(() => null);
               await sleep(500);
-              const attRes = await attachFilesViaChooser(ft.id, files);
+              const attRes = await attachFilesViaChooser(ft.id, files, { maxProviderRefs: MAX_PROVIDER_REFS });
               lastInspect = { action: 'test_attach', commandId: cmd.id, tabUrl: ft.url, modeRes: locRes && locRes.modeRes, result: attRes };
+              if (!attRes || !attRes.ok) {
+                cmdStatus = 'FAILED';
+                cmdErrCode = (attRes && attRes.code) || 'ATTACH_FAILED';
+                cmdErrMsg = (attRes && attRes.error) || 'test_attach failed';
+              } else {
+                cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+              }
+              return attRes;
             } finally {
               await dbgDetach(ft.id);
             }
-          } catch (e) {
-            lastInspect = { action: 'test_attach', commandId: cmd.id, error: e.message };
-          }
+          });
         } else {
           lastInspect = { action: 'test_attach', commandId: cmd.id, error: 'missing_flow_tab_or_files' };
+          cmdStatus = 'FAILED';
+          cmdErrCode = null;
+          cmdErrMsg = 'missing_flow_tab_or_files';
         }
       } else if (cmd.action === 'preupload_assets') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        const ft = (reqProj && tabs.find(t => (t.url || '').includes(reqProj))) || tabs.find(t => isFlowUrl(t.url));
+        const ft = findExactProjectTab(tabs, reqProj);
         const files = (cmd.args && Array.isArray(cmd.args.files)) ? cmd.args.files : [];
         if (ft && files.length) {
-          try {
+          // V3.1 (RT-13): Serialize preupload_assets under withUiLock so it NEVER races submit/set_mode!
+          const preRes = await withUiLock(async () => {
             if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
             await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
             await sleep(500);
             await dbgAttach(ft.id);
             try {
               await sleep(900);
-              const preRes = await preuploadAssetsBatch(ft.id, files);
-              lastInspect = { action: 'preupload_assets', commandId: cmd.id, tabUrl: ft.url, result: preRes };
+              return await preuploadAssetsBatch(ft.id, files);
             } finally {
               await dbgDetach(ft.id);
             }
-          } catch (e) {
-            lastInspect = { action: 'preupload_assets', commandId: cmd.id, error: e.message };
+          });
+          lastInspect = { action: 'preupload_assets', commandId: cmd.id, tabUrl: ft.url, result: preRes };
+          cmdResult = preRes;
+          if (!preRes || !preRes.ok) {
+            cmdStatus = 'FAILED';
+            cmdErrCode = (preRes && preRes.code) || 'UPLOAD_TIMEOUT';
+            cmdErrMsg = (preRes && preRes.error) || `preupload incomplete (missing=${(preRes && preRes.missing && preRes.missing.length) || 0}, unknown=${(preRes && preRes.unknown && preRes.unknown.length) || 0})`;
+          } else {
+            cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
           }
         } else {
           lastInspect = { action: 'preupload_assets', commandId: cmd.id, error: 'missing_flow_tab_or_files' };
+          cmdStatus = 'FAILED';
+          cmdErrCode = 'PROJECT_CONTEXT_MISMATCH';
+          cmdErrMsg = 'missing_flow_tab_or_files';
         }
       } else if (cmd.action === 'harvest_videos') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        const ft = (reqProj && tabs.find(t => (t.url || '').includes(reqProj))) || tabs.find(t => isFlowUrl(t.url));
+        const ft = findExactProjectTab(tabs, reqProj);
         if (ft) {
-          try {
-            if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
-            await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
-          } catch {}
-          await sleep(800);
-          // 1. Trinh sát URL & nhãn SHOT từ content.js (có thể truyền excludeSrcs & maxCards để chỉ mở 6-8 thẻ mới nhất trên đỉnh lưới!)
-          const excludeSet = new Set((cmd.args && Array.isArray(cmd.args.excludeSrcs)) ? cmd.args.excludeSrcs : []);
-          const maxCards = Number((cmd.args && cmd.args.maxCards) || 8);
-          const scan = await sendToContent(ft.id, { action: 'scanVideos', maxCards }, 90000).catch(err => ({ error: err.message }));
-          if (scan && Array.isArray(scan.videos)) {
-            const targetVideos = excludeSet.size ? scan.videos.filter(v => !excludeSet.has(v.src)) : scan.videos;
-            const saved = [];
-            const errors = [];
-            const capturedMedia = new Map(); // origUrl -> { finalUrl, contentType }
-            const capturedSigned = [];
-
-            // Gắn chrome.debugger bật Network.enable để bắt chính xác URL 302 signed GCS (storage.googleapis.com / googleusercontent) không bị giới hạn CORS!
-            const onDbgEvent = (source, method, params) => {
-              if (source.tabId !== ft.id) return;
-              if (method === 'Network.requestWillBeSent' && params && params.redirectResponse && params.request) {
-                const fromUrl = params.redirectResponse.url;
-                const toUrl = params.request.url;
-                if (fromUrl && toUrl) {
-                  capturedMedia.set(fromUrl, { finalUrl: toUrl, status: params.redirectResponse.status });
-                  capturedSigned.push({ from: fromUrl.slice(0, 70), to: toUrl });
-                }
-              } else if (method === 'Network.responseReceived' && params && params.response) {
-                const ct = (params.response.mimeType || '').toLowerCase();
-                const ru = params.response.url || '';
-                if (ct.includes('video') || ru.includes('storage.googleapis.com')) {
-                  capturedSigned.push({ mime: ct, to: ru });
-                }
-              }
-            };
-
-            let attached = false;
+          await withUiLock(async () => {
             try {
-              await dbgAttach(ft.id);
-              attached = true;
-              chrome.debugger.onEvent.addListener(onDbgEvent);
-              await dbgCmd(ft.id, 'Network.enable', {});
-              // Bắn no-cors probe cho các URL video cần tải để Chrome theo 302 redirect và lộ signed URL
-              if (targetVideos.length) {
-                await sendToContent(ft.id, { action: 'probeMediaRedirects', urls: targetVideos.map(v => v.src) }, 60000).catch(() => {});
-                await sleep(1400);
-              }
-            } catch (dbgErr) {
-              errors.push({ filename: '_debugger', error: dbgErr.message });
-            } finally {
-              chrome.debugger.onEvent.removeListener(onDbgEvent);
-              if (attached) await dbgDetach(ft.id);
-            }
-
-            // Tải từng video mới bằng Node.js (/download-url — 0 giới hạn CORS!) từ signed URL vừa bắt được
-            for (let idx = 0; idx < targetVideos.length; idx++) {
-              const v = targetVideos[idx];
-              const fname = `RAW_${String(idx + 1).padStart(3, '0')}.mp4`;
-              const mapped = capturedMedia.get(v.src);
-              const dlUrl = (mapped && mapped.finalUrl) || v.src;
+              if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
+              await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
+            } catch {}
+            await sleep(800);
+            const excludeSet = new Set((cmd.args && Array.isArray(cmd.args.excludeSrcs)) ? cmd.args.excludeSrcs : []);
+            const maxCards = Number((cmd.args && cmd.args.maxCards) || 8);
+            const scan = await sendToContent(ft.id, { action: 'scanVideos', maxCards }, 90000).catch(err => ({ error: err.message }));
+            if (scan && Array.isArray(scan.videos)) {
+              const targetVideos = excludeSet.size ? scan.videos.filter(v => !excludeSet.has(v.src)) : scan.videos;
+              const saved = [];
+              const errors = [];
+              const capturedMedia = new Map();
+              const capturedSigned = [];
+              const onDbgEvent = (source, method, params) => {
+                if (source.tabId !== ft.id) return;
+                if (method === 'Network.requestWillBeSent' && params && params.redirectResponse && params.request) {
+                  const fromUrl = params.redirectResponse.url;
+                  const toUrl = params.request.url;
+                  if (fromUrl && toUrl) {
+                    capturedMedia.set(fromUrl, { finalUrl: toUrl, status: params.redirectResponse.status });
+                    capturedSigned.push({ from: fromUrl.slice(0, 70), to: toUrl });
+                  }
+                } else if (method === 'Network.responseReceived' && params && params.response) {
+                  const ct = (params.response.mimeType || '').toLowerCase();
+                  const ru = params.response.url || '';
+                  if (ct.includes('video') || ru.includes('storage.googleapis.com')) {
+                    capturedSigned.push({ mime: ct, to: ru });
+                  }
+                }
+              };
+              let attached = false;
               try {
-                const up = await fetch(`${base}/download-url`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    url: dlUrl,
-                    filename: fname,
-                    saveDir: (cmd.args && cmd.args.saveDir) || undefined,
-                    referer: 'https://flow.google.com/'
-                  })
-                });
-                const uj = await up.json();
-                if (!up.ok) throw new Error(uj.error || 'download-url lỗi');
-                saved.push({ filename: uj.filename, bytes: uj.bytes, contentType: uj.contentType, src: v.src, shot: v.shot || null });
-              } catch (err) {
-                errors.push({ filename: fname, error: err.message, src: v.src, mapped: !!(mapped && mapped.finalUrl), dlPreview: dlUrl.slice(0, 90) });
+                await dbgAttach(ft.id);
+                attached = true;
+                chrome.debugger.onEvent.addListener(onDbgEvent);
+                await dbgCmd(ft.id, 'Network.enable', {});
+                if (targetVideos.length) {
+                  await sendToContent(ft.id, { action: 'probeMediaRedirects', urls: targetVideos.map(v => v.src) }, 60000).catch(() => {});
+                  await sleep(1400);
+                }
+              } catch (dbgErr) {
+                errors.push({ filename: '_debugger', error: dbgErr.message });
+              } finally {
+                chrome.debugger.onEvent.removeListener(onDbgEvent);
+                if (attached) await dbgDetach(ft.id);
               }
+              for (let idx = 0; idx < targetVideos.length; idx++) {
+                const v = targetVideos[idx];
+                const fname = `RAW_${String(idx + 1).padStart(3, '0')}.mp4`;
+                const mapped = capturedMedia.get(v.src);
+                const dlUrl = (mapped && mapped.finalUrl) || v.src;
+                try {
+                  const up = await fetch(`${base}/download-url`, {
+                    method: 'POST',
+                    headers: authJsonHeaders,
+                    body: JSON.stringify({
+                      url: dlUrl,
+                      filename: fname,
+                      saveDir: (cmd.args && cmd.args.saveDir) || undefined,
+                      referer: 'https://flow.google.com/'
+                    })
+                  });
+                  const uj = await up.json();
+                  if (!up.ok) throw new Error(uj.error || 'download-url lỗi');
+                  saved.push({ filename: uj.filename, bytes: uj.bytes, contentType: uj.contentType, src: v.src, shot: v.shot || null });
+                } catch (err) {
+                  errors.push({ filename: fname, error: err.message, src: v.src, mapped: !!(mapped && mapped.finalUrl), dlPreview: dlUrl.slice(0, 90) });
+                }
+              }
+              lastInspect = {
+                action: 'harvest_videos',
+                commandId: cmd.id,
+                tabUrl: ft.url,
+                totalFound: scan.videos.length,
+                newFound: targetVideos.length,
+                allSrcs: scan.videos.map(v => v.src),
+                capturedRedirects: capturedMedia.size,
+                saved,
+                errors,
+                capturedSample: capturedSigned.slice(0, 6).map(x => ({ mime: x.mime || '', to: (x.to || '').slice(0, 110) })),
+                debug: scan.debug || null
+              };
+              cmdResult = lastInspect;
+              cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+            } else {
+              lastInspect = { action: 'harvest_videos', commandId: cmd.id, tabUrl: ft.url, scan };
+              cmdResult = lastInspect;
+              if (scan && scan.error) { cmdStatus = 'FAILED'; cmdErrCode = null; cmdErrMsg = scan.error; }
+              else { cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null; }
             }
-            lastInspect = {
-              action: 'harvest_videos',
-              commandId: cmd.id,
-              tabUrl: ft.url,
-              totalFound: scan.videos.length,
-              newFound: targetVideos.length,
-              allSrcs: scan.videos.map(v => v.src),
-              capturedRedirects: capturedMedia.size,
-              saved,
-              errors,
-              capturedSample: capturedSigned.slice(0, 6).map(x => ({ mime: x.mime || '', to: (x.to || '').slice(0, 110) })),
-              debug: scan.debug || null
-            };
-          } else {
-            lastInspect = { action: 'harvest_videos', commandId: cmd.id, tabUrl: ft.url, scan };
-          }
+          });
         } else {
           lastInspect = { action: 'harvest_videos', error: 'no_flow_tab' };
+          cmdStatus = 'FAILED';
+          cmdErrCode = 'PROJECT_CONTEXT_MISMATCH';
+          cmdErrMsg = 'no_flow_tab';
         }
       } else if (cmd.action === 'set_mode') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        const ft = tabs.find(t => isFlowUrl(t.url));
+        const ft = findExactProjectTab(tabs, reqProj);
         if (ft) {
-          try {
-            if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
-            await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
-          } catch {}
-          await sleep(500);
-          lastInspect = await sendToContent(ft.id, {
-            action: 'setComposerMode',
-            mode: (cmd.args && cmd.args.mode) || 'video',
-            aspectRatio: (cmd.args && cmd.args.aspectRatio) || '16:9'
-          }).catch(err => ({ error: err.message }));
+          cmdResult = await withUiLock(async () => {
+            try {
+              if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
+              await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
+            } catch {}
+            await sleep(500);
+            const r = await sendToContent(ft.id, {
+              action: 'setComposerMode',
+              mode: (cmd.args && cmd.args.mode) || 'video',
+              aspectRatio: (cmd.args && cmd.args.aspectRatio) || '16:9'
+            }).catch(err => ({ error: err.message }));
+            lastInspect = { ...r, commandId: cmd.id };
+            if (r && r.error) { cmdStatus = 'FAILED'; cmdErrCode = null; cmdErrMsg = r.error; }
+            else { cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null; }
+            return lastInspect;
+          });
         } else {
           lastInspect = { action: 'set_mode', error: 'no_flow_tab' };
+          cmdStatus = 'FAILED';
+          cmdErrCode = 'PROJECT_CONTEXT_MISMATCH';
+          cmdErrMsg = 'no_flow_tab';
         }
       } else if (cmd.action === 'harvest_images') {
         const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
-        const ft = tabs.find(t => isFlowUrl(t.url));
+        const ft = findExactProjectTab(tabs, reqProj);
         if (ft) {
-          try {
-            if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
-            await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
-          } catch {}
-          await sleep(800);
-          const scan = await sendToContent(ft.id, { action: 'scanImages' }, 60000).catch(err => ({ error: err.message }));
-          if (scan && Array.isArray(scan.images)) {
-            const saved = [];
-            const errors = [];
-            const capturedMedia = new Map();
-            const onDbgEvent = (source, method, params) => {
-              if (source.tabId !== ft.id) return;
-              if (method === 'Network.requestWillBeSent' && params && params.redirectResponse && params.request) {
-                const fromUrl = params.redirectResponse.url;
-                const toUrl = params.request.url;
-                if (fromUrl && toUrl) capturedMedia.set(fromUrl, { finalUrl: toUrl });
-              }
-            };
-            let attached = false;
+          await withUiLock(async () => {
             try {
-              await dbgAttach(ft.id);
-              attached = true;
-              chrome.debugger.onEvent.addListener(onDbgEvent);
-              await dbgCmd(ft.id, 'Network.enable', {});
-              await sendToContent(ft.id, { action: 'probeMediaRedirects', urls: scan.images.map(im => im.src) }, 45000).catch(() => {});
-              await sleep(1000);
-            } catch (dbgErr) {
-              errors.push({ filename: '_debugger', error: dbgErr.message });
-            } finally {
-              chrome.debugger.onEvent.removeListener(onDbgEvent);
-              if (attached) await dbgDetach(ft.id);
-            }
-            for (let idx = 0; idx < scan.images.length; idx++) {
-              const im = scan.images[idx];
-              const fname = im.filename || `ASSET_IMG_${String(idx + 1).padStart(3, '0')}.png`;
-              const mapped = capturedMedia.get(im.src);
-              const dlUrl = (mapped && mapped.finalUrl) || im.src;
+              if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
+              await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
+            } catch {}
+            await sleep(800);
+            const scan = await sendToContent(ft.id, { action: 'scanImages' }, 60000).catch(err => ({ error: err.message }));
+            if (scan && Array.isArray(scan.images)) {
+              const saved = [];
+              const errors = [];
+              const capturedMedia = new Map();
+              const onDbgEvent = (source, method, params) => {
+                if (source.tabId !== ft.id) return;
+                if (method === 'Network.requestWillBeSent' && params && params.redirectResponse && params.request) {
+                  const fromUrl = params.redirectResponse.url;
+                  const toUrl = params.request.url;
+                  if (fromUrl && toUrl) capturedMedia.set(fromUrl, { finalUrl: toUrl });
+                }
+              };
+              let attached = false;
               try {
-                const up = await fetch(`${base}/download-url`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    url: dlUrl,
-                    filename: fname,
-                    mediaKind: 'image',
-                    saveDir: (cmd.args && cmd.args.saveDir) || undefined,
-                    referer: 'https://flow.google.com/'
-                  })
-                });
-                const uj = await up.json();
-                if (!up.ok) throw new Error(uj.error || 'download-url lỗi');
-                saved.push({ filename: uj.filename, bytes: uj.bytes, w: im.w, h: im.h });
-              } catch (err) {
-                errors.push({ filename: fname, error: err.message });
+                await dbgAttach(ft.id);
+                attached = true;
+                chrome.debugger.onEvent.addListener(onDbgEvent);
+                await dbgCmd(ft.id, 'Network.enable', {});
+                await sendToContent(ft.id, { action: 'probeMediaRedirects', urls: scan.images.map(im => im.src) }, 45000).catch(() => {});
+                await sleep(1000);
+              } catch (dbgErr) {
+                errors.push({ filename: '_debugger', error: dbgErr.message });
+              } finally {
+                chrome.debugger.onEvent.removeListener(onDbgEvent);
+                if (attached) await dbgDetach(ft.id);
               }
+              for (let idx = 0; idx < scan.images.length; idx++) {
+                const im = scan.images[idx];
+                const fname = im.filename || `ASSET_IMG_${String(idx + 1).padStart(3, '0')}.png`;
+                const mapped = capturedMedia.get(im.src);
+                const dlUrl = (mapped && mapped.finalUrl) || im.src;
+                try {
+                  const up = await fetch(`${base}/download-url`, {
+                    method: 'POST',
+                    headers: authJsonHeaders,
+                    body: JSON.stringify({
+                      url: dlUrl,
+                      filename: fname,
+                      mediaKind: 'image',
+                      saveDir: (cmd.args && cmd.args.saveDir) || undefined,
+                      referer: 'https://flow.google.com/'
+                    })
+                  });
+                  const uj = await up.json();
+                  if (!up.ok) throw new Error(uj.error || 'download-url lỗi');
+                  saved.push({ filename: uj.filename, bytes: uj.bytes, w: im.w, h: im.h });
+                } catch (err) {
+                  errors.push({ filename: fname, error: err.message });
+                }
+              }
+              lastInspect = { action: 'harvest_images', commandId: cmd.id, tabUrl: ft.url, totalFound: scan.images.length, saved, errors };
+              cmdResult = lastInspect;
+              cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+            } else {
+              lastInspect = { action: 'harvest_images', commandId: cmd.id, tabUrl: ft.url, scan };
+              cmdResult = lastInspect;
+              if (scan && scan.error) { cmdStatus = 'FAILED'; cmdErrCode = null; cmdErrMsg = scan.error; }
+              else { cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null; }
             }
-            lastInspect = { action: 'harvest_images', tabUrl: ft.url, totalFound: scan.images.length, saved, errors };
-          } else {
-            lastInspect = { action: 'harvest_images', tabUrl: ft.url, scan };
-          }
+          });
         } else {
           lastInspect = { action: 'harvest_images', error: 'no_flow_tab' };
+          cmdStatus = 'FAILED';
+          cmdErrCode = 'PROJECT_CONTEXT_MISMATCH';
+          cmdErrMsg = 'no_flow_tab';
         }
       } else if (cmd.action === 'reload') {
+        cmdResult = { reloading: true };
+        await reportCommandResultToBridge({ commandId: cmd.id, status: 'SUCCEEDED', result: cmdResult });
         setTimeout(() => chrome.runtime.reload(), 200);
+        return { success: true, imported: false, reason: 'reloading' };
+      } else {
+        cmdStatus = 'FAILED';
+        cmdErrCode = 'UNSUPPORTED_COMMAND_ACTION';
+        cmdErrMsg = `Unsupported command action: ${cmd.action}`;
       }
     } catch (e) {
       console.warn('[Bridge] command lỗi:', cmd.action, e.message);
+      cmdStatus = 'FAILED';
+      cmdErrCode = null;
+      cmdErrMsg = e.message;
     }
+    await reportCommandResultToBridge({
+      commandId: cmd.id,
+      status: cmdStatus,
+      result: cmdResult,
+      errorCode: cmdErrCode,
+      errorMessage: cmdErrMsg
+    });
     reportStateToBridge().catch(() => {});
   }
 
-  // v1.7.0 Dual-Profile Turbo: ưu tiên chọn đúng batch dành riêng cho projectId đang mở trong Profile Chrome này!
-  const flowTabsHere = (await chrome.tabs.query({ url: FLOW_TAB_PATTERNS })).filter(t => isFlowUrl(t.url));
+  // V3.1 (RT-01 / F05): Chọn đúng batch dành riêng cho projectId khớp CHÍNH XÁC bằng extractFlowProjectIdFromUrl!
   let matchedBatch = null;
   if (batch && batch.batchesByProject && typeof batch.batchesByProject === 'object') {
     for (const [pid, projBatch] of Object.entries(batch.batchesByProject)) {
-      if (flowTabsHere.some(t => (t.url || '').includes(pid))) {
+      if (flowTabsHere.some(t => extractFlowProjectIdFromUrl(t.url) === String(pid).trim())) {
         matchedBatch = projBatch;
         break;
       }
@@ -1477,45 +2406,59 @@ async function pullFromBridge(manual) {
   }
   batch = matchedBatch;
 
-  // Nếu có nhiều profile Chrome cùng poll :8765: CHỈ profile ĐANG MỞ tab Flow (và khớp batch.projectId nếu có) mới được nhận batch!
+  // CRIT-03 #1: Route Flow tabs ONLY by explicit providerProjectId (NEVER fallback to internal 'default_project'!)
+  const targetBatchProj = normalizeProviderProjectId(
+    batch.providerProjectId !== undefined ? batch.providerProjectId : batch.projectId
+  ) || '';
   if (!manual) {
     if (flowTabsHere.length === 0) {
       return { success: true, imported: false, reason: 'skip_batch_no_flow_tab_in_this_profile' };
     }
-    if (batch.projectId && !flowTabsHere.some(t => (t.url || '').includes(String(batch.projectId)))) {
+    if (targetBatchProj && !flowTabsHere.some(t => extractFlowProjectIdFromUrl(t.url) === targetBatchProj)) {
       return { success: true, imported: false, reason: 'skip_batch_wrong_project_profile' };
     }
   }
 
   const existing = await getQueue();
   if (existing && existing.running) {
-    // Không đè queue đang chạy — batch nằm lại bridge, vòng poll sau (khi xong) sẽ nhận
     return { success: true, imported: false, reason: 'queue đang chạy — kịch bản chờ ở bridge' };
   }
 
+  // V3.1 (F05 / CRIT-03): Persist projectId, providerProjectId (normalized), jobIds, requiredAssetsByShot, accountId, idempotencyKey & batchId on queue!
   const queue = await withLock(() => replaceQueue(batch.prompts, batch.delaySeconds, {
     mode: batch.mode,
     aspectRatio: batch.aspectRatio,
     labelPrefix: batch.labelPrefix,
     labels: batch.labels,
-    referenceImages: batch.referenceImages
+    referenceImages: batch.referenceImages,
+    jobIds: batch.jobIds || null,
+    requiredAssetsByShot: batch.requiredAssetsByShot || null,
+    projectId: batch.internalProjectId || batch.projectId || null,
+    providerProjectId: targetBatchProj || null,
+    accountId: batch.accountId || null,
+    idempotencyKey: batch.idempotencyKey || null,
+    batchId: batch.batchId || batch.id || null
   }));
   try {
     await fetch(base + '/ack', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: batch.id })
+      headers: authJsonHeaders,
+      body: JSON.stringify({ id: batch.id, profileId })
     });
-  } catch { /* ack fail → batch còn ở bridge, lần sau import lại đè queue (chưa chạy) — vô hại */ }
+  } catch { /* ack fail → batch còn ở bridge */ }
 
-  // Badge báo có kịch bản mới (popup mở sẽ xóa)
   try {
     await chrome.action.setBadgeBackgroundColor({ color: '#10a37f' });
     await chrome.action.setBadgeText({ text: String(queue.items.length) });
   } catch { /* không sao */ }
 
   if (batch.autoStart) {
-    try { await handlers.startQueue(); } catch (e) { console.warn('[Bridge] autoStart lỗi:', e.message); }
+    const hold = await checkAccountHold(queue.accountId);
+    if (hold) {
+      console.warn('[Bridge] autoStart blocked by ACCOUNT_HELD:', hold.reason || hold.status);
+    } else {
+      try { await handlers.startQueue(); } catch (e) { console.warn('[Bridge] autoStart lỗi:', e.message); }
+    }
   }
   return { success: true, imported: true, count: queue.items.length, autoStarted: !!batch.autoStart, queue };
 }
@@ -1552,9 +2495,10 @@ async function corpusFlush() {
 
   const settings = await getSettings();
   const base = (settings.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/$/, '');
+  const headers = await buildBridgeHeaders({ 'Content-Type': 'application/json' }, settings);
   const res = await fetch(base + '/corpus', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ events: buf })
   });
   if (!res.ok) throw new Error('bridge /corpus HTTP ' + res.status);
@@ -1586,35 +2530,41 @@ const handlers = {
   },
 
   async startQueue() {
+    // V3.1 (RT-02 / F06): Check shared account hold BEFORE starting queue from popup/bridge/autostart!
+    const preQ = await getQueue();
+    if (!preQ || !preQ.items.length) throw new Error('Chưa có hàng đợi. Sinh hoặc dán prompt trước.');
+    const activeHold = await checkAccountHold(preQ.accountId);
+    if (activeHold) {
+      throw new Error(`ACCOUNT_HELD (${activeHold.reason || activeHold.status}) cho tài khoản "${preQ.accountId || 'default'}" đến ${activeHold.expires_at || 'recovery_check'} — chặn startQueue.`);
+    }
+
     // Đoạn kiểm tra + đặt running:true nằm trong lock để double-click "Chạy"
     // không tạo 2 vòng processNext song song (gửi trùng cảnh = tốn credit x2).
-    const epoch = await withLock(async () => {
+    const { epoch, targetProjectId } = await withLock(async () => {
       const queue = await getQueue();
       if (!queue || !queue.items.length) throw new Error('Chưa có hàng đợi. Sinh hoặc dán prompt trước.');
       if (queue.running) throw new Error('Hàng đợi đang chạy rồi.');
       if (!queue.items.some(i => i.status === 'pending')) {
         throw new Error('Không còn cảnh nào chờ gửi. Bấm 🔁 Thử lại lỗi hoặc 🗑 Xóa để tạo đợt mới.');
       }
-      // Queue tạo trước v1.4.0 chưa có batchId — pin NGAY TRƯỚC khi epoch đổi,
-      // kẻo mỗi lần ▶ Tiếp tục fallback 'q'+epoch lại ra giá trị khác (corpus không join được)
       if (!queue.batchId) queue.batchId = 'q' + queue.epoch;
       await chrome.alarms.clear(ALARM_NEXT);
-      // Watchdog tạo TRONG lock, TRƯỚC khi ghi running:true — không còn khe hở
-      // "running mà chưa có watchdog", và Dừng ngay sau đó (xếp sau lock này)
-      // không thể bị clear-cũ đè lên create-mới.
       await chrome.alarms.create(ALARM_WATCHDOG, { periodInMinutes: 1 });
       queue.running = true;
       queue.epoch = Date.now();
       await setQueue(queue);
-      return queue.epoch;
+      return {
+        epoch: queue.epoch,
+        targetProjectId: normalizeProviderProjectId(queue.providerProjectId)
+      };
     });
 
-    // Mở/tìm tab NGOÀI lock (có thể mất tới 35s) để Dừng không bị chặn chờ
-    const tabId = await findOrOpenFlowTab();
+    // V3.1 (RT-01 / F05): Mở/tìm CHÍNH XÁC tab project đích (NEVER pick arbitrary first Flow tab when targetProjectId is set!)
+    const tabId = await findOrOpenFlowTab(targetProjectId);
 
     const stillRunning = await withLock(async () => {
       const queue = await getQueue();
-      if (!queue || queue.epoch !== epoch || !queue.running) return false; // đã Dừng/Xóa trong lúc mở tab
+      if (!queue || queue.epoch !== epoch || !queue.running) return false;
       queue.tabId = tabId;
       await setQueue(queue);
       return true;
@@ -1622,7 +2572,7 @@ const handlers = {
 
     if (stillRunning) processNext(epoch);
     try { await chrome.action.setBadgeText({ text: '' }); } catch { /* không sao */ }
-    return { success: true };
+    return { success: true, tabId, targetProjectId };
   },
 
   // Popup bấm 📥 hoặc lúc mở: kéo kịch bản từ cầu nối Claude Desktop ngay lập tức
@@ -1688,19 +2638,26 @@ const handlers = {
     return { success: true };
   },
 
-  // Đặt lại các cảnh lỗi về 'pending' để chạy lại (không đụng các cảnh đã sent).
-  // 'submitting' mồ côi (Dừng trước khi watchdog kịp dọn) cũng reset được tại đây —
-  // nhưng chỉ khi queue không chạy, kẻo đụng cảnh đang bay thật.
+  // Đặt lại các cảnh lỗi pre-submit về 'pending' để chạy lại.
+  // V3.1 (RT-02 & RT-06): Chặn retry khi account đang hold, và TUYỆT ĐỐI KHÔNG tự reset cảnh 'submitting'/'unknown' về 'pending' mà chưa đối soát!
   async retryErrors() {
+    const preQ = await getQueue();
+    if (!preQ) throw new Error('Chưa có hàng đợi.');
+    const activeHold = await checkAccountHold(preQ.accountId);
+    if (activeHold) {
+      throw new Error(`ACCOUNT_HELD (${activeHold.reason || activeHold.status}) — chặn retryErrors cho tài khoản "${preQ.accountId || 'default'}".`);
+    }
     const result = await withLock(async () => {
       const q = await getQueue();
       if (!q) throw new Error('Chưa có hàng đợi.');
       const orphans = [];
       q.items.forEach(i => {
-        if (i.status === 'error' || (i.status === 'submitting' && !q.running)) {
-          // Mồ côi 'submitting' reset thẳng về pending tại đây thì attempt cũ biến mất
-          // khỏi lịch sử → ghi corpus 'interrupted' (ngoài lock, bên dưới) trước đã
-          if (i.status === 'submitting') orphans.push({ label: i.label, prompt: i.prompt });
+        if (i.status === 'submitting' && !q.running) {
+          // RT-06: Đánh dấu 'unknown' để đối soát, KHÔNG đưa thẳng về pending!
+          orphans.push({ label: i.label, prompt: i.prompt });
+          i.status = 'unknown';
+          i.error = 'SUBMISSION_UNKNOWN: Cần đối soát trước khi quyết định gửi lại.';
+        } else if (i.status === 'error') {
           i.status = 'pending';
           delete i.error;
         }

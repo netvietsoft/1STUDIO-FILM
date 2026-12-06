@@ -3,7 +3,7 @@
   "dxt_version": "0.1",
   "name": "flow-bridge",
   "display_name": "Flow Bridge — Claude → Google Flow",
-  "version": "1.1.0",
+  "version": "3.1.0",
   "description": "Gửi kịch bản video từ Claude sang extension 'Claude to Flow' để tự động điền và tạo video hàng loạt trên Google Flow (Veo). Chat: 'soạn kịch bản N cảnh về X rồi gửi sang Flow extension'.",
   "author": {
     "name": "Tony"
@@ -13,19 +13,35 @@
     "entry_point": "server/flow-bridge.js",
     "mcp_config": {
       "command": "node",
-      "args": ["${__dirname}/server/flow-bridge.js"]
+      "args": [
+        "${__dirname}/server/flow-bridge.js"
+      ]
     }
   },
   "tools": [
     {
       "name": "send_scenes_to_flow",
-      "description": "Gửi danh sách scene prompts sang extension Claude to Flow"
+      "description": "Gửi danh sách prompts sang Chrome extension \"Claude to Flow\" trên Google Flow (dùng chung lõi Film Core V3.1 với HTTP /push: hold theo account, idempotency, project routing, giới hạn ref)."
     },
     {
       "name": "flow_bridge_status",
-      "description": "Kiểm tra trạng thái cầu nối"
+      "description": "Kiểm tra cầu nối Flow V3.1: danh sách profile & trạng thái stale, account holds, tiến độ jobs, command và batch đang chờ."
+    },
+    {
+      "name": "flow_bridge_control",
+      "description": "Điều khiển hàng đợi extension \"Claude to Flow\" từ xa qua bảng commands bền (truy vấn kết quả theo command_id)."
     }
   ],
-  "keywords": ["flow", "veo", "video", "automation"],
-  "license": "MIT"
+  "keywords": [
+    "flow",
+    "veo",
+    "video",
+    "automation"
+  ],
+  "license": "MIT",
+  "contract_version": "3.1.0",
+  "build_id": "mcpb-01a0df3e9d22",
+  "source_commit": "67e1ce79faa1a3bf0b1e4401f23663203501e81a",
+  "canonical_sha256": "01a0df3e9d2214d96e13c5865f8384102083161b3736bb15a71b764c8c58d84c",
+  "generated_at": "2026-12-06T03:57:23.595Z"
 }

@@ -1,0 +1,146 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://1studio.local/film-core/contracts/edl-v1.schema.json",
+  "title": "1STUDIO Film-Core V3.1 Frame-Accurate EDL Schema (v1)",
+  "description": "Single source of truth for timeline compilation shared by renderer, NLE XML exporter, subtitle alignment, and QA reports. Uses rational FPS and integer half-open [in, out) frames.",
+  "version": "1.0.0",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "timeline_revision",
+    "episode_id",
+    "fps_num",
+    "fps_den",
+    "audio_sample_rate",
+    "total_frames",
+    "shots",
+    "transitions",
+    "audio_buses",
+    "edl_hash"
+  ],
+  "$defs": {
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "EdlShotItem": {
+      "type": "object",
+      "required": [
+        "shot_id",
+        "take_id",
+        "source_artifact_sha256",
+        "source_in_frame",
+        "source_out_frame",
+        "timeline_start_frame",
+        "timeline_end_frame",
+        "grade",
+        "audio_routing"
+      ],
+      "properties": {
+        "shot_id": { "type": "string", "minLength": 1 },
+        "take_id": { "type": "string", "minLength": 1 },
+        "source_artifact_id": { "type": ["string", "null"] },
+        "source_artifact_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "source_in_frame": { "type": "integer", "minimum": 0 },
+        "source_out_frame": { "type": "integer", "minimum": 1 },
+        "timeline_start_frame": { "type": "integer", "minimum": 0 },
+        "timeline_end_frame": { "type": "integer", "minimum": 1 },
+        "grade": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "object" }
+          ]
+        },
+        "audio_routing": {
+          "type": "object",
+          "properties": {
+            "bus_id": { "type": "string", "minLength": 1 },
+            "audio_policy": {
+              "type": "string",
+              "enum": ["dialogue", "ambience_only", "music_only", "silent_intentional"]
+            },
+            "gain_db": { "type": "number" },
+            "source_in_samples": { "type": "integer", "minimum": 0 },
+            "source_out_samples": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "EdlTransitionItem": {
+      "type": "object",
+      "required": [
+        "type",
+        "from_shot_id",
+        "to_shot_id",
+        "start_frame",
+        "end_frame",
+        "duration_frames",
+        "handles_required_frames",
+        "baked"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["hard_cut", "cross_dissolve", "dip_to_black", "fade_in", "fade_out", "wipe", "baked"]
+        },
+        "from_shot_id": { "type": "string", "minLength": 1 },
+        "to_shot_id": { "type": "string", "minLength": 1 },
+        "start_frame": { "type": "integer", "minimum": 0 },
+        "end_frame": { "type": "integer", "minimum": 0 },
+        "duration_frames": { "type": "integer", "minimum": 0 },
+        "handles_required_frames": { "type": "integer", "minimum": 0 },
+        "baked": { "type": "boolean" }
+      }
+    },
+    "EdlAudioBus": {
+      "type": "object",
+      "required": ["bus_id", "name", "stage", "sample_rate", "channels"],
+      "properties": {
+        "bus_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "stage": {
+          "type": "string",
+          "enum": ["pre_gain", "post_gain", "post_ducking", "final_reference"]
+        },
+        "sample_rate": { "type": "integer", "enum": [44100, 48000, 96000] },
+        "channels": { "type": "integer", "minimum": 1 },
+        "is_clean_dialogue": { "type": "boolean" },
+        "artifact_sha256": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/Sha256Hex" }
+          ]
+        },
+        "mix_graph_version": { "type": ["string", "null"] }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "type": "string", "minLength": 1 },
+    "timeline_revision": { "type": "integer", "minimum": 1 },
+    "episode_id": { "type": "string", "minLength": 1 },
+    "fps_num": { "type": "integer", "minimum": 1 },
+    "fps_den": { "type": "integer", "minimum": 1 },
+    "audio_sample_rate": { "type": "integer", "enum": [44100, 48000, 96000] },
+    "total_frames": { "type": "integer", "minimum": 1 },
+    "shots": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/EdlShotItem" }
+    },
+    "transitions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/EdlTransitionItem" }
+    },
+    "audio_buses": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/EdlAudioBus" }
+    },
+    "unsupported_effects": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "edl_hash": { "$ref": "#/$defs/Sha256Hex" }
+  }
+}

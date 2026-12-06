@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://1studio.local/film-core/contracts/artifact-v1.schema.json",
+  "title": "1STUDIO Film-Core V3.1 Artifact Manifest Schema (v1)",
+  "description": "Portable off-Git media and evidence artifact contract using SHA-256 content addressing, logical URIs, and relative paths (forbids hardcoded machine paths and expiring signed URLs).",
+  "version": "1.0.0",
+  "type": "object",
+  "required": [
+    "artifact_id",
+    "sha256",
+    "byte_size",
+    "media_type",
+    "logical_uri",
+    "relative_path",
+    "metadata",
+    "producing_run",
+    "parent_hashes",
+    "retention",
+    "access_policy",
+    "created_by",
+    "created_at"
+  ],
+  "$defs": {
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "IsoDateTime": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+    }
+  },
+  "properties": {
+    "schema_version": { "type": "string", "default": "1.0.0" },
+    "artifact_id": { "type": "string", "minLength": 1 },
+    "sha256": { "$ref": "#/$defs/Sha256Hex" },
+    "byte_size": { "type": "integer", "minimum": 0 },
+    "media_type": { "type": "string", "minLength": 3 },
+    "logical_uri": { "type": "string", "minLength": 1 },
+    "relative_path": { "type": ["string", "null"] },
+    "metadata": { "type": "object" },
+    "producing_run": { "type": ["string", "null"] },
+    "parent_hashes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Sha256Hex" }
+    },
+    "retention": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "required": ["policy"],
+          "properties": {
+            "policy": { "type": "string", "minLength": 1 },
+            "expires_at": { "type": ["string", "null"] }
+          }
+        }
+      ]
+    },
+    "access_policy": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "required": ["scope"],
+          "properties": {
+            "scope": { "type": "string", "minLength": 1 },
+            "requires_auth": { "type": "boolean" }
+          }
+        }
+      ]
+    },
+    "created_by": { "type": "string", "minLength": 1 },
+    "created_at": { "$ref": "#/$defs/IsoDateTime" }
+  }
+}

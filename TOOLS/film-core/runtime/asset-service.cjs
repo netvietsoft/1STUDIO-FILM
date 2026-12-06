@@ -1,0 +1,575 @@
+'use strict';
+
+/**
+ * 1STUDIO Film Core V3.1 — Per-Asset Version, Upload & Attachment Verification (`asset-service.cjs`)
+ * Implements U07 (RT-08, RT-09):
+ *   - Computes real SHA-256 & byte size on disk.
+ *   - Same asset_id (or filename) with DIFFERENT SHA-256 increments `asset_revision` (NEVER reuses stale hash!).
+ *   - Enforces upload states: PENDING | UPLOADING | VERIFYING | READY | FAILED | UNKNOWN.
+ *   - `verifyBatchReadiness` returns `ok: false, code: 'ASSET_NOT_READY'` unless 100% of required
+ *     `{ asset_id, asset_revision, sha256 }` are strictly `READY` for `(provider, account_id, provider_project_id)`.
+ *   - `verifyShotAttachments` blocks `UNSUPPORTED_REF_COUNT` when exceeding provider limit (NEVER silently slice(0,3)!)
+ *     and blocks `ASSET_REVISION_MISMATCH` on any hash/revision discrepancy.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { ERROR_CODES, UPLOAD_STATES, toIso } = require('./db.cjs');
+
+const VALID_UPLOAD_STATE_SET = Object.freeze(new Set(UPLOAD_STATES));
+
+function inferMediaType(filePathOrName) {
+  const ext = path.extname(String(filePathOrName || '')).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.mp4') return 'video/mp4';
+  if (ext === '.wav') return 'audio/wav';
+  return 'application/octet-stream';
+}
+
+function hashFileSync(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+  return { sha256, byte_size: buf.length };
+}
+
+class AssetService {
+  constructor(db) {
+    if (!db) throw new Error('AssetService requires FilmCoreDb instance');
+    this.db = db;
+  }
+
+  registerAssetVersion({
+    asset_id = null,
+    project_id,
+    entity_id = null,
+    purpose = 'reference',
+    filePath = null,
+    local_path = null,
+    relativePath = null,
+    filename = null,
+    media_type = null,
+    approval_id = null,
+    sha256 = null,
+    byte_size = null,
+    metadata = {},
+    actor = 'system',
+    now = null,
+  }) {
+    if (!project_id || !String(project_id).trim()) {
+      return { ok: false, status: 400, code: 'INVALID_PROJECT_ID', message: 'project_id is required' };
+    }
+    const projId = String(project_id).trim();
+    const effectiveFilePath = filePath || local_path || null;
+
+    let computedSha = sha256 ? String(sha256).trim().toLowerCase() : null;
+    let computedBytes = byte_size != null ? Number(byte_size) : null;
+    let resolvedFileName = filename ? String(filename).trim() : null;
+    let resolvedRelPath = relativePath ? String(relativePath).trim() : '';
+
+    if (effectiveFilePath) {
+      const absPath = path.resolve(String(effectiveFilePath));
+      if (!fs.existsSync(absPath)) {
+        return {
+          ok: false,
+          status: 404,
+          code: 'ASSET_FILE_NOT_FOUND',
+          message: `Asset file not found: ${absPath}`,
+        };
+      }
+      const hashed = hashFileSync(absPath);
+      computedSha = hashed.sha256;
+      computedBytes = hashed.byte_size;
+      if (!resolvedFileName) resolvedFileName = path.basename(absPath);
+      if (!resolvedRelPath) resolvedRelPath = resolvedFileName;
+    }
+
+    if (!computedSha || !/^[a-f0-9]{64}$/.test(computedSha)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_SHA256',
+        message: 'Valid 64-char hex sha256 (or readable filePath) is required',
+      };
+    }
+
+    if (!resolvedFileName) {
+      resolvedFileName = resolvedRelPath ? path.basename(resolvedRelPath) : `${asset_id || 'asset'}.bin`;
+    }
+
+    // Derive deterministic asset_id from project_id + filename if caller omitted asset_id
+    const resolvedAssetId = (asset_id && String(asset_id).trim()) || `${projId}:${resolvedFileName}`;
+    const resolvedMediaType = media_type || inferMediaType(resolvedFileName);
+    const nowIso = toIso(now);
+
+    const latest = this.db.queryOne(
+      `SELECT * FROM assets WHERE asset_id = ? ORDER BY asset_revision DESC LIMIT 1`,
+      [resolvedAssetId]
+    );
+
+    if (latest && latest.sha256 === computedSha) {
+      return {
+        ok: true,
+        idempotent: true,
+        revision_incremented: false,
+        asset: latest,
+      };
+    }
+
+    const nextRevision = latest ? Number(latest.asset_revision) + 1 : 1;
+    const assetVersionId = `${resolvedAssetId}@r${nextRevision}`;
+    const supersedesId = latest ? `${latest.asset_id}@r${latest.asset_revision}` : null;
+
+    const ev = this.db.buildLogEventOp({
+      event_type: latest ? 'ASSET_REVISION_INCREMENTED' : 'ASSET_VERSION_REGISTERED',
+      entity_type: 'asset',
+      entity_id: assetVersionId,
+      from_state: latest ? `${latest.asset_id}@r${latest.asset_revision}:${latest.sha256.slice(0, 12)}` : null,
+      to_state: `${resolvedAssetId}@r${nextRevision}:${computedSha.slice(0, 12)}`,
+      actor,
+      reason: latest ? 'content_sha256_changed_new_revision' : 'initial_asset_registration',
+      revision: nextRevision,
+      payload: {
+        asset_id: resolvedAssetId,
+        asset_revision: nextRevision,
+        filename: resolvedFileName,
+        sha256: computedSha,
+        byte_size: Number(computedBytes || 0),
+        supersedes_asset_id: supersedesId,
+      },
+      now: nowIso,
+    });
+
+    const txRes = this.db.tx([
+      this.db.buildEnsureProjectOp(projId, null, null, null, nowIso),
+      {
+        mode: 'run',
+        sql: `
+          INSERT INTO assets (
+            asset_id, asset_revision, project_id, entity_id,
+            purpose, filename, relative_path, sha256, byte_size, media_type,
+            approval_id, supersedes_asset_id, metadata_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        params: [
+          resolvedAssetId,
+          nextRevision,
+          projId,
+          entity_id ? String(entity_id) : null,
+          String(purpose || 'reference'),
+          resolvedFileName,
+          resolvedRelPath,
+          computedSha,
+          Number(computedBytes || 0),
+          resolvedMediaType,
+          approval_id ? String(approval_id) : null,
+          supersedesId,
+          JSON.stringify(metadata || {}),
+          nowIso,
+        ],
+      },
+      ev.op,
+      {
+        mode: 'one',
+        sql: 'SELECT * FROM assets WHERE asset_id = ? AND asset_revision = ?',
+        params: [resolvedAssetId, nextRevision],
+      },
+    ]);
+
+    if (!txRes.ok) return txRes;
+    return {
+      ok: true,
+      idempotent: false,
+      revision_incremented: !!latest,
+      previous_asset_version_id: supersedesId,
+      asset: { ...txRes.results[3], asset_version_id: assetVersionId },
+      event_id: ev.event_id,
+    };
+  }
+
+  getAssetVersion(asset_id, asset_revision = null) {
+    if (asset_revision != null) {
+      return this.db.queryOne(
+        'SELECT * FROM assets WHERE asset_id = ? AND asset_revision = ?',
+        [String(asset_id), Number(asset_revision)]
+      );
+    }
+    return this.db.queryOne(
+      'SELECT * FROM assets WHERE asset_id = ? ORDER BY asset_revision DESC LIMIT 1',
+      [String(asset_id)]
+    );
+  }
+
+  recordUploadState({
+    asset_id,
+    asset_revision,
+    sha256,
+    provider = 'google-flow',
+    account_id,
+    provider_project_id,
+    status,
+    provider_asset_id = null,
+    verification_level = null,
+    evidence_locator = null,
+    error_code = null,
+    error_message = null,
+    actor = 'system',
+    now = null,
+  }) {
+    if (!asset_id || asset_revision == null || !sha256) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_ASSET_IDENTITY',
+        message: 'asset_id, asset_revision, and sha256 are required',
+      };
+    }
+    if (!account_id || !provider_project_id) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_UPLOAD_SCOPE',
+        message: 'account_id and provider_project_id are required',
+      };
+    }
+    const nextStatus = String(status || '').toUpperCase();
+    if (!VALID_UPLOAD_STATE_SET.has(nextStatus)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_UPLOAD_STATE',
+        message: `Invalid upload status "${status}"; must be one of: ${UPLOAD_STATES.join(', ')}`,
+      };
+    }
+
+    const shaClean = String(sha256).trim().toLowerCase();
+    const revNum = Number(asset_revision);
+    const prov = String(provider || 'google-flow');
+    const acctId = String(account_id).trim();
+    const provProjId = String(provider_project_id).trim();
+    const nowIso = toIso(now);
+
+    // READY requires verifiable evidence (provider_asset_id OR evidence_locator + sha256)
+    if (nextStatus === 'READY' && !provider_asset_id && !evidence_locator) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'VERIFICATION_EVIDENCE_REQUIRED',
+        message: 'Transitioning upload to READY requires provider_asset_id or evidence_locator',
+      };
+    }
+
+    const resolvedLevel =
+      verification_level ||
+      (nextStatus === 'READY'
+        ? provider_asset_id
+          ? 'provider_id_verified'
+          : 'dom_locator_verified'
+        : 'unverified');
+
+    const assetRow = this.getAssetVersion(asset_id, revNum);
+    if (assetRow && assetRow.sha256 !== shaClean) {
+      return {
+        ok: false,
+        status: 409,
+        code: ERROR_CODES.ASSET_REVISION_MISMATCH,
+        message: `Registered ${asset_id}@r${revNum} has sha256=${assetRow.sha256}, not ${shaClean}`,
+      };
+    }
+
+    const existing = this.db.queryOne(
+      `SELECT * FROM asset_uploads
+       WHERE asset_id = ? AND asset_revision = ? AND sha256 = ?
+         AND provider = ? AND account_id = ? AND provider_project_id = ?`,
+      [String(asset_id), revNum, shaClean, prov, acctId, provProjId]
+    );
+
+    const uploadId = existing ? existing.upload_id : `upl_${crypto.randomUUID()}`;
+    const verifiedAt = nextStatus === 'READY' ? nowIso : existing ? existing.verified_at : null;
+
+    const ev = this.db.buildLogEventOp({
+      event_type: 'ASSET_UPLOAD_STATE_CHANGED',
+      entity_type: 'asset_upload',
+      entity_id: uploadId,
+      from_state: existing ? existing.status : null,
+      to_state: nextStatus,
+      actor,
+      reason: error_code || `upload_${nextStatus.toLowerCase()}`,
+      revision: revNum,
+      evidence_ref: evidence_locator || provider_asset_id || null,
+      payload: {
+        asset_id: String(asset_id),
+        asset_revision: revNum,
+        sha256: shaClean,
+        provider: prov,
+        account_id: acctId,
+        provider_project_id: provProjId,
+        verification_level: resolvedLevel,
+      },
+      now: nowIso,
+    });
+
+    const txRes = this.db.tx([
+      this.db.buildEnsureAccountOp(acctId, nowIso),
+      {
+        mode: 'run',
+        sql: `
+          INSERT INTO asset_uploads (
+            upload_id, asset_id, asset_revision, sha256,
+            provider, account_id, provider_project_id, status, provider_asset_id,
+            verification_level, evidence_locator, error_code, error_message,
+            verified_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(sha256, provider, account_id, provider_project_id)
+          DO UPDATE SET
+            asset_id = excluded.asset_id,
+            asset_revision = excluded.asset_revision,
+            status = excluded.status,
+            provider_asset_id = COALESCE(excluded.provider_asset_id, asset_uploads.provider_asset_id),
+            verification_level = excluded.verification_level,
+            evidence_locator = COALESCE(excluded.evidence_locator, asset_uploads.evidence_locator),
+            error_code = excluded.error_code,
+            error_message = excluded.error_message,
+            verified_at = excluded.verified_at,
+            updated_at = excluded.updated_at
+        `,
+        params: [
+          uploadId,
+          String(asset_id),
+          revNum,
+          shaClean,
+          prov,
+          acctId,
+          provProjId,
+          nextStatus,
+          provider_asset_id ? String(provider_asset_id) : null,
+          resolvedLevel,
+          evidence_locator ? String(evidence_locator) : null,
+          error_code ? String(error_code) : null,
+          error_message ? String(error_message) : null,
+          verifiedAt,
+          nowIso,
+          nowIso,
+        ],
+      },
+      ev.op,
+      {
+        mode: 'one',
+        sql: `SELECT * FROM asset_uploads
+              WHERE asset_id = ? AND asset_revision = ? AND sha256 = ?
+                AND provider = ? AND account_id = ? AND provider_project_id = ?`,
+        params: [String(asset_id), revNum, shaClean, prov, acctId, provProjId],
+      },
+    ]);
+
+    if (!txRes.ok) return txRes;
+    return { ok: true, upload: txRes.results[3], event_id: ev.event_id };
+  }
+
+  verifyBatchReadiness({
+    requiredAssets = [],
+    provider = 'google-flow',
+    account_id,
+    provider_project_id,
+  }) {
+    if (!Array.isArray(requiredAssets) || requiredAssets.length === 0) {
+      return { ok: true, code: 'READY', ready: [], failed: [], unknown: [], missing: [] };
+    }
+    const prov = String(provider || 'google-flow');
+    const acctId = String(account_id || '').trim();
+    const provProjId = String(provider_project_id || '').trim();
+
+    const ready = [];
+    const failed = [];
+    const unknown = [];
+    const missing = [];
+
+    for (const req of requiredAssets) {
+      const assetId = String(req.asset_id || '');
+      let rev = req.asset_revision != null ? Number(req.asset_revision) : null;
+      let sha = req.sha256 ? String(req.sha256).trim().toLowerCase() : null;
+
+      if ((!sha || rev == null) && assetId) {
+        const reg = this.getAssetVersion(assetId, rev);
+        if (reg) {
+          if (rev == null) rev = Number(reg.asset_revision);
+          if (!sha) sha = reg.sha256;
+        }
+      }
+
+      if (!assetId || rev == null || !sha || !acctId || !provProjId) {
+        missing.push({
+          asset_id: assetId,
+          asset_revision: rev,
+          sha256: sha,
+          reason: 'INCOMPLETE_ASSET_SPEC_OR_SCOPE',
+        });
+        continue;
+      }
+
+      const exactUpload = this.db.queryOne(
+        `SELECT * FROM asset_uploads
+         WHERE asset_id = ? AND asset_revision = ? AND sha256 = ?
+           AND provider = ? AND account_id = ? AND provider_project_id = ?`,
+        [assetId, rev, sha, prov, acctId, provProjId]
+      );
+
+      if (exactUpload && exactUpload.status === 'READY') {
+        ready.push({
+          asset_id: assetId,
+          asset_revision: rev,
+          sha256: sha,
+          upload_id: exactUpload.upload_id,
+          provider_asset_id: exactUpload.provider_asset_id,
+          verification_level: exactUpload.verification_level,
+          evidence_locator: exactUpload.evidence_locator,
+        });
+      } else if (exactUpload && exactUpload.status === 'FAILED') {
+        failed.push({
+          asset_id: assetId,
+          asset_revision: rev,
+          sha256: sha,
+          status: exactUpload.status,
+          error_code: exactUpload.error_code,
+          error_message: exactUpload.error_message,
+        });
+      } else if (exactUpload) {
+        // PENDING, UPLOADING, VERIFYING, UNKNOWN -> NOT READY!
+        unknown.push({
+          asset_id: assetId,
+          asset_revision: rev,
+          sha256: sha,
+          status: exactUpload.status,
+          reason: `UPLOAD_STATUS_${exactUpload.status}`,
+        });
+      } else {
+        // Check whether a stale revision/hash was uploaded for the same asset_id (RT-09!)
+        const staleUpload = this.db.queryOne(
+          `SELECT asset_revision, sha256, status FROM asset_uploads
+           WHERE asset_id = ? AND provider = ? AND account_id = ? AND provider_project_id = ?
+           ORDER BY asset_revision DESC LIMIT 1`,
+          [assetId, prov, acctId, provProjId]
+        );
+        missing.push({
+          asset_id: assetId,
+          asset_revision: rev,
+          sha256: sha,
+          reason: staleUpload ? ERROR_CODES.ASSET_REVISION_MISMATCH : 'UPLOAD_MISSING',
+          stale_upload_found: staleUpload || null,
+        });
+      }
+    }
+
+    const allReady =
+      ready.length === requiredAssets.length &&
+      failed.length === 0 &&
+      unknown.length === 0 &&
+      missing.length === 0;
+
+    if (!allReady) {
+      return {
+        ok: false,
+        code: ERROR_CODES.ASSET_NOT_READY,
+        retryable: true,
+        ready,
+        failed,
+        unknown,
+        missing,
+        message: `Assets not ready: ${ready.length}/${requiredAssets.length} READY (${failed.length} failed, ${unknown.length} unknown/in-progress, ${missing.length} missing/stale)`,
+      };
+    }
+
+    return {
+      ok: true,
+      code: 'READY',
+      ready,
+      failed: [],
+      unknown: [],
+      missing: [],
+    };
+  }
+
+  verifyShotAttachments({
+    expectedAssets = [],
+    attachedAssets = [],
+    maxProviderRefs = 3,
+  }) {
+    const expected = Array.isArray(expectedAssets) ? expectedAssets : [];
+    const attached = Array.isArray(attachedAssets) ? attachedAssets : [];
+    const limit = Math.max(1, Number(maxProviderRefs) || 3);
+
+    // NEVER silently slice(0, 3)! Explicitly block UNSUPPORTED_REF_COUNT!
+    if (expected.length > limit) {
+      return {
+        ok: false,
+        status: 400,
+        code: ERROR_CODES.UNSUPPORTED_REF_COUNT,
+        retryable: false,
+        requested_count: expected.length,
+        max_provider_refs: limit,
+        message: `Shot requires ${expected.length} reference assets, exceeding provider limit of ${limit} (silent truncation is forbidden)`,
+      };
+    }
+
+    if (attached.length !== expected.length) {
+      return {
+        ok: false,
+        status: 409,
+        code: ERROR_CODES.ASSET_REVISION_MISMATCH,
+        retryable: false,
+        expected_count: expected.length,
+        attached_count: attached.length,
+        message: `Expected ${expected.length} attached reference assets, observed ${attached.length}`,
+      };
+    }
+
+    const mismatches = [];
+    for (let i = 0; i < expected.length; i += 1) {
+      const exp = expected[i] || {};
+      const att = attached[i] || {};
+      const expSha = exp.sha256 ? String(exp.sha256).toLowerCase() : null;
+      const attSha = att.sha256 ? String(att.sha256).toLowerCase() : null;
+
+      if (exp.asset_id && String(exp.asset_id) !== String(att.asset_id || '')) {
+        mismatches.push({ index: i, field: 'asset_id', expected: exp.asset_id, attached: att.asset_id ?? null });
+      }
+      if (exp.asset_revision != null && Number(exp.asset_revision) !== Number(att.asset_revision)) {
+        mismatches.push({ index: i, field: 'asset_revision', expected: Number(exp.asset_revision), attached: att.asset_revision ?? null });
+      }
+      if (expSha && expSha !== attSha) {
+        mismatches.push({ index: i, field: 'sha256', expected: expSha, attached: attSha });
+      }
+    }
+
+    if (mismatches.length > 0) {
+      return {
+        ok: false,
+        status: 409,
+        code: ERROR_CODES.ASSET_REVISION_MISMATCH,
+        retryable: false,
+        mismatches,
+        message: `Shot attachment verification failed with ${mismatches.length} mismatch(es)`,
+      };
+    }
+
+    return {
+      ok: true,
+      verified_count: expected.length,
+      attachment_manifest: expected.map((e, i) => ({
+        index: i,
+        asset_id: e.asset_id,
+        asset_revision: e.asset_revision,
+        sha256: e.sha256 ? String(e.sha256).toLowerCase() : null,
+        provider_asset_id: (attached[i] && attached[i].provider_asset_id) || e.provider_asset_id || null,
+      })),
+    };
+  }
+}
+
+module.exports = {
+  AssetService,
+  hashFileSync,
+  inferMediaType,
+};

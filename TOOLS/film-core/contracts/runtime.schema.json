@@ -1,0 +1,359 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://1studio.local/film-core/contracts/runtime.schema.json",
+  "title": "1STUDIO Film-Core V3.1 Runtime Contracts",
+  "description": "Unified V3.1 runtime contracts for JobSubmitRequest, CommandRequest, CommandResult, AccountHold, ProfileHeartbeat, AssetUpload, SubmitGrant, and 14 standardized runtime error codes. Backward compatible with FilmOS V3.0 contracts.",
+  "version": "3.1.0",
+  "$defs": {
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "IsoDateTime": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "RuntimeErrorCode": {
+      "type": "string",
+      "enum": [
+        "ACCOUNT_HELD",
+        "ACCOUNT_CONTEXT_MISMATCH",
+        "PROJECT_CONTEXT_MISMATCH",
+        "PROFILE_OFFLINE",
+        "STALE_LEASE",
+        "SUBMISSION_UNKNOWN",
+        "IDEMPOTENCY_CONFLICT",
+        "ASSET_NOT_READY",
+        "ASSET_REVISION_MISMATCH",
+        "UPLOAD_TIMEOUT",
+        "UNSUPPORTED_BATCH_UPLOAD",
+        "RATE_LIMITED",
+        "STORAGE_UNAVAILABLE",
+        "CONTRACT_VERSION_MISMATCH",
+        "COMMAND_TIMEOUT",
+        "UNSUPPORTED_COMMAND_ACTION",
+        "BUDGET_EXCEEDED",
+        "ILLEGAL_STATE_TRANSITION",
+        "COOLDOWN_NOT_EXPIRED",
+        "RECONCILE_REQUIRED_BEFORE_RELEASE",
+        "GRANT_EXPIRED",
+        "UNSUPPORTED_REF_COUNT"
+      ]
+    },
+    "JobStatus": {
+      "type": "string",
+      "enum": [
+        "QUEUED",
+        "WAIT_ASSETS",
+        "READY",
+        "LEASED",
+        "SUBMITTING",
+        "SUBMITTED",
+        "GENERATING",
+        "OUTPUT_READY",
+        "UNKNOWN",
+        "REVIEW_REQUIRED",
+        "RETRYABLE",
+        "CANCELLED",
+        "BLOCKED"
+      ]
+    },
+    "RuntimeErrorResponse": {
+      "type": "object",
+      "required": ["code", "retryable", "message"],
+      "properties": {
+        "code": { "$ref": "#/$defs/RuntimeErrorCode" },
+        "retryable": { "type": "boolean" },
+        "message": { "type": "string", "minLength": 1 },
+        "job_id": { "type": ["string", "null"] },
+        "command_id": { "type": ["string", "null"] },
+        "evidence_ref": { "type": ["string", "null"] },
+        "contract_version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "AttachmentRef": {
+      "type": "object",
+      "required": ["asset_id", "asset_revision", "sha256"],
+      "properties": {
+        "asset_id": { "type": "string", "minLength": 1 },
+        "asset_revision": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "role": { "type": "string", "minLength": 1 },
+        "relative_path": { "type": ["string", "null"] }
+      }
+    },
+    "JobSubmitRequest": {
+      "type": "object",
+      "required": [
+        "idempotency_key",
+        "payload_hash",
+        "project_id",
+        "provider_project_id",
+        "account_id",
+        "profile_id",
+        "generation_intent_id"
+      ],
+      "properties": {
+        "contract_version": { "type": "string", "default": "3.1.0" },
+        "idempotency_key": { "type": "string", "minLength": 8 },
+        "payload_hash": { "$ref": "#/$defs/Sha256Hex" },
+        "project_id": { "type": "string", "minLength": 1 },
+        "provider_project_id": { "type": "string", "minLength": 1 },
+        "account_id": { "type": "string", "minLength": 1 },
+        "profile_id": { "type": "string", "minLength": 1 },
+        "generation_intent_id": { "type": "string", "minLength": 1 },
+        "batch_id": { "type": ["string", "null"] },
+        "episode_id": { "type": ["string", "null"] },
+        "shot_id": { "type": "string", "minLength": 1 },
+        "take_id": { "type": "string", "minLength": 1 },
+        "prompt": { "type": "string", "minLength": 1 },
+        "mode": {
+          "type": "string",
+          "enum": ["image", "video", "T2V", "I2V", "START_END", "MULTI_REF", "VIDEO_EDIT"]
+        },
+        "model": { "type": "string", "minLength": 1 },
+        "aspect_ratio": { "type": "string", "minLength": 1 },
+        "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "preset": { "type": ["string", "null"] },
+        "reference_assets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AttachmentRef" }
+        },
+        "approval_id": { "type": ["string", "null"] },
+        "reservation_id": { "type": ["string", "null"] },
+        "strict_v3": { "type": "boolean" },
+        "created_at": { "$ref": "#/$defs/IsoDateTime" }
+      }
+    },
+    "CommandRequest": {
+      "type": "object",
+      "required": [
+        "command_id",
+        "action",
+        "idempotency_key",
+        "payload_hash",
+        "payload",
+        "deadline_at"
+      ],
+      "properties": {
+        "contract_version": { "type": "string", "default": "3.1.0" },
+        "command_id": { "type": "string", "minLength": 1 },
+        "action": {
+          "type": "string",
+          "enum": [
+            "start",
+            "stop",
+            "retry_errors",
+            "clear",
+            "reload_tab",
+            "reload",
+            "inspect_tab",
+            "open_project",
+            "new_project",
+            "test_attach",
+            "preupload_assets",
+            "harvest_videos",
+            "harvest_images",
+            "set_mode",
+            "submit_job",
+            "reconcile_job",
+            "health_ping"
+          ]
+        },
+        "target_profile_id": { "type": ["string", "null"] },
+        "target_account_id": { "type": ["string", "null"] },
+        "target_project_id": { "type": ["string", "null"] },
+        "target_provider_project_id": { "type": ["string", "null"] },
+        "idempotency_key": { "type": "string", "minLength": 8 },
+        "payload_hash": { "$ref": "#/$defs/Sha256Hex" },
+        "payload": { "type": "object" },
+        "deadline_at": { "$ref": "#/$defs/IsoDateTime" },
+        "created_at": { "$ref": "#/$defs/IsoDateTime" }
+      }
+    },
+    "CommandResult": {
+      "type": "object",
+      "required": [
+        "command_id",
+        "status",
+        "recorded_at"
+      ],
+      "properties": {
+        "command_id": { "type": "string", "minLength": 1 },
+        "profile_id": { "type": ["string", "null"] },
+        "result_profile_id": { "type": ["string", "null"] },
+        "action": { "type": ["string", "null"] },
+        "idempotency_key": { "type": ["string", "null"] },
+        "target_profile_id": { "type": ["string", "null"] },
+        "target_account_id": { "type": ["string", "null"] },
+        "target_project_id": { "type": ["string", "null"] },
+        "status": {
+          "type": "string",
+          "enum": ["RECEIVED", "SUCCEEDED", "FAILED", "UNKNOWN", "TIMED_OUT"]
+        },
+        "result": { "type": ["object", "null"] },
+        "error_code": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/RuntimeErrorCode" }
+          ]
+        },
+        "error_message": { "type": ["string", "null"] },
+        "evidence_ref": { "type": ["string", "null"] },
+        "deadline_at": { "type": ["string", "null"] },
+        "acked_at": { "type": ["string", "null"] },
+        "acked_by_profile_id": { "type": ["string", "null"] },
+        "broadcast_until": { "type": ["string", "null"] },
+        "created_at": { "type": ["string", "null"] },
+        "updated_at": { "type": ["string", "null"] },
+        "recorded_at": { "$ref": "#/$defs/IsoDateTime" }
+      }
+    },
+    "AccountHold": {
+      "type": "object",
+      "required": [
+        "hold_id",
+        "account_id",
+        "scope",
+        "reason",
+        "policy_version",
+        "status",
+        "created_at",
+        "expires_at"
+      ],
+      "properties": {
+        "hold_id": { "type": "string", "minLength": 1 },
+        "account_id": { "type": "string", "minLength": 1 },
+        "scope": { "type": "string", "enum": ["account", "provider", "project"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "policy_version": { "type": "string", "minLength": 1 },
+        "actor": { "type": ["string", "null"] },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "PENDING_RECOVERY_CHECK", "CLEARED", "EXPIRED"]
+        },
+        "db_status": {
+          "type": ["string", "null"],
+          "enum": ["ACTIVE", "PENDING_RECOVERY_CHECK", "CLEARED", "EXPIRED", null]
+        },
+        "active": { "type": "boolean" },
+        "recovery_check_required": { "type": "boolean" },
+        "cooldown_remaining_sec": { "type": "number", "minimum": 0 },
+        "retry_after_sec": { "type": ["number", "null"], "minimum": 0 },
+        "created_at": { "$ref": "#/$defs/IsoDateTime" },
+        "expires_at": { "$ref": "#/$defs/IsoDateTime" },
+        "updated_at": { "type": ["string", "null"] },
+        "cleared_at": { "type": ["string", "null"] },
+        "cleared_by": { "type": ["string", "null"] },
+        "cleared_role": { "type": ["string", "null"] },
+        "clear_reason": { "type": ["string", "null"] },
+        "clear_evidence_ref": { "type": ["string", "null"] }
+      }
+    },
+    "ProfileHeartbeat": {
+      "type": "object",
+      "required": [
+        "profile_id",
+        "account_id",
+        "worker_session_id",
+        "last_seen_at",
+        "status"
+      ],
+      "properties": {
+        "profile_id": { "type": "string", "minLength": 1 },
+        "account_id": { "type": "string", "minLength": 1 },
+        "worker_session_id": { "type": "string", "minLength": 1 },
+        "current_tab_id": { "type": ["integer", "null"], "minimum": 0 },
+        "current_project_id": { "type": ["string", "null"] },
+        "current_provider_project_id": { "type": ["string", "null"] },
+        "queue_summary": { "type": ["object", "null"] },
+        "last_seen_at": { "$ref": "#/$defs/IsoDateTime" },
+        "status": {
+          "type": "string",
+          "enum": ["online", "busy", "degraded", "stale", "offline"]
+        },
+        "extension_version": { "type": ["string", "null"] },
+        "contract_version": { "type": ["string", "null"] }
+      }
+    },
+    "AssetUpload": {
+      "type": "object",
+      "required": [
+        "upload_id",
+        "asset_id",
+        "asset_revision",
+        "sha256",
+        "provider",
+        "account_id",
+        "provider_project_id",
+        "status"
+      ],
+      "properties": {
+        "upload_id": { "type": "string", "minLength": 1 },
+        "asset_id": { "type": "string", "minLength": 1 },
+        "asset_revision": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "provider": { "type": "string", "minLength": 1 },
+        "account_id": { "type": "string", "minLength": 1 },
+        "provider_project_id": { "type": "string", "minLength": 1 },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "UPLOADING", "VERIFYING", "READY", "FAILED", "UNKNOWN", "REVIEW_REQUIRED"]
+        },
+        "provider_asset_id": { "type": ["string", "null"] },
+        "verification_level": {
+          "type": ["string", "null"],
+          "enum": ["provider_id_verified", "dom_locator_verified", "unverified", null]
+        },
+        "evidence_locator": { "type": ["string", "null"] },
+        "error_code": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/RuntimeErrorCode" }
+          ]
+        },
+        "created_at": { "$ref": "#/$defs/IsoDateTime" },
+        "updated_at": { "$ref": "#/$defs/IsoDateTime" }
+      }
+    },
+    "SubmitGrant": {
+      "type": "object",
+      "required": [
+        "grant_id",
+        "job_id",
+        "account_id",
+        "profile_id",
+        "project_id",
+        "provider_project_id",
+        "lease_epoch",
+        "issued_at",
+        "expires_at"
+      ],
+      "properties": {
+        "grant_id": { "type": "string", "minLength": 1 },
+        "submit_grant_id": { "type": "string", "minLength": 1 },
+        "job_id": { "type": "string", "minLength": 1 },
+        "account_id": { "type": "string", "minLength": 1 },
+        "profile_id": { "type": "string", "minLength": 1 },
+        "project_id": { "type": "string", "minLength": 1 },
+        "provider_project_id": { "type": ["string", "null"] },
+        "lease_epoch": { "type": "integer", "minimum": 1 },
+        "attachment_manifest_hash": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/Sha256Hex" }
+          ]
+        },
+        "budget_reservation_id": { "type": ["string", "null"] },
+        "event_id": { "type": ["string", "null"] },
+        "status": {
+          "type": "string",
+          "enum": ["ISSUED", "CONSUMED", "EXPIRED", "REVOKED"]
+        },
+        "issued_at": { "$ref": "#/$defs/IsoDateTime" },
+        "expires_at": { "$ref": "#/$defs/IsoDateTime" },
+        "submit_grant_expires_at": { "$ref": "#/$defs/IsoDateTime" }
+      }
+    }
+  }
+}

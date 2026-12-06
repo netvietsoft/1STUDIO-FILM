@@ -37,6 +37,7 @@
 | ERR-20261205-029 | RESOLVED | S1 HIGH | ai-film/forensic-24fps-continuity | 24fps Forensic Audit (`4,412` frames) of EP01: "Paper Pre-Prod" T2V without attaching Ingredients/Start-Frame causing cabin flips & accessory drift, crowd count instability (`5 -> 0/1/4/6/7`), unprompted internal jump-cuts in 8s clips (`MAD 6.2x`), hero prop amnesia/duplication/hand-flip, `0.25s xfade` in-scene ghosting (`-19.3%` sharpness), inter-shot exposure/warmth whiplash (`ΔLuma -31.85`, `ΔWarmth +22.61`), 180-degree axis flip & wardrobe noun collision (`"bandana"`) | 2026-12-05 | ceo-1company |
 | ERR-20261205-030 | RESOLVED | S1 HIGH | ai-film/turbo-speed-qsv-ipv6 | 3-min V2 production took 89 min due to sequential single-profile `105s` delay + per-shot asset upload (`72m`) & 3× redundant CPU `libx264 medium` post-prod re-encodes (`16m 16s`); plus Windows IPv6 blackhole causing 25s+ timeouts on `yt-dlp` YouTube channel scraping without `--force-ipv4` | 2026-12-05 | ceo-1company |
 | ERR-20261205-031 | RESOLVED | S0 CRITICAL | filmos/sop-v3-cross-engine-redteam | Cross-engine contract drift between multi-agent modules caused `GATE_F_TAKE_APPROVED` fail-open bypass (`verdict` vs `decision`, `hardFail` ignored), `AssetRegistry` lookup mismatch, `MoneyGate` `approver_id` rejection, `GATE_I_RELEASE` secret-scan skip when `publicMetadata` supplied, `filmos-ctl` CLI mismatch & `/download-url` missing SSRF allowlist (`RT01–RT07`) | 2026-12-05 | agent-13-auditor |
+| ERR-20261206-032 | RESOLVED | S0 CRITICAL | film-core/v31-audit-and-redteam | Legacy V2 forensic false `10/10 PASS` on `SHOT_005` (6 Pips vs 5, `F01`), `F02–F15` fail-open bridge/extension/XML/hardcode flaws, plus Wave 2/Round 2 multi-agent Red-Team findings (`release-gate` `REJECTED`/STALE/anti-spoof CLI bypass, 5/5 cross-agent schema drift, `flow-bridge.js` `local_path` vs `filePath` silent `required_assets` drop, `default_project` deadlock, 31 side-band SQLite columns & PNG IDAT CRC/zlib bypass) | 2026-12-06 | agent-13-auditor |
 
 ---
 
@@ -1781,3 +1782,42 @@ CONFIRMED (FACT): Khi tách 2 Engineer độc lập (Agent 2 dựng Core/Gates &
 ### Prevention / Guardrail
 * Bắt buộc giữ bộ test tích hợp chéo `RT01–RT07` chạy chung với `T01–T25` trong `TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs` ở mọi lần sửa runtime; mọi Gate mới phải viết theo luật **fail-closed default** (`verdict !== 'PASS' => BLOCK/REVIEW/FAIL`, cấm chỉ kiểm các trường hợp lỗi liệt kê).
 * Related ACQ-ID: `ACQ-20261205-033`
+
+
+---
+
+## ERR-20261206-032 — Lỗi Báo Cáo Ảo `SHOT_005` (6 Pips vs 5 — `F01`), 15 Lỗ Hổng Nền `F01–F15` & 2 Đợt Lỗi Chéo Đa Agent Trong Đợt Nâng Cấp `1STUDIO-FILM V3.1`
+
+- Status: RESOLVED
+- Severity: S0 CRITICAL
+- Component/Module: `TOOLS/film-core/`, `TOOLS/ExtentionVideo/bridge/flow-bridge.js`, `TOOLS/ExtentionVideo/extension/background.js`, `TOOLS/preprod-gate.cjs`, `PROJECTS/bruno-ep01-full-3min/v2_master/`
+- Environment: Windows 11, Node.js `v20.20.2` (zero npm deps), Python `3.13.17` (`SQLite 3.50.4` WAL, `PRAGMA synchronous = FULL`), FFmpeg/FFprobe `N-129410`
+- Version/Commit: Branch `feat/sop-v3-filmos-runtime` (`2026-12-06`, sau baseline `67e1ce7`)
+- First seen: 2026-12-06T08:10:00+07:00
+- Last seen: 2026-12-06T10:55:00+07:00
+- Resolved at: 2026-12-06T11:26:00+07:00
+- Owner/Agent: `agent-13-auditor`
+- Recurrence count: 3
+- Tags: `film-core`, `v3.1`, `shot005-6-pips`, `fail-open`, `anti-spoof`, `sqlite-wal`, `mcpb-parity`, `red-team`, `offline-verified`
+
+### Summary
+Kiểm toán độc lập V3.1 xác nhận trực tiếp trên ảnh `V2_VS_V1_SIDEBYSIDE_BOARD.jpg` rằng cảnh `SHOT_005` bản V2 thực tế có **6 Pips** (sai với chuẩn 5 Pips ở `key_005_pips_plot.jpg`) dù báo cáo cũ chấm `10/10 PASS` (`F01`), cùng 14 lỗi nền (`F02–F15`: `shotsVerified`, `default_project` / `findOrOpenFlowTab`, `preuploadAssetsBatch` timeout/remainder/`slice(0,3)`, `mcpb` lệch bản, hardcode `v1InternalJumpCuts=4` & `E:\`, XML thiếu `<transitionitem>` lệch 2 frame, `voiceCastLocked` `prompt_only`). Khi triển khai `TOOLS/film-core/` đa Agent song song, 2 vòng phản biện đối kháng thực chiến của **Agent 4 & Agent 13** phát hiện thêm: (1) Round 1: `4 CRITICAL` + `4 MAJOR` + `3 MINOR` (lọt `REJECTED`/`STALE`/anti-spoof ở `release-gate.mjs`, lệch 5/5 schema `validateV31Contract`, đứt nối `/jobs/*` & `submit_job` vượt hold & token 401 trên `flow-bridge.js`/`background.js`, sai 2 ký tự SHA-256 trong `fixture.json`, 31 cột side-band ngoài `001_runtime.sql`, PNG bỏ qua CRC32/zlib, `preprod-gate.cjs` mặc định fail-open); (2) Round 2: `2 CRITICAL` tinh vi (`R2-CRIT-01`: `flow-bridge.js:488` truyền `local_path` thay vì `filePath` làm rớt `required_assets: []`; `R2-CRIT-02`: `quality/cli.mjs:112` truyền `trustedAuthContext = null` cho phép JSON `--input` tự khai `caller_identity: { type: "human", verified: true }` trả `exit 0`).
+
+### Symptoms / Error signature
+`SHOT_005` visual board = 6 Pips vs 5 expected; `ARTIFACT_HASH_MISMATCH` on `fixture.json` (`f3e9c60` vs `f3e5960`); `validateV31Contract` 14 errors on `ReleaseManifest` / 20 errors on `Episode`; `POST /push` with `referenceImages` producing `required_assets: []` & `status: "READY"`; `node TOOLS/film-core/quality/cli.mjs release-check --input evil.json` exiting `0` with forged `caller_identity`; `SqliteError: table cost_events has no column named event_kind` on pure `001_runtime.sql`.
+
+### Root cause
+CONFIRMED (FACT): (1) Báo cáo V2 cũ dựa vào đếm clip/log nội bộ không gắn SHA-256 và không khóa kiểm định số lượng nhân vật theo khung hình thật; (2) Các tác nhân xây dựng song song sinh đầu ra JSON/SQL/tham số hàm tự suy đoán mà chưa ép kiểm chéo qua `validateV31Contract(...)`, chưa kiểm trực tiếp bằng live probe CLI & HTTP/MCP trên tiến trình thật, và tin trường `caller_identity` nằm trong chính payload JSON không tin cậy.
+
+### Resolution / Mitigation
+1. Rút lại kết luận `10/10 PASS` của EP01 V2 tại `FORENSIC_V2_VS_V1_COMPARISON.md`, lập golden fixture `tests/film-core/fixtures/shot005-count/fixture.json` gắn đúng SHA-256 thật trên đĩa và khóa `semantic.mjs` không bao giờ trả `PASS` cho `6 > 5` hay `observations: []`.
+2. Đưa đủ 40 cột + 2 chỉ mục vào `TOOLS/film-core/migrations/001_runtime.sql` (`PRAGMA synchronous = FULL`), chuẩn hóa 100% đầu ra Agent 2 & Agent 3 vượt `validateV31Contract(...)` (`0` lỗi), bật PNG CRC32 + `zlib.inflateSync` thật, vá `flow-bridge.js`/`mcpb/server/flow-bridge.js` truyền `filePath` + fail-closed HTTP `400` + `WAIT_ASSETS` + token bảo vệ đủ mọi endpoint ghi, và khóa `quality/cli.mjs` chỉ chấp nhận chứng thực người thật ngoài băng (`FILM_HUMAN_AUTH_HMAC_SECRET` + `--auth-session-proof` dùng `crypto.timingSafeEqual`).
+3. Đóng toàn bộ `4 CRITICAL` + `4 MAJOR` + `3 MINOR` (Round 1) và `2 CRITICAL` (Round 2) mà không làm yếu bất kỳ test nào; khóa thêm 13 bài test Red-Team (`REDTEAM-RT-01..05`, `REDTEAM-QA-01..04`, `REDTEAM-PP-01..04`).
+
+### Verification
+- Test/command: Agent 13 độc lập chạy Round 3 live probes (`R2-CRIT-01`, `R2-CRIT-02`), `node --test tests/film-core/{runtime,quality,postprod_series_cost_ops}.test.mjs`, `node --test TOOLS/FilmOS/tests/{sop_v3_t01_t25,security_hardening}.test.mjs`, `node scripts/verify.mjs --profile film`, `build-mcpb.cjs --check`, `repo-security-scan.mjs`, `validate-kb.mjs`, `sync-skills.mjs --check`, `validate-project-memory.mjs`.
+- Result: **`VERIFIED_OFFLINE_ACCEPTED`** (`0 CRITICAL`, `0 MAJOR`, `0 MINOR`), **`121 / 121 PASS`** (`71/71` V3.1 + `50/50` FilmOS/Security, `0 FAIL`, `0 SKIP`), `6/6` cổng PASS, `0` tệp `.sqlite` sót lại trong repo, chi phí **`$0`**. *(Ghi nhận trung thực: chưa phải `PILOT_ACCEPTED` — chờ chạy pilot live 3 tập & duyệt người thật.)*
+
+### Prevention / Guardrail
+* Mọi đầu ra JSON của module `film-core` phải vượt `validateV31Contract(...)` trực tiếp trong test; mọi CLI duyệt phát hành tuyệt đối cấm tin trường `caller_identity`/`trustedAuthContext` bên trong tệp `--input` JSON (bắt buộc out-of-band HMAC/server session); mọi thao tác đăng ký asset trên bridge phải fail-closed thay vì âm thầm rớt về `[]`.
+* Related ACQ-ID: `ACQ-20261206-034`

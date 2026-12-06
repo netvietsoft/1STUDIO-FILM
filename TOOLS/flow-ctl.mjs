@@ -180,7 +180,7 @@ function cmdPreprodInit(projectDir, flags) {
 function cmdPreprodCheck(projectDir, flags = {}) {
   const res = verifyPreprodGate(projectDir, { strictV3: !!flags['strict-v3'] });
   console.log(JSON.stringify(res, null, 2));
-  if (!res.ok) process.exit(1);
+  if (!res.ok) process.exit(Number.isInteger(res.exit_code) ? res.exit_code : 4);
 }
 
 async function cmdPostprodCheck(projectDir, flags) {
@@ -188,14 +188,19 @@ async function cmdPostprodCheck(projectDir, flags) {
   if (!flags['no-bridge-log']) {
     try { bridgeState = await reqJson('GET', '/state'); } catch { /* bridge offline -> check disk logs only */ }
   }
+  // MAJ-03: strictV3 is ON by default in V3.1; explicit --no-strict-v3 required to disable
+  const strictV3 = flags['no-strict-v3'] ? false : true;
   const res = verifyPostprodReadyGate(projectDir, {
     expectedShots: flags.expected ? Number(flags.expected) : undefined,
     bridgeState,
     probeMedia: !flags['no-probe'],
-    strictV3: !!flags['strict-v3']
+    strictV3,
+    audioPolicy: flags['audio-policy'] ? String(flags['audio-policy']) : undefined,
+    dialogueRequired: flags['silent-intentional'] ? false : undefined,
+    fullDecode: !flags['no-full-decode']
   });
   console.log(JSON.stringify(res, null, 2));
-  if (!res.ok) process.exit(1);
+  if (!res.ok) process.exit(Number.isInteger(res.exit_code) ? res.exit_code : 2);
 }
 
 async function cmdPush(flags) {
@@ -290,6 +295,9 @@ async function cmdPush(flags) {
     labels: flags.labels ? String(flags.labels).split(',').map(s => s.trim()).filter(Boolean) : embeddedLabels,
     referenceImages,
     projectId: flags['project-id'] ? String(flags['project-id']) : undefined,
+    providerProjectId: flags['provider-project-id'] ? String(flags['provider-project-id']) : undefined,
+    accountId: flags['account-id'] ? String(flags['account-id']) : undefined,
+    idempotencyKey: flags['idempotency-key'] ? String(flags['idempotency-key']) : undefined,
     projectDir,
     allowDraftT2v,
     approvalId: flags['approval-id'] ? String(flags['approval-id']) : undefined,
@@ -309,7 +317,8 @@ async function cmdPush(flags) {
 async function cmdControl(action, flags) {
   const valid = [
     'start', 'stop', 'retry_errors', 'clear', 'reload_tab', 'reload',
-    'inspect_tab', 'open_project', 'harvest_videos', 'harvest_images', 'set_mode'
+    'inspect_tab', 'open_project', 'new_project', 'test_attach', 'preupload_assets',
+    'harvest_videos', 'harvest_images', 'set_mode', 'submit_job', 'reconcile_job', 'health_ping'
   ];
   if (!valid.includes(action)) {
     throw new Error(`Lệnh không hợp lệ "${action}". Chọn: ${valid.join(' | ')}`);

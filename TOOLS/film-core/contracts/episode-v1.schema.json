@@ -1,0 +1,220 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://1studio.local/film-core/contracts/episode-v1.schema.json",
+  "title": "1STUDIO Film-Core V3.1 Episode Manifest Schema (v1)",
+  "description": "Manifest-driven, episode-configurable production contract removing hardcoded 25-shot / EP01 / 3-act assumptions. Uses rational FPS and integer frame bounds.",
+  "version": "1.0.0",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "series_id",
+    "episode_id",
+    "manifest_revision",
+    "canon_revision",
+    "fps_num",
+    "fps_den",
+    "resolution",
+    "audio_sample_rate",
+    "target_duration_sec",
+    "tolerance_pct",
+    "runtime_min_frames",
+    "runtime_max_frames",
+    "ordered_shot_ids",
+    "acts",
+    "shots",
+    "delivery_profile",
+    "budget_policy_id"
+  ],
+  "$defs": {
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "SegmentCharacterCount": {
+      "type": "object",
+      "required": ["segment", "entity_group"],
+      "properties": {
+        "segment": { "type": "string", "minLength": 1 },
+        "start_frame": { "type": "integer", "minimum": 0 },
+        "end_frame": { "type": "integer", "minimum": 1 },
+        "entity_group": { "type": "string", "minLength": 1 },
+        "exact_count": { "type": ["integer", "null"], "minimum": 0 },
+        "min_visible": { "type": ["integer", "null"], "minimum": 0 },
+        "max_visible": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "TransitionSpec": {
+      "type": "object",
+      "required": ["type", "duration_frames"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["hard_cut", "cross_dissolve", "dip_to_black", "fade_in", "fade_out", "wipe", "baked"]
+        },
+        "duration_frames": { "type": "integer", "minimum": 0 },
+        "handles_required_frames": { "type": "integer", "minimum": 0 },
+        "baked": { "type": "boolean" }
+      }
+    },
+    "ActSpec": {
+      "type": "object",
+      "required": ["act_id", "title", "shot_ids"],
+      "properties": {
+        "act_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "shot_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "lookdev_profile": { "type": ["string", "null"] }
+      }
+    },
+    "EpisodeShotSpec": {
+      "type": "object",
+      "required": [
+        "shot_id",
+        "selected_take_id",
+        "dialogue_required",
+        "audio_policy",
+        "expected_speakers",
+        "expected_character_ids",
+        "expected_count_by_segment",
+        "permitted_occlusion",
+        "wardrobe_version",
+        "prop_state_in",
+        "prop_state_out",
+        "reference_bundle_revision",
+        "source_in_frames",
+        "source_out_frames",
+        "transition_to_next"
+      ],
+      "properties": {
+        "shot_id": { "type": "string", "minLength": 1 },
+        "legacy_alias": { "type": ["string", "null"] },
+        "edit_order": { "type": "integer", "minimum": 1 },
+        "story_order": { "type": "integer", "minimum": 1 },
+        "generation_order": { "type": "integer", "minimum": 1 },
+        "selected_take_id": { "type": ["string", "null"] },
+        "dialogue_required": { "type": "boolean" },
+        "audio_policy": {
+          "type": "string",
+          "enum": ["dialogue", "ambience_only", "music_only", "silent_intentional"]
+        },
+        "expected_speakers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "expected_dialogue": { "type": ["string", "null"] },
+        "expected_character_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "expected_count_by_segment": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SegmentCharacterCount" }
+        },
+        "permitted_occlusion": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "object" },
+            { "type": "array", "items": { "type": "object" } }
+          ]
+        },
+        "wardrobe_version": {
+          "oneOf": [
+            { "type": "string" },
+            { "type": "object" }
+          ]
+        },
+        "prop_state_in": { "type": "object" },
+        "prop_state_out": { "type": "object" },
+        "reference_bundle_revision": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "string", "minLength": 1 }
+          ]
+        },
+        "reference_asset_versions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["asset_id", "asset_revision", "sha256"],
+            "properties": {
+              "asset_id": { "type": "string", "minLength": 1 },
+              "asset_revision": { "type": "integer", "minimum": 1 },
+              "sha256": { "$ref": "#/$defs/Sha256Hex" },
+              "role": { "type": "string" }
+            }
+          }
+        },
+        "source_in_frames": { "type": "integer", "minimum": 0 },
+        "source_out_frames": { "type": "integer", "minimum": 1 },
+        "transition_to_next": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/TransitionSpec" }
+          ]
+        },
+        "qc_contract": { "type": "object" }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "type": "string", "minLength": 1 },
+    "project_id": { "type": "string", "minLength": 1 },
+    "series_id": { "type": "string", "minLength": 1 },
+    "episode_id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string" },
+    "manifest_revision": { "type": "integer", "minimum": 1 },
+    "canon_revision": { "type": "integer", "minimum": 1 },
+    "status": {
+      "type": "string",
+      "enum": ["DRAFT", "IMPORTED_UNVERIFIED", "LOCKED", "RELEASED", "SUPERSEDED"]
+    },
+    "fps_num": { "type": "integer", "minimum": 1 },
+    "fps_den": { "type": "integer", "minimum": 1 },
+    "resolution": { "type": "string", "pattern": "^\\d+x\\d+$" },
+    "audio_sample_rate": { "type": "integer", "enum": [44100, 48000, 96000] },
+    "target_duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+    "tolerance_pct": { "type": "number", "minimum": 0, "maximum": 0.5 },
+    "runtime_min_frames": { "type": "integer", "minimum": 1 },
+    "runtime_max_frames": { "type": "integer", "minimum": 1 },
+    "ordered_shot_ids": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "acts": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/ActSpec" }
+    },
+    "shots": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/EpisodeShotSpec" }
+    },
+    "delivery_profile": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "required": ["profile_id", "video_codec", "pixel_format", "color_space", "loudness_target_lufs", "true_peak_max_dbtp"],
+          "properties": {
+            "profile_id": { "type": "string", "minLength": 1 },
+            "video_codec": { "type": "string", "minLength": 1 },
+            "pixel_format": { "type": "string", "minLength": 1 },
+            "color_space": { "type": "string", "minLength": 1 },
+            "loudness_target_lufs": { "type": "number" },
+            "loudness_tolerance_lufs": { "type": "number", "minimum": 0 },
+            "true_peak_max_dbtp": { "type": "number" },
+            "audio_channels": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "budget_policy_id": { "type": "string", "minLength": 1 },
+    "manifest_hash": { "$ref": "#/$defs/Sha256Hex" }
+  }
+}

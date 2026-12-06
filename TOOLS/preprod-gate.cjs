@@ -22,11 +22,23 @@ const MIN_IMAGE_BYTES = 5000;
 const MIN_VIDEO_BYTES = 50_000;
 const CHAR_SUBPACKS = ['turnaround_360', 'expressions', 'wardrobe_footwear_props'];
 const BG_REQUIRED_ANGLES = ['establishing_3_4', 'reverse_180', 'side_left_right', 'high_angle', 'detail_closeup'];
+const VERDICT_EXIT_CODES = Object.freeze({
+  PASS: 0,
+  FAIL: 2,
+  REVIEW: 3,
+  BLOCKED: 4,
+});
 const FFPROBE_CANDIDATES = [
   process.env.FFPROBE_PATH,
-  process.env.FFMPEG_BIN_DIR ? path.join(process.env.FFMPEG_BIN_DIR, 'ffprobe.exe') : null,
+  process.env.FFMPEG_BIN_DIR ? path.join(process.env.FFMPEG_BIN_DIR, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe') : null,
+  process.platform === 'win32' ? 'ffprobe.exe' : null,
   'ffprobe',
-  path.join(path.parse(process.cwd()).root, 'ProgramFile', 'ffmpeg', 'bin', 'ffprobe.exe')
+].filter(Boolean);
+const FFMPEG_CANDIDATES = [
+  process.env.FFMPEG_PATH,
+  process.env.FFMPEG_BIN_DIR ? path.join(process.env.FFMPEG_BIN_DIR, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg') : null,
+  process.platform === 'win32' ? 'ffmpeg.exe' : null,
+  'ffmpeg',
 ].filter(Boolean);
 
 function sha256File(filePath) {
@@ -203,6 +215,8 @@ function verifyPreprodGate(projectDir, opts = {}) {
   if (!projectDir) {
     return {
       ok: false,
+      verdict: 'BLOCKED',
+      exit_code: VERDICT_EXIT_CODES.BLOCKED,
       code: 'PREPROD_ASSET_LOCK_REQUIRED',
       missing: ['Thiếu --project <project-dir> chứa preprod_lock.json & 6 Bộ Tài Sản Tiền Kỳ (AF-ERR-85 / ENG-ERR-87).']
     };
@@ -216,6 +230,8 @@ function verifyPreprodGate(projectDir, opts = {}) {
   if (!fs.existsSync(lockPath)) {
     return {
       ok: false,
+      verdict: 'BLOCKED',
+      exit_code: VERDICT_EXIT_CODES.BLOCKED,
       code: 'PREPROD_ASSET_LOCK_REQUIRED',
       projectDir: rootDir,
       missing: [`Không tìm thấy preprod_lock.json tại ${lockPath}. Chạy preprod-init trước!`]
@@ -228,6 +244,8 @@ function verifyPreprodGate(projectDir, opts = {}) {
   } catch (e) {
     return {
       ok: false,
+      verdict: 'BLOCKED',
+      exit_code: VERDICT_EXIT_CODES.BLOCKED,
       code: 'PREPROD_ASSET_LOCK_REQUIRED',
       projectDir: rootDir,
       missing: [`preprod_lock.json lỗi cú pháp JSON: ${e.message}`]
@@ -332,8 +350,11 @@ function verifyPreprodGate(projectDir, opts = {}) {
   }
 
   const ok = missing.length === 0;
+  const verdict = ok ? 'PASS' : 'BLOCKED';
   return {
     ok,
+    verdict,
+    exit_code: VERDICT_EXIT_CODES[verdict],
     code: ok ? 'PREPROD_LOCKED_PASS' : 'PREPROD_ASSET_LOCK_REQUIRED',
     projectDir: rootDir,
     lockStatus: cfg.lockStatus || 'DRAFT',
@@ -388,34 +409,159 @@ function validateVideoPromptsNoMusic(prompts) {
   };
 }
 
-function probeVideoFile(filePath) {
-  let binaryFound = false;
-  let lastErr = null;
+function probeVideoFile(filePath, opts = {}) {
+  const audioPolicy = String(opts.audioPolicy || 'dialogue_required').trim().toLowerCase();
+  const isSilentIntentional = audioPolicy === 'silent_intentional' || opts.dialogueRequired === false;
+  const runFullDecode = opts.fullDecode !== false;
+
+  let ffprobeFound = false;
+  let ffprobeErr = null;
+  let probeJson = null;
+
   for (const bin of FFPROBE_CANDIDATES) {
     try {
       const out = execFileSync(bin, [
         '-v', 'error',
-        '-show_entries', 'format=duration:stream=codec_type,width,height',
+        '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,channels,sample_rate',
         '-of', 'json',
         filePath
-      ], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
-      binaryFound = true;
-      const j = JSON.parse(out);
-      const v = (j.streams || []).find(s => s.codec_type === 'video');
-      const dur = Number(j.format?.duration || 0);
-      return { ok: !!v && dur >= 1.5, durationSec: Number(dur.toFixed(2)), width: v?.width || 0, height: v?.height || 0 };
+      ], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+      ffprobeFound = true;
+      probeJson = JSON.parse(out);
+      break;
     } catch (e) {
       // ENOENT means binary not installed; any non-zero exit from an installed ffprobe means corrupt/invalid media!
       if (e && e.code !== 'ENOENT') {
-        binaryFound = true;
-        lastErr = e.message || 'FFPROBE_DECODE_FAILED';
+        ffprobeFound = true;
+        ffprobeErr = (e.stderr && String(e.stderr).trim()) || e.message || 'FFPROBE_DECODE_FAILED';
+        break;
       }
     }
   }
-  if (binaryFound) {
-    return { ok: false, durationSec: 0, width: 0, height: 0, reason: lastErr || 'FFPROBE_DECODE_FAILED' };
+
+  if (!ffprobeFound) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      code: 'FFPROBE_BINARY_NOT_FOUND',
+      durationSec: null,
+      skippedProbe: true,
+      reason: 'FFPROBE_BINARY_NOT_FOUND'
+    };
   }
-  return { ok: false, durationSec: null, skippedProbe: true, reason: 'FFPROBE_BINARY_NOT_FOUND' };
+  if (!probeJson) {
+    return {
+      ok: false,
+      verdict: 'FAIL',
+      code: 'FFPROBE_DECODE_FAILED',
+      durationSec: 0,
+      width: 0,
+      height: 0,
+      hasVideo: false,
+      hasAudio: false,
+      reason: ffprobeErr || 'FFPROBE_DECODE_FAILED'
+    };
+  }
+
+  const streams = Array.isArray(probeJson.streams) ? probeJson.streams : [];
+  const v = streams.find(s => s.codec_type === 'video');
+  const a = streams.find(s => s.codec_type === 'audio');
+  const dur = Number(probeJson.format?.duration || 0);
+  const durRounded = Number(dur.toFixed(2));
+
+  if (!v || !Number.isFinite(dur) || dur < 1.5) {
+    return {
+      ok: false,
+      verdict: 'FAIL',
+      code: 'INVALID_VIDEO_STREAM',
+      durationSec: durRounded,
+      width: v?.width || 0,
+      height: v?.height || 0,
+      hasVideo: !!v,
+      hasAudio: !!a,
+      reason: !v ? 'INVALID_VIDEO_STREAM: Không có luồng video hợp lệ' : `CLIP_TOO_SHORT: thời lượng ${durRounded}s < 1.5s`
+    };
+  }
+
+  // MAJ-03: Enforce audio stream presence unless explicitly marked silent_intentional!
+  if (!isSilentIntentional && !a) {
+    return {
+      ok: false,
+      verdict: 'FAIL',
+      code: 'MISSING_REQUIRED_AUDIO',
+      durationSec: durRounded,
+      width: v.width || 0,
+      height: v.height || 0,
+      hasVideo: true,
+      hasAudio: false,
+      reason: 'MISSING_REQUIRED_AUDIO: Clip thiếu luồng audio/thoại bắt buộc (chỉ được phép im lặng khi khai báo audioPolicy="silent_intentional")'
+    };
+  }
+
+  // MAJ-03: Full-stream decode check via ffmpeg -v error -xerror -i <file> -f null -
+  if (runFullDecode) {
+    let ffmpegFound = false;
+    let ffmpegErr = null;
+    for (const bin of FFMPEG_CANDIDATES) {
+      try {
+        execFileSync(bin, [
+          '-v', 'error',
+          '-xerror',
+          '-i', filePath,
+          '-f', 'null',
+          '-'
+        ], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+        ffmpegFound = true;
+        ffmpegErr = null;
+        break;
+      } catch (e) {
+        if (e && e.code !== 'ENOENT') {
+          ffmpegFound = true;
+          ffmpegErr = (e.stderr && String(e.stderr).trim()) || e.message || 'FULL_DECODE_FAILED';
+          break;
+        }
+      }
+    }
+    if (!ffmpegFound) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        code: 'FFMPEG_BINARY_NOT_FOUND',
+        durationSec: durRounded,
+        width: v.width || 0,
+        height: v.height || 0,
+        hasVideo: true,
+        hasAudio: !!a,
+        reason: 'FFMPEG_BINARY_NOT_FOUND'
+      };
+    }
+    if (ffmpegErr) {
+      return {
+        ok: false,
+        verdict: 'FAIL',
+        code: 'FULL_DECODE_FAILED',
+        durationSec: durRounded,
+        width: v.width || 0,
+        height: v.height || 0,
+        hasVideo: true,
+        hasAudio: !!a,
+        fullDecodeVerified: false,
+        reason: `FULL_DECODE_FAILED: ${ffmpegErr.slice(0, 240)}`
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    verdict: 'PASS',
+    code: 'MEDIA_PROBE_PASS',
+    durationSec: durRounded,
+    width: v.width || 0,
+    height: v.height || 0,
+    hasVideo: true,
+    hasAudio: !!a,
+    fullDecodeVerified: runFullDecode
+  };
 }
 
 function detectExpectedShots(rootDir, explicitExpected) {
@@ -440,9 +586,14 @@ function detectExpectedShots(rootDir, explicitExpected) {
 }
 
 function verifyPostprodReadyGate(projectDir, opts = {}) {
+  // MAJ-03: strictV3 is ON by default (opt out explicitly only via strictV3: false)
+  const strictV3 = opts.strictV3 !== undefined ? Boolean(opts.strictV3) : true;
   if (!projectDir) {
     return {
       ok: false,
+      verdict: 'BLOCKED',
+      exit_code: VERDICT_EXIT_CODES.BLOCKED,
+      strictV3,
       code: 'POSTPROD_MISSING_SHOTS_BLOCKED',
       missingShots: [],
       errors: ['Thiếu đường dẫn dự án <project-dir> để kiểm tra log gen & đủ 100% ID shot trước hậu kỳ!']
@@ -455,6 +606,9 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
   if (exp.count <= 0) {
     return {
       ok: false,
+      verdict: 'BLOCKED',
+      exit_code: VERDICT_EXIT_CODES.BLOCKED,
+      strictV3,
       code: 'POSTPROD_MISSING_SHOTS_BLOCKED',
       projectDir: absDir,
       expectedShots: 0,
@@ -463,10 +617,11 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
     };
   }
 
-  // 1. Quét file SHOT_001.mp4 -> SHOT_NNN.mp4 trong clips/ (ưu tiên selected_takes.json APPROVED theo SOP V3.0!)
+  // 1. Quét file SHOT_001.mp4 -> SHOT_NNN.mp4 trong clips/ (ưu tiên selected_takes.json APPROVED theo SOP V3.0/V3.1!)
   const selectedTakeMap = new Map();
   const selectedTakesPath = path.join(absDir, 'selected_takes.json');
   let hasSelectedTakesRegistry = false;
+  let blockedMissingPrereq = false;
   if (fs.existsSync(selectedTakesPath)) {
     try {
       const rawSel = JSON.parse(fs.readFileSync(selectedTakesPath, 'utf8').replace(/^\uFEFF/, ''));
@@ -485,15 +640,19 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
             size: fs.statSync(absClip).size,
             takeId: t.take_id || t.selected_take_id || null,
             expectedSha256: t.output_sha256 || null,
+            audioPolicy: t.audio_policy || (t.dialogue_required === false ? 'silent_intentional' : null),
+            dialogueRequired: t.dialogue_required,
             selectionMode: 'APPROVED_SELECTED_TAKE'
           });
         }
       }
     } catch (e) {
       errors.push(`selected_takes.json lỗi cú pháp JSON: ${e.message}`);
+      blockedMissingPrereq = true;
     }
-  } else if (opts.strictV3) {
+  } else if (strictV3) {
     errors.push('[SOP V3.0 strictV3] Thiếu selected_takes.json (cấm chọn take bằng dung lượng lớn nhất).');
+    blockedMissingPrereq = true;
   }
 
   const foundMap = new Map();
@@ -516,11 +675,13 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
     }
   } else {
     errors.push(`Không tồn tại thư mục clips/: ${clipsDir}`);
+    blockedMissingPrereq = true;
   }
 
   const missingShots = [];
   const corruptShots = [];
   const verifiedShots = [];
+  let blockedByToolchain = false;
 
   for (let i = 1; i <= exp.count; i++) {
     const label = `SHOT_${String(i).padStart(3, '0')}`;
@@ -532,17 +693,46 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
     if (rec.expectedSha256) {
       const actualSha = sha256File(rec.file);
       if (actualSha !== rec.expectedSha256) {
-        corruptShots.push({ label, file: rec.name, reason: `SHA-256 mismatch (expected ${rec.expectedSha256.slice(0, 12)}, got ${actualSha.slice(0, 12)})` });
+        corruptShots.push({
+          label,
+          file: rec.name,
+          verdict: 'FAIL',
+          code: 'OUTPUT_SHA256_MISMATCH',
+          reason: `SHA-256 mismatch (expected ${rec.expectedSha256.slice(0, 12)}, got ${actualSha.slice(0, 12)})`
+        });
         continue;
       }
     }
     if (opts.probeMedia !== false) {
-      const pr = probeVideoFile(rec.file);
+      const shotAudioPolicy = rec.audioPolicy || opts.audioPolicy || 'dialogue_required';
+      const shotDialogueRequired = rec.dialogueRequired !== undefined ? rec.dialogueRequired : opts.dialogueRequired;
+      const pr = probeVideoFile(rec.file, {
+        audioPolicy: shotAudioPolicy,
+        dialogueRequired: shotDialogueRequired,
+        fullDecode: opts.fullDecode !== false
+      });
       if (!pr.ok) {
-        corruptShots.push({ label, file: rec.name, reason: pr.reason || 'ffprobe không đọc được luồng video hợp lệ hoặc thời lượng < 1.5s' });
+        if (pr.verdict === 'BLOCKED') blockedByToolchain = true;
+        corruptShots.push({
+          label,
+          file: rec.name,
+          verdict: pr.verdict || 'FAIL',
+          code: pr.code || 'MEDIA_PROBE_FAILED',
+          hasAudio: pr.hasAudio,
+          reason: pr.reason || 'ffprobe/ffmpeg không đọc được luồng video/audio hợp lệ hoặc thời lượng < 1.5s'
+        });
         continue;
       }
-      verifiedShots.push({ label, file: rec.name, bytes: rec.size, durationSec: pr.durationSec, resolution: pr.width ? `${pr.width}x${pr.height}` : null, selectionMode: rec.selectionMode });
+      verifiedShots.push({
+        label,
+        file: rec.name,
+        bytes: rec.size,
+        durationSec: pr.durationSec,
+        resolution: pr.width ? `${pr.width}x${pr.height}` : null,
+        hasAudio: !!pr.hasAudio,
+        fullDecodeVerified: !!pr.fullDecodeVerified,
+        selectionMode: rec.selectionMode
+      });
     } else {
       verifiedShots.push({ label, file: rec.name, bytes: rec.size, selectionMode: rec.selectionMode });
     }
@@ -575,15 +765,18 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
       if (items.length) {
         queueItems.push(...items);
         logSources.push('flow_queue_log.json');
-      } else if (opts.strictV3) {
+      } else if (strictV3) {
         errors.push('[SOP V3.0 strictV3] flow_queue_log.json không có bản ghi queue items hợp lệ.');
+        blockedMissingPrereq = true;
       }
     } catch (e) {
       errors.push(`flow_queue_log.json bị hỏng/không đọc được JSON: ${e.message}`);
+      blockedMissingPrereq = true;
     }
   }
-  if (opts.strictV3 && logSources.length === 0) {
+  if (strictV3 && logSources.length === 0) {
     errors.push('[SOP V3.0 strictV3] Thiếu log gen video (flow-bridge:/state hoặc flow_queue_log.json) — fail closed.');
+    blockedMissingPrereq = true;
   }
 
   const verifiedSet = new Set(verifiedShots.map(v => v.label));
@@ -592,7 +785,7 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
   for (const it of queueItems) {
     const lbl = String(it.label || '').toUpperCase();
     if (!/^SHOT_\d{3}$/.test(lbl)) continue;
-    const isBadStatus = it.status === 'error' || it.status === 'pending' || it.status === 'submitting';
+    const isBadStatus = it.status === 'error' || it.status === 'pending' || it.status === 'submitting' || it.status === 'unknown';
     if (isBadStatus && !verifiedSet.has(lbl) && !seenErrLabels.has(lbl)) {
       seenErrLabels.add(lbl);
       unresolvedLogErrors.push({ label: lbl, status: it.status, error: it.error || 'Chưa hoàn tất / lỗi khi gen trên Flow' });
@@ -614,7 +807,7 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
     errors.push(`NGHIÊM CẤM GHÉP THIẾU (${missingShots.length}/${exp.count} shot bị thiếu): ${missingShots.join(', ')} — BẮT BUỘC gửi gen lại bổ sung đủ 100% trước khi hậu kỳ!`);
   }
   if (corruptShots.length) {
-    errors.push(`Có ${corruptShots.length} shot lỗi/hỏng file: ${corruptShots.map(c => c.label).join(', ')} — BẮT BUỘC gen lại thay thế!`);
+    errors.push(`Có ${corruptShots.length} shot lỗi/hỏng file: ${corruptShots.map(c => `${c.label}${c.code ? `(${c.code})` : ''}`).join(', ')} — BẮT BUỘC gen lại thay thế!`);
   }
   if (unresolvedLogErrors.length) {
     errors.push(`Log gen video còn ${unresolvedLogErrors.length} shot lỗi chưa có file thay thế: ${unresolvedLogErrors.map(e => e.label).join(', ')}`);
@@ -624,14 +817,36 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
   }
 
   const ok = errors.length === 0 && missingShots.length === 0 && corruptShots.length === 0 && unresolvedLogErrors.length === 0;
+  const hasHardFail = corruptShots.some(c => c.verdict !== 'BLOCKED') || !promptAudioAudit.ok;
+  const hasReviewOnly = !ok && !hasHardFail && !blockedMissingPrereq && !blockedByToolchain && missingShots.length === 0 &&
+    unresolvedLogErrors.length > 0 && unresolvedLogErrors.every(e => e.status === 'unknown');
+  const verdict = ok
+    ? 'PASS'
+    : hasHardFail
+      ? 'FAIL'
+      : hasReviewOnly
+        ? 'REVIEW'
+        : 'BLOCKED';
+  const exitCode = VERDICT_EXIT_CODES[verdict];
+
   return {
     ok,
-    code: ok ? 'POSTPROD_READY_PASS' : 'POSTPROD_MISSING_SHOTS_BLOCKED',
+    verdict,
+    exit_code: exitCode,
+    strictV3,
+    code: ok
+      ? 'POSTPROD_READY_PASS'
+      : verdict === 'FAIL'
+        ? 'POSTPROD_MEDIA_QUALITY_FAIL'
+        : verdict === 'REVIEW'
+          ? 'POSTPROD_REVIEW_REQUIRED'
+          : 'POSTPROD_MISSING_SHOTS_BLOCKED',
     law: '1STUDIO Hard Law AF-ERR-83/84/87 & ENG-ERR-86/88',
     projectDir: absDir,
     expectedShots: exp.count,
     expectedSource: exp.source,
     verifiedCount: verifiedShots.length,
+    verifiedShots,
     missingShots,
     corruptShots,
     logSourcesChecked: logSources,
@@ -650,8 +865,10 @@ function verifyPostprodReadyGate(projectDir, opts = {}) {
 module.exports = {
   CHAR_SUBPACKS,
   BG_REQUIRED_ANGLES,
+  VERDICT_EXIT_CODES,
   initPreprodWorkspace,
   verifyPreprodGate,
   validateVideoPromptsNoMusic,
+  probeVideoFile,
   verifyPostprodReadyGate
 };

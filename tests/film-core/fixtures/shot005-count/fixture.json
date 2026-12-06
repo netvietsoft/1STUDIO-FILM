@@ -1,0 +1,125 @@
+{
+  "schema_version": "1.0.0",
+  "fixture_id": "shot005-count",
+  "title": "Golden Regression Fixture — F01 SHOT_005 6-Pips Character Count & QA-06/QA-07",
+  "finding_ids": ["F01"],
+  "acceptance_ids": ["QA-06", "QA-07"],
+  "created_at": "2026-12-06",
+  "scope_note": "References committed JPEG artifacts in-place via relative paths + SHA-256 without duplicating binary files. Contact sheet cell proves 6 simultaneous Pips appeared on the extracted V2 frame; full 8-second temporal clip verification remains NOT_RUN until the full retake clip is verified.",
+  "cases": [
+    {
+      "case_id": "shot005_v2_negative_6_pips",
+      "kind": "negative_defect_regression",
+      "description": "V2 SHOT_005 contact sheet cell visually confirmed to contain 6 simultaneous Pips against manifest requirement EXACTLY FIVE (scenes_ep01_v2_25shots.json:71).",
+      "artifact": {
+        "artifact_id": "ep01_v2_sidebyside_board",
+        "relative_path": "PROJECTS/bruno-ep01-full-3min/v2_master/forensic_24fps/V2_VS_V1_SIDEBYSIDE_BOARD.jpg",
+        "sha256": "a27f3029e515e05b9905a8ca4251536fea4f1c5c607926e4fe4844792e0f596d",
+        "byte_size": 754336,
+        "sheet_id": "V2_VS_V1_SIDEBYSIDE_BOARD.jpg",
+        "cell_id": "row2_col2_V2_SHOT_005",
+        "cell_region_note": "Row 2 (index 1), Right Column (V2 Image-Anchored SHOT_005)"
+      },
+      "shot_manifest": {
+        "episode_id": "BRUNO_EP01",
+        "shot_id": "SHOT_005",
+        "entity_group": "pips",
+        "expected_total": 5,
+        "max_simultaneous_visible": 5,
+        "permitted_occlusion": 0,
+        "expected_count_by_segment": [
+          {
+            "segment": "MID_EXTRACT",
+            "expected_total": 5,
+            "min_visible": 5,
+            "max_simultaneous_visible": 5
+          }
+        ]
+      },
+      "observation": {
+        "segment": "MID_EXTRACT",
+        "sheet_id": "V2_VS_V1_SIDEBYSIDE_BOARD.jpg",
+        "cell_id": "row2_col2_V2_SHOT_005",
+        "artifact_id": "ep01_v2_sidebyside_board",
+        "artifact_sha256": "a27f3029e515e05b9905a8ca4251536fea4f1c5c607926e4fe4844792e0f596d",
+        "observed_visible": 6,
+        "clear_entities": 6,
+        "confidence": 0.96
+      },
+      "expected_results": {
+        "unconfirmed_detector_verdict": "REVIEW",
+        "unconfirmed_must_not_be": "PASS",
+        "confirmed_review_verdict": "FAIL",
+        "confirmed_reason_code": "CHARACTER_COUNT_EXCEEDED"
+      }
+    },
+    {
+      "case_id": "shot005_keyframe_positive_control_5_pips",
+      "kind": "positive_control",
+      "description": "Pre-production keyframe key_005_pips_plot.jpg visually verified to show exactly 5 Pips.",
+      "artifact": {
+        "artifact_id": "ep01_key_005_pips_plot",
+        "relative_path": "PROJECTS/bruno-ep01-full-3min/assets/keyframes/key_005_pips_plot.jpg",
+        "sha256": "ee823c690fd5847158caf6be8d50dcd109c7d836b7d9da8948f3e5960a314198",
+        "byte_size": 788667
+      },
+      "shot_manifest": {
+        "episode_id": "BRUNO_EP01",
+        "shot_id": "SHOT_005",
+        "entity_group": "pips",
+        "expected_total": 5,
+        "max_simultaneous_visible": 5,
+        "permitted_occlusion": 0
+      },
+      "observation": {
+        "segment": "KEYFRAME_REF",
+        "frame_index": 0,
+        "artifact_id": "ep01_key_005_pips_plot",
+        "artifact_sha256": "ee823c690fd5847158caf6be8d50dcd109c7d836b7d9da8948f3e5960a314198",
+        "observed_visible": 5,
+        "clear_entities": 5,
+        "confidence": 0.98
+      },
+      "expected_results": {
+        "verdict": "PASS"
+      }
+    },
+    {
+      "case_id": "shot005_permitted_occlusion_3_of_5_visible",
+      "kind": "occlusion_control_qa07",
+      "description": "5 Pips exist in scene with permitted_occlusion=2 behind apple bowl; observing 3 visible must NOT falsely FAIL.",
+      "shot_manifest": {
+        "episode_id": "BRUNO_EP01",
+        "shot_id": "SHOT_005",
+        "entity_group": "pips",
+        "expected_total": 5,
+        "max_simultaneous_visible": 5,
+        "permitted_occlusion": {
+          "max_occluded": 2,
+          "reason": "Two Pips ducking behind wooden apple bowl"
+        }
+      },
+      "observation_untracked": {
+        "segment": "MID_OCCLUDED",
+        "frame_index": 72,
+        "observed_visible": 3,
+        "clear_entities": 3,
+        "tracking_verified_occlusion": false,
+        "confidence": 0.92
+      },
+      "observation_tracked": {
+        "segment": "MID_OCCLUDED",
+        "frame_index": 72,
+        "observed_visible": 3,
+        "clear_entities": 3,
+        "tracking_verified_occlusion": true,
+        "confidence": 0.95
+      },
+      "expected_results": {
+        "untracked_verdict": "REVIEW",
+        "untracked_must_not_be": "FAIL",
+        "tracked_verdict": "PASS"
+      }
+    }
+  ]
+}

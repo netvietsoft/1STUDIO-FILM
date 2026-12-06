@@ -39,6 +39,7 @@
 | ACQ-20261205-031 | STANDARD | QA | ai-film/forensic-24fps-i2v-color | 24fps Forensic Video QA & Continuity Hard Standard (`AF-ERR-88..95 / ENG-ERR-89..96`): Ban "Paper Pre-Prod" (must attach `Ingredients / Start Frame I2V`), Lock Crowd Count & Hand/Prop/Axis-180, Single-Take 8s Prompt + `MAD > 3x` Cut-Detector, Zero Garment-Noun Collision, Replace In-Scene `0.25s xfade` Ghosting with Cut-on-Action (0-frame) + J/L-Cut Audio Bridge, and Auto Per-Act Luma/Warmth Shot-Matching Color Grade | 2026-12-05 | ceo-1company |
 | ACQ-20261205-032 | STANDARD | PERFORMANCE | ai-film/v3-turbo-sop-flowkit | 1STUDIO V2.5 Turbo + SOP V3.0 & FlowKit/Creator Standard (`AF-ERR-96..101 / ENG-ERR-97..102`): `3.02×` faster post-prod (`h264_qsv`/`nvenc` + 3 workers + `-c copy` Hard Cuts + Premiere FCP7 `.xml` & 3 WAV stems), Dual-Profile Turbo (`batchesByProject` + `preupload_assets` multi-file CDP + `delay 45s` + `3600s` Account Circuit Breaker), SOP V3.0 Fail-Closed Gates (`UNCERTAIN -> REVIEW`, `selected_take_id`, 2-strike Retake Ladder `L1-L7`, `T01-T25`, `Cost_per_approved_minute`) & 3D Clay Pre-Vis / Shorts 4-Pillar SFX Sync | 2026-12-05 | ceo-1company |
 | ACQ-20261205-033 | STANDARD | ARCHITECTURE | filmos/sop-v3-runtime-scale-s0 | `1STUDIO FilmOS SOP V3.0` Scale Gate S0 Foundation: 12 zero-dep runtime engines, 24 JSON Schema v3 contracts, 9 fail-closed gates (`GATE_A..I`), CrashSafe WAL + Idempotency + MoneyGate, 5-layer QC (19 `FC_*`, 100-pt Rubric, 2-strike `L1–L7`), Knowledge Factory SQLite WAL FTS5 + 3-mirror SHA-256 sync & 43/43 independent Red-Team verified offline suite (`T01–T25` + `K01–K06` + `H01–H03` + `RT01–RT07`) | 2026-12-05 | ceo-1company |
+| ACQ-20261206-034 | STANDARD | ARCHITECTURE | film-core/v31-sqlite-qa-nle-series | `1STUDIO-FILM V3.1` Unified Single-Host `TOOLS/film-core/` (`OFFLINE_VERIFIED`, `121/121 PASS`): SQLite `3.50.4` WAL `PRAGMA synchronous=FULL` (22 bảng, `BEGIN IMMEDIATE`, `conn.backup()` hot backup/restore), 8 JSON Schema Draft-07 + `validateV31Contract`, Lease/SubmitGrant/`UNKNOWN` Reconcile/Account Hold xuyên HTTP+MCP+`mcpb`, Atomic Cost Ledger Hard-Cap (`null` unknown, tách currency/credit), Out-of-Band HMAC Anti-Spoof Release Gate, Real PNG CRC32+zlib & Full-Decode Media Validator, Rational-FPS EDL + `<transitionitem>` NLE XML (`0`-frame drift), Unified `technical.py` Detector, `SHOT_005` 6-Pips Regression Fixture, Versioned Series/WorldState & `verify.mjs --profile film` | 2026-12-06 | ceo-1company |
 
 ---
 
@@ -1765,3 +1766,44 @@ Không tự động mở lệnh sinh video trả phí (S1+) nếu chưa có bả
 ### Links
 - Related ERR-ID: `ERR-20261205-031`
 - Files: `TOOLS/FilmOS/runtime/filmos-ctl.mjs`, `TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs`, `PHAN-BIEN/PHAN_BIEN_SOP_V3_S0.md`, `Docs/Decisions/ADR-001-film-production-profile.md`, `Docs/Workflows/FILM_PRODUCTION_SOP.md`, `Docs/Architecture/FILM_RUNTIME.md`
+
+
+---
+
+## ACQ-20261206-034 — Kiến Trúc `1STUDIO-FILM V3.1` (`TOOLS/film-core/` SQLite WAL, Contracts V3.1, HTTP/MCP/`mcpb` Parity, Fail-Closed QA/Anti-Spoof, Rational-FPS NLE XML & Bộ 71 Test V3.1)
+
+- Status: STANDARD
+- Category: ARCHITECTURE
+- Component/Module: `TOOLS/film-core/`, `TOOLS/ExtentionVideo/bridge/`, `TOOLS/ExtentionVideo/extension/background.js`, `TOOLS/preprod-gate.cjs`, `scripts/verify.mjs`, `tests/film-core/`, `Docs/Film/`
+- Created at: 2026-12-06
+- Updated at: 2026-12-06
+- Owner/Agent: `ceo-1company`
+- Tags: `film-core`, `v3.1`, `sqlite-wal`, `contracts-v31`, `anti-spoof-hmac`, `mcpb-parity`, `rational-fps-edl`, `nle-xml`, `cost-ledger`, `offline-verified`
+- Supersedes: None
+- Superseded by: None
+
+### Distilled knowledge
+1. **Lõi SQLite WAL Thật Không Phụ Thuộc npm (`TOOLS/film-core/migrations/001_runtime.sql` + `runtime/`):**
+   - Dùng Python `3.13` stdlib `sqlite3 3.50.4` (`PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, `PRAGMA synchronous = FULL`, `BEGIN IMMEDIATE`, `sqlite3.Connection.backup()` hot WAL backup + SHA-256 restore verification) tương thích Node `v20.20.2` (chưa có `node:sqlite`) và sẵn sàng nhận diện `node:sqlite` trên Node 22+.
+   - Một nguồn chân lý duy nhất gồm 22 bảng (đủ 40 cột tác nghiệp trong `001_runtime.sql`, `0` cột vá ngầm ngoài migration): Job 13 trạng thái + `lease_epoch` fencing + `SubmitGrant` ngắn hạn + `UNKNOWN` reconciliation (`REVIEW_REQUIRED`, cấm tự trả về `READY`); `account_holds` dùng chung theo `account_id` (longest-hold-wins, `PENDING_RECOVERY_CHECK`, audit clearHold); `commands`/`command_results` bền theo `command_id` + per-`profile_id` heartbeat (chặn rò lệnh đích cho poller ẩn danh); `assets`/`asset_uploads` theo SHA-256 & `asset_revision`; và `CostLedgerService` nguyên tử khóa hard-cap chống race condition đa tiến trình OS (`estimate_amount: null` khi chưa rõ giá, tách biệt currency/credit, bảo toàn lịch sử khi refund/adjustment).
+2. **Thống Nhất Bridge HTTP + MCP + `mcpb` & Chặn Nhầm Dự Án/Vượt Hold (`F05–F09`):**
+   - `TOOLS/ExtentionVideo/bridge/scripts/build-mcpb.cjs` sinh trực tiếp `mcpb/server/flow-bridge.js` từ bản canonical `flow-bridge.js` kèm `build_id` + `canonical_sha256` (`--check` chặn lệch bản); cổng non-8765 tự cách ly DB trong `os.tmpdir()` (`0` tệp `.sqlite` rác trong repo).
+   - Tách `projectId` nội bộ khỏi `providerProjectId` bên ngoài (xóa deadlock `/project/default_project`); `referenceImages` đăng ký fail-closed qua `AssetService` (`WAIT_ASSETS`); chặn hold đồng nhất cho cả `submit_job`/`start`/`retry_errors` trên HTTP và MCP; bảo vệ toàn bộ endpoint ghi bằng `X-Studio-Bridge-Token`; `background.js` nối vòng đời `/jobs/*`, khớp ảnh tải theo ranh giới tên tệp + SHA-256 và đánh dấu lỗi sau click Generate là `unknown` để chặn `retryErrors()` gửi trùng.
+3. **QA Đáng Tin Cậy, Chống Giả Mạo Phê Duyệt Out-of-Band & Hậu Kỳ Rational-FPS NLE (`F01–F04`, `F10`, `F12–F15`):**
+   - Toàn bộ 8 schema Draft-07 (`TOOLS/film-core/contracts/`) & `validateV31Contract()` + `aggregateVerdicts()` (`FAIL > BLOCKED > REVIEW > PASS`, exit `0/2/3/4/1`, `STALE` là freshness metadata) khóa chặt đầu ra của mọi module (`0` lỗi trên 5/5 schema Media/QA/Series & 3/3 schema Runtime).
+   - `release-gate.mjs` + `quality/cli.mjs` chặn tuyệt đối `REJECTED` veto, `STALE`/`ERROR`/disallowed `N/A`, `shots: []`, và chứng thực phê duyệt người thật chỉ chấp nhận ngoài băng (`FILM_HUMAN_AUTH_HMAC_SECRET` + `--auth-session-proof` dùng `crypto.timingSafeEqual` hoặc phiên máy chủ đã xác thực, cấm tin `caller_identity` trong JSON `--input`).
+   - `media-validator.mjs` kiểm PNG CRC32 + `zlib.inflateSync` scanline + full-stream FFmpeg decode (`-xerror`) + kiểm audio lời thoại; `preprod-gate.cjs` mặc định `strictV3 = true`; `edl-compiler.mjs` + `nle-export.mjs` tính toán khung hình/mẫu nguyên theo FPS hữu tỷ (`24/1`, `24000/1001` `<ntsc>TRUE</ntsc>`) với `<transitionitem>` thực và `0`-frame drift; `technical.py` dùng chung chuẩn cho so sánh V1/V2 (bỏ hardcode `v1InternalJumpCuts=4`); `series/index.mjs` tách `declared/observed/approved`, khóa bất biến tập `RELEASED`, nhập EP01 legacy là `IMPORTED_UNVERIFIED`; `scripts/verify.mjs --profile film` & `doctor.mjs` không đòi `adb`/`ao`.
+
+### When to use
+Mọi phiên chạy, phát triển, kiểm định, migration và pilot đa tập (`EP01/EP02/EP03`) của dây chuyền làm phim AI `1STUDIO-FILM`.
+
+### When not to use
+Không tuyên bố `PILOT_ACCEPTED`, `LIVE_VERIFIED`, `NLE_VERIFIED` hoặc `macOS SUPPORTED` chỉ từ bộ kiểm thử offline; phải qua live Canary/Pilot 3 tập (U19), mở kiểm XML trên Premiere/Resolve thật và kiểm định người thật trên master.
+
+### Evidence / Verification
+- **Agent 13 độc lập ký Round 3: `VERIFIED_OFFLINE_ACCEPTED`** (`0 CRITICAL`, `0 MAJOR`, `0 MINOR`) tại `PHAN-BIEN/PHAN_BIEN_V31_OFFLINE_VERIFIED.md` và `AGENT-BAO-CAO/Agent_13-REVIEWER_V31_bao-cao.md`.
+- **`121 / 121 PASS`** (`0 FAIL`, `0 SKIP`): `71 / 71 PASS` bộ `tests/film-core/{runtime,quality,postprod_series_cost_ops}.test.mjs` (đủ 58 mã nghiệm thu + 13 khóa Red-Team) và `50 / 50 PASS` bộ `TOOLS/FilmOS/tests/{sop_v3_t01_t25,security_hardening}.test.mjs` (`sop_v3_t01_t25.test.mjs` bất biến SHA-256 `2f6bb3cc...12c3a1`); `6/6` cổng quản trị/bảo mật PASS (`verify.mjs --profile film` 12/12, `build-mcpb.cjs --check`, `repo-security-scan.mjs` 0 CRITICAL, `validate-kb.mjs`, `sync-skills.mjs --check`, `validate-project-memory.mjs`).
+
+### Links
+- Related ERR-ID: `ERR-20261206-032`
+- Files: `TOOLS/film-core/cli.mjs`, `TOOLS/film-core/migrations/001_runtime.sql`, `TOOLS/film-core/contracts/index.mjs`, `Docs/Film/ADR-002-v31-film-core-and-sqlite.md`, `Docs/Film/V31_BACKLOG_AND_MIGRATION_RUNBOOK.md`, `Docs/Film/FILM_PROFILE_OPERATIONS.md`, `PHAN-BIEN/PHAN_BIEN_V31_OFFLINE_VERIFIED.md`, `tests/film-core/runtime.test.mjs`, `tests/film-core/quality.test.mjs`, `tests/film-core/postprod_series_cost_ops.test.mjs`
