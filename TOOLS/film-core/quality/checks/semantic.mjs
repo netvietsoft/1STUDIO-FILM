@@ -15,12 +15,14 @@
  *   lock_method='prompt_only' requires authenticated human listening review (boolean voiceCastLocked alone is insufficient!).
  * - CRIT-02: Never emits illegal execution_status="BLOCKED"; silent_intentional emits applicability=false, policy_allows_na=true, verdict=null.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { EXIT_CODES } from '../../runtime/doctor.mjs';
 import { computeCanonicalSha256, SHA256_HEX_RE } from '../../contracts/index.mjs';
-import { loadPolicyWithHash } from '../evidence/provenance.mjs';
+import { loadPolicyWithHash, sha256File } from '../evidence/provenance.mjs';
+import { validateApprovalRecord } from '../release-gate.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -493,6 +495,12 @@ export function evaluateDialogueAndVoice({
   speakerDetected = null,
   voiceConfig = null,
   humanListeningReview = null,
+  trustedAuthContext = null,
+  verifiedSessionIds = null,
+  audioPath = null,
+  audioSha256 = null,
+  masterSha256 = null,
+  expectedRevision = null,
   runId = null,
   policyVersion = 'pilot-1080p-v1',
   policyHash = null,
@@ -611,39 +619,150 @@ export function evaluateDialogueAndVoice({
     }
   }
 
-  // 3. Voice lock method check (F14: prompt_only / boolean voiceCastLocked alone is insufficient!)
+  // 3. Voice lock method check (F14 + F03: prompt_only requires verified out-of-band human session + audio hash/bytes binding!)
   const vCfg = voiceConfig || shotManifest?.voice_config || {};
   const lockMethod = vCfg.lock_method || (vCfg.voice_asset_id ? 'voice_asset_ref' : 'prompt_only');
-  const humanListeningValid = Boolean(
-    humanListeningReview &&
-      humanListeningReview.listened === true &&
-      humanListeningReview.transcript_only !== true &&
-      String(humanListeningReview.verdict || humanListeningReview.decision || '').toUpperCase() === 'PASS' &&
-      humanListeningReview.actor_type === 'human' &&
-      humanListeningReview.auth_source === 'authenticated_human_session'
-  );
 
-  if (lockMethod === 'prompt_only' && !humanListeningValid) {
-    hasReview = true;
-    reasonCodes.push('VOICE_PROMPT_ONLY_REQUIRES_HUMAN_LISTENING');
-  } else if (
+  const resolvedAudioPath = audioPath || shotManifest?.audio_path || shotManifest?.artifact_path || null;
+  const declaredAudioSha =
+    audioSha256 ||
+    masterSha256 ||
+    shotManifest?.audio_sha256 ||
+    shotManifest?.master_sha256 ||
+    shotManifest?.artifact_sha256 ||
+    null;
+
+  let actualAudioShaOnDisk = null;
+  let audioBytesVerified = false;
+  let audioCheckError = null;
+  if (resolvedAudioPath) {
+    const absAudio = path.resolve(String(resolvedAudioPath));
+    if (!fs.existsSync(absAudio)) {
+      audioCheckError = 'HUMAN_LISTENING_AUDIO_FILE_MISSING';
+    } else {
+      actualAudioShaOnDisk = sha256File(absAudio);
+      if (declaredAudioSha && SHA256_HEX_RE.test(String(declaredAudioSha)) && actualAudioShaOnDisk !== String(declaredAudioSha)) {
+        audioCheckError = 'HUMAN_LISTENING_AUDIO_HASH_MISMATCH';
+      } else {
+        audioBytesVerified = true;
+      }
+    }
+  }
+
+  const effectiveAudioSha =
+    actualAudioShaOnDisk ||
+    (declaredAudioSha && SHA256_HEX_RE.test(String(declaredAudioSha)) ? String(declaredAudioSha) : null);
+
+  let humanListeningValid = false;
+  let humanListeningAuthResult = null;
+  let humanListeningRejectReason = null;
+
+  const reviewDecisionRaw = humanListeningReview
+    ? String(humanListeningReview.verdict || humanListeningReview.decision || '').toUpperCase()
+    : '';
+
+  if (humanListeningReview && typeof humanListeningReview === 'object') {
+    const reviewListenedOk =
+      humanListeningReview.listened === true &&
+      humanListeningReview.transcript_only !== true;
+    const reviewPassed = reviewDecisionRaw === 'PASS' || reviewDecisionRaw === 'APPROVED';
+
+    if (reviewListenedOk && reviewPassed) {
+      const reviewSubjectHash =
+        humanListeningReview.audio_sha256 ||
+        humanListeningReview.master_sha256 ||
+        humanListeningReview.subject_hash ||
+        humanListeningReview.artifact_sha256 ||
+        null;
+
+      const targetRevision =
+        expectedRevision ??
+        shotManifest?.qc_revision ??
+        shotManifest?.revision ??
+        null;
+      const reviewRevision =
+        humanListeningReview.qc_revision ??
+        humanListeningReview.take_revision ??
+        humanListeningReview.revision ??
+        null;
+      const revisionOk =
+        targetRevision === null ||
+        (reviewRevision !== null && String(reviewRevision) === String(targetRevision));
+
+      const hasVerifiedTrustedSession = Boolean(
+        trustedAuthContext &&
+          typeof trustedAuthContext === 'object' &&
+          trustedAuthContext.verified === true
+      );
+
+      // F03: Delegate human identity/session proof to release-gate.mjs validateApprovalRecord
+      // with allowInlineHumanSession: false so self-asserted JSON fields can NEVER pass!
+      humanListeningAuthResult = validateApprovalRecord(
+        {
+          ...humanListeningReview,
+          decision: 'APPROVED',
+          subject_hash: reviewSubjectHash,
+          policy_version: humanListeningReview.policy_version || policyVersion,
+        },
+        {
+          expectedSubjectHash: effectiveAudioSha,
+          expectedPolicyVersion: policyVersion,
+          expectedPolicyHash: resolvedPolicyHash,
+          expectedEpisodeId: episodeId !== 'UNKNOWN_EPISODE' ? episodeId : null,
+          trustedAuthContext: hasVerifiedTrustedSession ? trustedAuthContext : null,
+          verifiedSessionIds,
+          allowInlineHumanSession: false,
+        }
+      );
+
+      const hashBound = Boolean(
+        effectiveAudioSha &&
+          SHA256_HEX_RE.test(effectiveAudioSha) &&
+          reviewSubjectHash &&
+          String(reviewSubjectHash) === effectiveAudioSha
+      );
+      const audioDiskOk = !resolvedAudioPath || audioBytesVerified;
+
+      if (!hasVerifiedTrustedSession || !humanListeningAuthResult.valid || !humanListeningAuthResult.is_authenticated_human) {
+        humanListeningRejectReason = 'UNVERIFIED_HUMAN_LISTENING_SESSION';
+      } else if (!audioDiskOk) {
+        humanListeningRejectReason = audioCheckError || 'HUMAN_LISTENING_AUDIO_UNVERIFIED';
+      } else if (!hashBound) {
+        humanListeningRejectReason = 'HUMAN_LISTENING_AUDIO_HASH_MISMATCH';
+      } else if (!revisionOk) {
+        humanListeningRejectReason = 'HUMAN_LISTENING_REVISION_MISMATCH';
+      } else {
+        humanListeningValid = true;
+      }
+    }
+  }
+
+  if (
     humanListeningReview &&
-    String(humanListeningReview.verdict || humanListeningReview.decision || '').toUpperCase() === 'FAIL'
+    (reviewDecisionRaw === 'FAIL' || reviewDecisionRaw === 'REJECTED')
   ) {
     hasFail = true;
     reasonCodes.push('VOICE_HUMAN_LISTENING_REJECTED');
+  } else if (lockMethod === 'prompt_only' && !humanListeningValid) {
+    hasReview = true;
+    reasonCodes.push('VOICE_PROMPT_ONLY_REQUIRES_HUMAN_LISTENING');
+    if (humanListeningRejectReason && !reasonCodes.includes(humanListeningRejectReason)) {
+      reasonCodes.push(humanListeningRejectReason);
+    }
+  } else if (humanListeningReview && !humanListeningValid && humanListeningRejectReason) {
+    hasReview = true;
+    reasonCodes.push(humanListeningRejectReason);
   }
 
   const verdict = hasFail ? 'FAIL' : hasReview ? 'REVIEW' : 'PASS';
   const audioSha =
-    shotManifest?.audio_sha256 && SHA256_HEX_RE.test(shotManifest.audio_sha256)
-      ? shotManifest.audio_sha256
-      : computeCanonicalSha256({
-          shot_id: shotId,
-          asr_transcript: asrTranscript,
-          speaker_detected: speakerDetected,
-          human_listening_verified: humanListeningValid,
-        });
+    effectiveAudioSha ||
+    computeCanonicalSha256({
+      shot_id: shotId,
+      asr_transcript: asrTranscript,
+      speaker_detected: speakerDetected,
+      human_listening_verified: humanListeningValid,
+    });
 
   return {
     ...base,

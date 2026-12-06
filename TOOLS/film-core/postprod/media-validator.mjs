@@ -105,11 +105,187 @@ export function parseRationalFps(raw) {
   return null;
 }
 
+const FFMPEG_PROBE_CACHE = new Map();
+
+function probeFfmpegForImageDecode(ffmpegBin, timeoutMs = 5000) {
+  if (!ffmpegBin) {
+    return { ok: false, code: 'TOOL_MISSING', timedOut: false, error: 'ffmpeg binary not configured' };
+  }
+  if (FFMPEG_PROBE_CACHE.has(ffmpegBin)) {
+    return { ok: true, code: 'OK', timedOut: false };
+  }
+  const res = spawnSync(ffmpegBin, ['-version'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: timeoutMs,
+  });
+  if (res.error) {
+    if (res.error.code === 'ETIMEDOUT') {
+      return { ok: false, code: 'PROBE_TIMEOUT', timedOut: true, error: 'ETIMEDOUT' };
+    }
+    return { ok: false, code: 'TOOL_MISSING', timedOut: false, error: res.error.code || res.error.message };
+  }
+  if (res.status !== 0) {
+    return { ok: false, code: 'TOOL_MISSING', timedOut: false, error: `exit_${res.status}` };
+  }
+  FFMPEG_PROBE_CACHE.set(ffmpegBin, true);
+  return { ok: true, code: 'OK', timedOut: false };
+}
+
 /**
- * Real binary decoder for PNG, JPEG, and WebP.
- * Parses container chunks/markers and validates exact pixel dimensions & structural end markers.
+ * Execute a real 1-frame pixel decode through FFmpeg (-v error -xerror) so header-only or
+ * corrupted WebP/JPEG bitstreams fail closed (F14, MAJ-04).
+ * When FFmpeg is unavailable, ALWAYS fails closed with BLOCKED / TOOL_MISSING (exit 4) —
+ * NEVER fails open to PASS/IMAGE_VALID!
  */
-export function decodeImageBinary(filePath) {
+function verifyImagePixelsViaFfmpeg(filePath, { ffmpegBin = process.env.FFMPEG_PATH || 'ffmpeg', timeoutMs = 15000 } = {}) {
+  const probe = probeFfmpegForImageDecode(ffmpegBin, Math.min(timeoutMs, 5000));
+  if (!probe.ok) {
+    return {
+      checked: false,
+      ok: false,
+      blocked: true,
+      verdict: 'BLOCKED',
+      exit_code: EXIT_CODES.BLOCKED,
+      code: probe.timedOut ? 'PROBE_TIMEOUT' : 'TOOL_MISSING',
+      pixel_decode_verified: false,
+      reason: `ffmpeg unavailable for image pixel decode (${ffmpegBin}): ${probe.error || probe.code}`,
+    };
+  }
+  const res = spawnSync(
+    ffmpegBin,
+    [
+      '-hide_banner',
+      '-v', 'error',
+      '-xerror',
+      '-i', filePath,
+      '-frames:v', '1',
+      '-vf', 'scale=2:2,format=rgb24',
+      '-f', 'rawvideo',
+      '-pix_fmt', 'rgb24',
+      'pipe:1',
+    ],
+    {
+      windowsHide: true,
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+    }
+  );
+  if (res.error) {
+    const isTimeout = res.error.code === 'ETIMEDOUT';
+    const isMissing = res.error.code === 'ENOENT';
+    return {
+      checked: false,
+      ok: false,
+      blocked: true,
+      verdict: 'BLOCKED',
+      exit_code: EXIT_CODES.BLOCKED,
+      code: isTimeout ? 'PROBE_TIMEOUT' : (isMissing ? 'TOOL_MISSING' : 'DECODE_EXEC_ERROR'),
+      pixel_decode_verified: false,
+      reason: `ffmpeg image decode exec error: ${res.error.code || res.error.message}`,
+    };
+  }
+  const errText = Buffer.isBuffer(res.stderr) ? res.stderr.toString('utf8').trim() : String(res.stderr || '').trim();
+  const decodedBytes = Buffer.isBuffer(res.stdout) ? res.stdout.length : Buffer.byteLength(String(res.stdout || ''));
+  if (res.status !== 0 || errText.length > 0 || decodedBytes < 12) {
+    return {
+      checked: true,
+      ok: false,
+      blocked: false,
+      verdict: 'FAIL',
+      exit_code: EXIT_CODES.FAIL,
+      pixel_decode_verified: false,
+      reason: errText || `ffmpeg decoded ${decodedBytes} pixel bytes (expected >= 12, exit ${res.status})`,
+    };
+  }
+  return { checked: true, ok: true, blocked: false, pixel_decode_verified: true, decoded_bytes: decodedBytes };
+}
+
+function validateWebpImageChunk(buf, fourcc, dataStart, chunkSize, containerEnd) {
+  const dataEnd = dataStart + chunkSize;
+  if (dataEnd > containerEnd || dataEnd > buf.length) {
+    return { ok: false, code: 'WEBP_CHUNK_TRUNCATED', width: 0, height: 0 };
+  }
+  if (fourcc === 'VP8 ') {
+    if (chunkSize <= 10) {
+      return { ok: false, code: 'WEBP_MISSING_BITSTREAM', width: 0, height: 0 };
+    }
+    // Bit 0 of frame tag must be 0 (keyframe) and bytes 3..5 must match VP8 start code 0x9D 0x01 0x2A
+    if (
+      (buf[dataStart] & 0x01) !== 0 ||
+      buf[dataStart + 3] !== 0x9D ||
+      buf[dataStart + 4] !== 0x01 ||
+      buf[dataStart + 5] !== 0x2A
+    ) {
+      return { ok: false, code: 'WEBP_VP8_BAD_SYNC', width: 0, height: 0 };
+    }
+    const width = buf.readUInt16LE(dataStart + 6) & 0x3FFF;
+    const height = buf.readUInt16LE(dataStart + 8) & 0x3FFF;
+    if (width <= 0 || height <= 0) {
+      return { ok: false, code: 'WEBP_ZERO_DIMENSIONS', width, height };
+    }
+    return { ok: true, width, height };
+  }
+  if (fourcc === 'VP8L') {
+    if (chunkSize <= 5) {
+      return { ok: false, code: 'WEBP_MISSING_BITSTREAM', width: 0, height: 0 };
+    }
+    if (buf[dataStart] !== 0x2F) {
+      return { ok: false, code: 'WEBP_VP8L_BAD_SIG', width: 0, height: 0 };
+    }
+    const bits = buf.readUInt32LE(dataStart + 1);
+    const width = (bits & 0x3FFF) + 1;
+    const height = ((bits >> 14) & 0x3FFF) + 1;
+    if (width <= 0 || height <= 0) {
+      return { ok: false, code: 'WEBP_ZERO_DIMENSIONS', width, height };
+    }
+    return { ok: true, width, height };
+  }
+  if (fourcc === 'ANMF') {
+    // ANMF header is 16 bytes followed by nested VP8 / VP8L / ALPH sub-chunks
+    if (chunkSize <= 16) {
+      return { ok: false, code: 'WEBP_MISSING_BITSTREAM', width: 0, height: 0 };
+    }
+    let subOff = dataStart + 16;
+    let foundSubPayload = false;
+    while (subOff + 8 <= dataEnd) {
+      const subFourcc = buf.toString('ascii', subOff, subOff + 4);
+      const subSize = buf.readUInt32LE(subOff + 4);
+      const subDataStart = subOff + 8;
+      const subDataEnd = subDataStart + subSize;
+      if (subDataEnd > dataEnd) {
+        return { ok: false, code: 'WEBP_CHUNK_TRUNCATED', width: 0, height: 0 };
+      }
+      if (subFourcc === 'VP8 ' || subFourcc === 'VP8L') {
+        const subCheck = validateWebpImageChunk(buf, subFourcc, subDataStart, subSize, dataEnd);
+        if (!subCheck.ok) return subCheck;
+        foundSubPayload = true;
+      }
+      subOff = subDataEnd + (subSize & 1);
+    }
+    if (!foundSubPayload) {
+      return { ok: false, code: 'WEBP_MISSING_BITSTREAM', width: 0, height: 0 };
+    }
+    return { ok: true, width: 0, height: 0 };
+  }
+  return { ok: false, code: 'WEBP_UNKNOWN_CHUNK', width: 0, height: 0 };
+}
+
+/**
+ * Real binary + pixel decoder for PNG, JPEG, and WebP (F14).
+ * - PNG: full CRC32 on every chunk + zlib.inflateSync(IDAT) + scanline filter check + IEND.
+ * - JPEG: SOI/SOF/SOS/non-empty scan bytes/EOI + real 1-frame FFmpeg pixel decode.
+ * - WebP: RIFF chunk walk verifying VP8/VP8L/ANMF bitstream payload (never trusting VP8X alone!)
+ *   + real 1-frame FFmpeg pixel decode.
+ */
+export function decodeImageBinary(
+  filePath,
+  {
+    ffmpegBin = process.env.FFMPEG_PATH || 'ffmpeg',
+    verifyPixelsWithFfmpeg = true,
+    timeoutMs = 15000,
+  } = {}
+) {
   const buf = fs.readFileSync(filePath);
   const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
   const byte_size = buf.length;
@@ -209,10 +385,19 @@ export function decodeImageBinary(filePath) {
         }
       }
     }
-    return { valid: true, code: 'IMAGE_DECODED', sha256, byte_size, format: 'png', width, height };
+    return {
+      valid: true,
+      code: 'IMAGE_DECODED',
+      sha256,
+      byte_size,
+      format: 'png',
+      width,
+      height,
+      pixel_decode_verified: true,
+    };
   }
 
-  // 2. JPEG: FF D8 ... SOF ... SOS (FF DA) ... EOI (FF D9)
+  // 2. JPEG: FF D8 ... SOF ... SOS (FF DA) + non-empty scan bytes ... EOI (FF D9) + real pixel decode (F14)
   if (buf[0] === 0xFF && buf[1] === 0xD8) {
     let offset = 2;
     let width = 0;
@@ -254,53 +439,167 @@ export function decodeImageBinary(filePath) {
       offset += segLen;
     }
 
-    // Verify EOI (FF D9) exists at or near tail after SOS
-    let hasEoi = false;
+    // Verify EOI (FF D9) exists after SOS AND non-empty entropy scan bytes lie between SOS and EOI
+    let eoiOffset = -1;
     for (let i = byte_size - 2; i >= Math.max(2, offset); i -= 1) {
       if (buf[i] === 0xFF && buf[i + 1] === 0xD9) {
-        hasEoi = true;
+        eoiOffset = i;
         break;
       }
     }
-    if (!hasSof || !hasSos || !hasEoi) {
+    if (!hasSof || !hasSos || eoiOffset < 0) {
       return { valid: false, code: 'JPEG_INCOMPLETE_STRUCTURE', sha256, byte_size, format: 'jpeg', width, height };
     }
-    return { valid: true, code: 'IMAGE_DECODED', sha256, byte_size, format: 'jpeg', width, height };
+    if (eoiOffset <= offset) {
+      return { valid: false, code: 'JPEG_EMPTY_SCAN_DATA', sha256, byte_size, format: 'jpeg', width, height };
+    }
+
+    let pixelDecodeVerified = false;
+    if (verifyPixelsWithFfmpeg !== false) {
+      const px = verifyImagePixelsViaFfmpeg(filePath, { ffmpegBin, timeoutMs });
+      if (!px.ok) {
+        return {
+          valid: false,
+          blocked: Boolean(px.blocked),
+          verdict: px.blocked ? 'BLOCKED' : 'FAIL',
+          exit_code: px.blocked ? EXIT_CODES.BLOCKED : EXIT_CODES.FAIL,
+          code: px.blocked ? (px.code || 'TOOL_MISSING') : 'JPEG_DECODE_FAILED',
+          reason: px.reason,
+          sha256,
+          byte_size,
+          format: 'jpeg',
+          width,
+          height,
+          pixel_decode_verified: false,
+        };
+      }
+      pixelDecodeVerified = px.checked;
+    }
+    return {
+      valid: true,
+      code: 'IMAGE_DECODED',
+      sha256,
+      byte_size,
+      format: 'jpeg',
+      width,
+      height,
+      pixel_decode_verified: pixelDecodeVerified,
+    };
   }
 
-  // 3. WebP: RIFF <size> WEBP + VP8 / VP8L / VP8X
+  // 3. WebP: RIFF <size> WEBP + real VP8 / VP8L / (VP8X + payload chunk) + real pixel decode (F14)
   if (
-    byte_size >= 30 &&
+    byte_size >= 20 &&
     buf.toString('ascii', 0, 4) === 'RIFF' &&
     buf.toString('ascii', 8, 12) === 'WEBP'
   ) {
-    const chunk = buf.toString('ascii', 12, 16);
+    const riffSize = buf.readUInt32LE(4);
+    const riffEnd = 8 + riffSize;
+    if (riffSize < 12 || riffEnd > byte_size) {
+      return { valid: false, code: 'WEBP_TRUNCATED', sha256, byte_size, format: 'webp', width: 0, height: 0 };
+    }
+
+    const firstFourcc = buf.toString('ascii', 12, 16);
+    const firstChunkSize = buf.readUInt32LE(16);
+    const firstDataStart = 20;
+    const firstDataEnd = firstDataStart + firstChunkSize;
+    if (firstDataEnd > riffEnd) {
+      return { valid: false, code: 'WEBP_CHUNK_TRUNCATED', sha256, byte_size, format: 'webp', width: 0, height: 0 };
+    }
+
     let width = 0;
     let height = 0;
-    if (chunk === 'VP8 ') {
-      // Lossy bitstream: check sync code 0x9D 0x01 0x2A at offset 23..25
-      if (buf[23] !== 0x9D || buf[24] !== 0x01 || buf[25] !== 0x2A) {
-        return { valid: false, code: 'WEBP_VP8_BAD_SYNC', sha256, byte_size, format: 'webp', width: 0, height: 0 };
+
+    if (firstFourcc === 'VP8 ' || firstFourcc === 'VP8L') {
+      const chk = validateWebpImageChunk(buf, firstFourcc, firstDataStart, firstChunkSize, riffEnd);
+      if (!chk.ok) {
+        return { valid: false, code: chk.code, sha256, byte_size, format: 'webp', width: chk.width, height: chk.height };
       }
-      width = buf.readUInt16LE(26) & 0x3FFF;
-      height = buf.readUInt16LE(28) & 0x3FFF;
-    } else if (chunk === 'VP8L') {
-      if (buf[20] !== 0x2F) {
-        return { valid: false, code: 'WEBP_VP8L_BAD_SIG', sha256, byte_size, format: 'webp', width: 0, height: 0 };
+      width = chk.width;
+      height = chk.height;
+    } else if (firstFourcc === 'VP8X') {
+      // VP8X header MUST be 10 bytes AND MUST be followed by an actual VP8 / VP8L / ANMF image payload chunk!
+      if (firstChunkSize !== 10 || firstDataStart + 10 > riffEnd) {
+        return { valid: false, code: 'WEBP_VP8X_INVALID_HEADER', sha256, byte_size, format: 'webp', width: 0, height: 0 };
       }
-      const bits = buf.readUInt32LE(21);
-      width = (bits & 0x3FFF) + 1;
-      height = ((bits >> 14) & 0x3FFF) + 1;
-    } else if (chunk === 'VP8X') {
       width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
       height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      if (width <= 0 || height <= 0) {
+        return { valid: false, code: 'WEBP_ZERO_DIMENSIONS', sha256, byte_size, format: 'webp', width, height };
+      }
+
+      let offset = firstDataEnd + (firstChunkSize & 1);
+      let hasImagePayload = false;
+      while (offset + 8 <= riffEnd) {
+        const fourcc = buf.toString('ascii', offset, offset + 4);
+        const cSize = buf.readUInt32LE(offset + 4);
+        const cStart = offset + 8;
+        const cEnd = cStart + cSize;
+        if (cEnd > riffEnd) {
+          return { valid: false, code: 'WEBP_CHUNK_TRUNCATED', sha256, byte_size, format: 'webp', width, height };
+        }
+        if (fourcc === 'VP8 ' || fourcc === 'VP8L' || fourcc === 'ANMF') {
+          const payCheck = validateWebpImageChunk(buf, fourcc, cStart, cSize, riffEnd);
+          if (!payCheck.ok) {
+            return { valid: false, code: payCheck.code, sha256, byte_size, format: 'webp', width, height };
+          }
+          hasImagePayload = true;
+        }
+        offset = cEnd + (cSize & 1);
+      }
+
+      if (!hasImagePayload) {
+        return {
+          valid: false,
+          code: 'WEBP_MISSING_BITSTREAM',
+          reason: 'WebP VP8X container lacks an actual VP8, VP8L, or ANMF image payload chunk',
+          sha256,
+          byte_size,
+          format: 'webp',
+          width,
+          height,
+        };
+      }
     } else {
       return { valid: false, code: 'WEBP_UNKNOWN_CHUNK', sha256, byte_size, format: 'webp', width: 0, height: 0 };
     }
+
     if (width <= 0 || height <= 0) {
       return { valid: false, code: 'WEBP_ZERO_DIMENSIONS', sha256, byte_size, format: 'webp', width, height };
     }
-    return { valid: true, code: 'IMAGE_DECODED', sha256, byte_size, format: 'webp', width, height };
+
+    let pixelDecodeVerified = false;
+    if (verifyPixelsWithFfmpeg !== false) {
+      const px = verifyImagePixelsViaFfmpeg(filePath, { ffmpegBin, timeoutMs });
+      if (!px.ok) {
+        return {
+          valid: false,
+          blocked: Boolean(px.blocked),
+          verdict: px.blocked ? 'BLOCKED' : 'FAIL',
+          exit_code: px.blocked ? EXIT_CODES.BLOCKED : EXIT_CODES.FAIL,
+          code: px.blocked ? (px.code || 'TOOL_MISSING') : 'WEBP_DECODE_FAILED',
+          reason: px.reason,
+          sha256,
+          byte_size,
+          format: 'webp',
+          width,
+          height,
+          pixel_decode_verified: false,
+        };
+      }
+      pixelDecodeVerified = px.checked;
+    }
+
+    return {
+      valid: true,
+      code: 'IMAGE_DECODED',
+      sha256,
+      byte_size,
+      format: 'webp',
+      width,
+      height,
+      pixel_decode_verified: pixelDecodeVerified,
+    };
   }
 
   return { valid: false, code: 'INVALID_IMAGE_BINARY', sha256, byte_size, format: null, width: 0, height: 0 };
@@ -317,6 +616,9 @@ export function validateImageMedia(
     minBytes = 100,
     expectedSha256 = null,
     policyVersion = 'pilot-1080p-v1',
+    ffmpegBin = process.env.FFMPEG_PATH || 'ffmpeg',
+    verifyPixelsWithFfmpeg = true,
+    timeoutMs = 15000,
   } = {}
 ) {
   const absPath = path.resolve(String(filePath));
@@ -336,7 +638,7 @@ export function validateImageMedia(
 
   let decoded;
   try {
-    decoded = decodeImageBinary(absPath);
+    decoded = decodeImageBinary(absPath, { ffmpegBin, verifyPixelsWithFfmpeg, timeoutMs });
   } catch (e) {
     return {
       schema_version: '1.0.0',
@@ -369,6 +671,7 @@ export function validateImageMedia(
   }
 
   if (!decoded.valid) {
+    const failVerdict = decoded.blocked || decoded.verdict === 'BLOCKED' ? 'BLOCKED' : 'FAIL';
     return {
       schema_version: '1.0.0',
       validator_version: VALIDATOR_VERSION,
@@ -380,10 +683,11 @@ export function validateImageMedia(
       format: decoded.format,
       width: decoded.width,
       height: decoded.height,
-      verdict: 'FAIL',
-      exit_code: EXIT_CODES.FAIL,
+      pixel_decode_verified: false,
+      verdict: failVerdict,
+      exit_code: EXIT_CODES[failVerdict],
       code: decoded.code || 'INVALID_IMAGE_BINARY',
-      reason: `Binary image decode failed (${decoded.code})`,
+      reason: decoded.reason || `Binary image decode failed (${decoded.code})`,
     };
   }
 
@@ -438,6 +742,7 @@ export function validateImageMedia(
     format: decoded.format,
     width: decoded.width,
     height: decoded.height,
+    pixel_decode_verified: Boolean(decoded.pixel_decode_verified),
     verdict: 'PASS',
     exit_code: EXIT_CODES.PASS,
     code: 'IMAGE_VALID',

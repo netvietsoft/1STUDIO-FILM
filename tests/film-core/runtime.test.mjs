@@ -200,6 +200,42 @@ function createRuntimeFixture() {
   return { dir, dbPath, db, accountPolicy, assetService, commandService, jobService, reconcileService };
 }
 
+function makeValidTestPngBuffer(width = 8, height = 8, fillByte = 0x42) {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  const pngCrc = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const mkChunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const t = Buffer.from(type, 'ascii');
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const stride = 1 + width * 3;
+  const rawScanlines = Buffer.alloc(height * stride, fillByte);
+  for (let y = 0; y < height; y += 1) rawScanlines[y * stride] = 0;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    mkChunk('IHDR', ihdr),
+    mkChunk('IDAT', zlib.deflateSync(rawScanlines)),
+    mkChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 /**
  * Loads the REAL `TOOLS/ExtentionVideo/extension/background.js` into an isolated Node vm.Context
  * with deterministic mock `chrome.*` APIs (ZERO live Chrome / ZERO network side effects).
@@ -209,12 +245,15 @@ function loadBackgroundVm({
   initialStorage = {},
   fetchImpl = null,
   uploadScenario = null,
+  sendMessageImpl = null,
+  onDebuggerCommand = null,
 } = {}) {
   const storage = { ...initialStorage };
   const tabs = initialTabs.map((t) => ({ ...t }));
   let nextTabId = Math.max(100, ...tabs.map((t) => t.id || 0)) + 1;
   const createdTabs = [];
   const debuggerAttachCalls = [];
+  const debuggerCommands = [];
   const setFileInputCalls = [];
   const alarms = new Map();
 
@@ -223,6 +262,7 @@ function loadBackgroundVm({
     storage,
     createdTabs,
     debuggerAttachCalls,
+    debuggerCommands,
     setFileInputCalls,
     alarms,
   };
@@ -300,7 +340,10 @@ function loadBackgroundVm({
         if (idx !== -1) tabs.splice(idx, 1);
       },
       reload: async () => {},
-      sendMessage: async (_tabId, msg) => {
+      sendMessage: async (tabId, msg) => {
+        if (typeof sendMessageImpl === 'function') {
+          return sendMessageImpl(tabId, msg);
+        }
         if (msg && msg.action === 'closeAddPopoverIfOpen') return { ok: true };
         return { ok: true };
       },
@@ -316,6 +359,10 @@ function loadBackgroundVm({
       },
       detach: (_target, cb) => cb(),
       sendCommand: (_target, method, params, cb) => {
+        debuggerCommands.push({ method, params: params || {} });
+        if (typeof onDebuggerCommand === 'function') {
+          onDebuggerCommand(method, params || {});
+        }
         if (method === 'DOM.enable') return cb({});
         if (method === 'DOM.getDocument') return cb({ root: { nodeId: 1 } });
         if (method === 'DOM.querySelector') return cb({ nodeId: 42 });
@@ -373,6 +420,7 @@ function loadBackgroundVm({
   trustedFill,
   withUiLock,
   pullFromBridge,
+  processNext,
   checkAccountHold,
   replaceQueue,
   getQueue,
@@ -550,6 +598,8 @@ describe('V3.1 Runtime, Bridge, MCPB & Extension Suite (RT-01 .. RT-14)', () => 
         body: {
           mode: 'video',
           allowDraftT2v: true,
+          approvalId: 'apr_rt02_hold_check',
+          reservationId: 'resv_rt02_hold_check',
           accountId: 'acct_shared_http',
           projectId: 'proj_p2',
           prompts: ['Bruno waves goodbye, dialogue only, no background music.'],
@@ -1207,6 +1257,8 @@ describe('V3.1 Runtime, Bridge, MCPB & Extension Suite (RT-01 .. RT-14)', () => 
         body: {
           mode: 'video',
           allowDraftT2v: true,
+          approvalId: 'apr_rt11_hold_check',
+          reservationId: 'resv_rt11_hold_check',
           accountId: 'acct_rt11',
           projectId: 'proj_rt11',
           prompts: ['Bruno walks in sunlit yard, dialogue only, no background music.'],
@@ -1237,6 +1289,8 @@ describe('V3.1 Runtime, Bridge, MCPB & Extension Suite (RT-01 .. RT-14)', () => 
           arguments: {
             mode: 'video',
             allowDraftT2v: true,
+            approvalId: 'apr_rt11_hold_check',
+            reservationId: 'resv_rt11_hold_check',
             accountId: 'acct_rt11',
             projectId: 'proj_rt11',
             prompts: ['Bruno walks in sunlit yard, dialogue only, no background music.'],
@@ -1298,6 +1352,8 @@ describe('V3.1 Runtime, Bridge, MCPB & Extension Suite (RT-01 .. RT-14)', () => 
         body: {
           mode: 'video',
           allowDraftT2v: true,
+          approvalId: 'apr_rt12_persist',
+          reservationId: 'resv_rt12_persist',
           accountId: 'acct_persist',
           projectId: 'proj_persist',
           idempotencyKey: 'rt12_batch_persist',
@@ -1892,5 +1948,1304 @@ describe('V3.1 Red-Team Regression Locks — Runtime, Bridge & SQLite (CRIT-02, 
     } finally {
       await killChildAndWait(srv.child);
     }
+  });
+});
+
+describe('V3.1.1 Hardening Locks — Runtime, Bridge, Extension & Finance (F04–F09)', () => {
+  test('V311-F04: Real mcpb/server/flow-bridge.js preupload_assets receipt (/command-result & /assets/upload-receipt) transitions WAIT_ASSETS -> READY -> claimLease -> requestSubmitGrant -> beginSubmit', async () => {
+    const dir = makeTempDir('film-core-v311-f04-');
+    const dbPath = path.join(dir, 'f04_runtime.sqlite');
+    const corpusPath = path.join(dir, 'corpus.jsonl');
+    const port = await getFreePort();
+    const token = 'v311_f04_bridge_token';
+    const authHeaders = { 'X-Studio-Bridge-Token': token };
+
+    const refA = path.join(dir, 'bruno_f04_cmd_result.png');
+    const refB = path.join(dir, 'pips_f04_direct_receipt.png');
+    const bufA = makeValidTestPngBuffer(8, 8, 0x31);
+    const bufB = makeValidTestPngBuffer(8, 8, 0x52);
+    fs.writeFileSync(refA, bufA);
+    fs.writeFileSync(refB, bufB);
+    const shaA = crypto.createHash('sha256').update(bufA).digest('hex');
+    const shaB = crypto.createHash('sha256').update(bufB).digest('hex');
+
+    const srv = await spawnBridgeServer(MCPB_BRIDGE, {
+      port,
+      dbPath,
+      corpusPath,
+      token,
+      projectsRoot: dir,
+    });
+
+    try {
+      // Path A: Push with refA -> WAIT_ASSETS -> preupload_assets /command-result with uploadedAssets -> READY -> lease -> grant -> begin-submit
+      const pushA = await httpRequestJson(port, 'POST', '/push', {
+        headers: authHeaders,
+        body: {
+          mode: 'image',
+          prompts: ['SHOT_001: Bruno F04 preupload via command-result'],
+          referenceImages: [[refA]],
+          projectId: 'proj_f04_a',
+          providerProjectId: 'flow_f04_a',
+          accountId: 'acct_f04_a',
+          idempotencyKey: 'idem_v311_f04_a',
+        },
+      });
+      assert.equal(pushA.status, 200, `pushA failed: ${JSON.stringify(pushA.json)}`);
+      const jobAId = pushA.json.jobIds[0];
+      const reqAssetA = pushA.json.requiredAssetsByShot[0][0];
+      assert.equal(reqAssetA.sha256, shaA);
+
+      const jobABefore = await httpRequestJson(port, 'GET', `/jobs/${encodeURIComponent(jobAId)}`);
+      assert.equal(jobABefore.status, 200);
+      assert.equal(jobABefore.json.job.status, 'WAIT_ASSETS');
+
+      // Cannot claim lease while WAIT_ASSETS
+      const claimBeforeA = await httpRequestJson(port, 'POST', '/jobs/claim-lease', {
+        headers: authHeaders,
+        body: { job_id: jobAId, profile_id: 'prof_f04_1' },
+      });
+      assert.equal(claimBeforeA.status, 409);
+      assert.equal(claimBeforeA.json.code, 'JOB_NOT_READY');
+
+      // Enqueue preupload_assets command and record structured uploadedAssets via POST /command-result
+      const enqPreupload = await httpRequestJson(port, 'POST', '/command', {
+        headers: authHeaders,
+        body: {
+          action: 'preupload_assets',
+          target_profile_id: 'prof_f04_1',
+          target_account_id: 'acct_f04_a',
+          target_project_id: 'flow_f04_a',
+          args: { files: [refA], projectId: 'flow_f04_a', accountId: 'acct_f04_a' },
+        },
+      });
+      assert.equal(enqPreupload.status, 200);
+      const preuploadCmdId = enqPreupload.json.command.command_id;
+
+      const cmdResA = await httpRequestJson(port, 'POST', '/command-result', {
+        headers: authHeaders,
+        body: {
+          command_id: preuploadCmdId,
+          profile_id: 'prof_f04_1',
+          status: 'SUCCEEDED',
+          result: {
+            ok: true,
+            uploadedAssets: [
+              {
+                filePath: refA,
+                filename: path.basename(refA),
+                asset_id: reqAssetA.asset_id,
+                asset_revision: reqAssetA.asset_revision,
+                sha256: shaA,
+                provider: 'google-flow',
+                account_id: 'acct_f04_a',
+                provider_project_id: 'flow_f04_a',
+                status: 'READY',
+                verification_level: 'dom_gallery_verified',
+                evidence_locator: 'dom://flow/flow_f04_a/uploads/bruno_f04_cmd_result.png',
+              },
+            ],
+          },
+        },
+      });
+      assert.equal(cmdResA.status, 200, `command-result failed: ${JSON.stringify(cmdResA.json)}`);
+      assert.equal(cmdResA.json.asset_uploads_recorded?.length, 1);
+      assert.equal(cmdResA.json.asset_uploads_recorded[0].status, 'READY');
+      assert.ok(
+        Array.isArray(cmdResA.json.refresh?.transitioned_job_ids) &&
+          cmdResA.json.refresh.transitioned_job_ids.includes(jobAId),
+        `Expected jobAId ${jobAId} transitioned to READY, got ${JSON.stringify(cmdResA.json.refresh)}`
+      );
+
+      const jobAAfter = await httpRequestJson(port, 'GET', `/jobs/${encodeURIComponent(jobAId)}`);
+      assert.equal(jobAAfter.json.job.status, 'READY');
+
+      // Full submit chain: claimLease -> requestSubmitGrant -> beginSubmit SUCCEEDS
+      const leaseA = await httpRequestJson(port, 'POST', '/jobs/claim-lease', {
+        headers: authHeaders,
+        body: { job_id: jobAId, profile_id: 'prof_f04_1' },
+      });
+      assert.equal(leaseA.status, 200, `claim-lease failed: ${JSON.stringify(leaseA.json)}`);
+      const grantA = await httpRequestJson(port, 'POST', '/jobs/submit-grant', {
+        headers: authHeaders,
+        body: {
+          job_id: jobAId,
+          profile_id: 'prof_f04_1',
+          lease_epoch: leaseA.json.lease_epoch,
+          project_id: 'proj_f04_a',
+          provider_project_id: 'flow_f04_a',
+        },
+      });
+      assert.equal(grantA.status, 200, `submit-grant failed: ${JSON.stringify(grantA.json)}`);
+      const beginA = await httpRequestJson(port, 'POST', '/jobs/begin-submit', {
+        headers: authHeaders,
+        body: {
+          job_id: jobAId,
+          profile_id: 'prof_f04_1',
+          lease_epoch: leaseA.json.lease_epoch,
+          submit_grant_id: grantA.json.submit_grant_id,
+        },
+      });
+      assert.equal(beginA.status, 200, `begin-submit failed: ${JSON.stringify(beginA.json)}`);
+      assert.equal(beginA.json.job.status, 'SUBMITTING');
+
+      // Path B: Separate POST /assets/upload-receipt -> asset_uploads READY -> WAIT_ASSETS -> READY -> lease -> grant -> begin-submit
+      const pushB = await httpRequestJson(port, 'POST', '/push', {
+        headers: authHeaders,
+        body: {
+          mode: 'image',
+          prompts: ['SHOT_002: Pips F04 preupload via direct /assets/upload-receipt'],
+          referenceImages: [[refB]],
+          projectId: 'proj_f04_b',
+          providerProjectId: 'flow_f04_b',
+          accountId: 'acct_f04_b',
+          idempotencyKey: 'idem_v311_f04_b',
+        },
+      });
+      assert.equal(pushB.status, 200);
+      const jobBId = pushB.json.jobIds[0];
+      const reqAssetB = pushB.json.requiredAssetsByShot[0][0];
+      assert.equal(reqAssetB.sha256, shaB);
+
+      const jobBBefore = await httpRequestJson(port, 'GET', `/jobs/${encodeURIComponent(jobBId)}`);
+      assert.equal(jobBBefore.json.job.status, 'WAIT_ASSETS');
+
+      const receiptRes = await httpRequestJson(port, 'POST', '/assets/upload-receipt', {
+        headers: authHeaders,
+        body: {
+          asset_id: reqAssetB.asset_id,
+          asset_revision: reqAssetB.asset_revision,
+          sha256: shaB,
+          account_id: 'acct_f04_b',
+          provider_project_id: 'flow_f04_b',
+          provider: 'google-flow',
+          status: 'READY',
+          provider_asset_id: 'prov_f04_asset_b',
+          verification_level: 'dom_gallery_verified',
+          evidence_locator: 'dom://flow/flow_f04_b/uploads/pips_f04_direct_receipt.png',
+        },
+      });
+      assert.equal(receiptRes.status, 200, `upload-receipt failed: ${JSON.stringify(receiptRes.json)}`);
+      assert.equal(receiptRes.json.recorded?.length, 1);
+      assert.equal(receiptRes.json.recorded[0].status, 'READY');
+      assert.ok(receiptRes.json.refresh.transitioned_job_ids.includes(jobBId));
+
+      const jobBAfter = await httpRequestJson(port, 'GET', `/jobs/${encodeURIComponent(jobBId)}`);
+      assert.equal(jobBAfter.json.job.status, 'READY');
+
+      const leaseB = await httpRequestJson(port, 'POST', '/jobs/claim-lease', {
+        headers: authHeaders,
+        body: { job_id: jobBId, profile_id: 'prof_f04_2' },
+      });
+      assert.equal(leaseB.status, 200);
+      const grantB = await httpRequestJson(port, 'POST', '/jobs/submit-grant', {
+        headers: authHeaders,
+        body: {
+          job_id: jobBId,
+          profile_id: 'prof_f04_2',
+          lease_epoch: leaseB.json.lease_epoch,
+          project_id: 'proj_f04_b',
+          provider_project_id: 'flow_f04_b',
+        },
+      });
+      assert.equal(grantB.status, 200);
+      const beginB = await httpRequestJson(port, 'POST', '/jobs/begin-submit', {
+        headers: authHeaders,
+        body: {
+          job_id: jobBId,
+          profile_id: 'prof_f04_2',
+          lease_epoch: leaseB.json.lease_epoch,
+          submit_grant_id: grantB.json.submit_grant_id,
+        },
+      });
+      assert.equal(beginB.status, 200);
+      assert.equal(beginB.json.job.status, 'SUBMITTING');
+    } finally {
+      await killChildAndWait(srv.child);
+    }
+  });
+
+  test('V311-F05: Isolated VM running real background.js processNext pauses fail-closed (BRIDGE_UNREACHABLE, providerSubmitCalls===0) when bridge is unreachable', async () => {
+    // Case A: Bridge completely unreachable on /jobs/claim-lease
+    let providerSubmitCallsA = 0;
+    const vmA = loadBackgroundVm({
+      initialTabs: [
+        { id: 501, url: 'https://flow.google.com/project/flow_f05_proj', status: 'complete', active: true, windowId: 1 },
+      ],
+      initialStorage: {
+        settings: {
+          bridgeEnabled: true,
+          bridgeUrl: 'http://127.0.0.1:1',
+          bridgeToken: 'tok_f05',
+          delaySeconds: 30,
+        },
+        queue: {
+          epoch: 55,
+          running: true,
+          status: 'running',
+          index: 0,
+          batchId: 'batch_f05_a',
+          tabId: 501,
+          projectId: 'proj_f05',
+          providerProjectId: 'flow_f05_proj',
+          accountId: 'acct_f05',
+          durableMode: true,
+          fromBridge: true,
+          mediaMode: 'video',
+          aspectRatio: '16:9',
+          items: [
+            {
+              label: 'SHOT_001',
+              prompt: 'Bruno walks across meadow, dialogue only, no background music',
+              status: 'pending',
+              jobId: 'job_f05_durable_a',
+              refs: [],
+            },
+          ],
+        },
+      },
+      fetchImpl: async () => {
+        throw new Error('connect ECONNREFUSED 127.0.0.1:1');
+      },
+      sendMessageImpl: async (_tabId, msg) => {
+        if (msg && msg.action === 'fillPrompt') providerSubmitCallsA += 1;
+        return { submitted: true };
+      },
+      onDebuggerCommand: (method, params) => {
+        if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed') {
+          providerSubmitCallsA += 1;
+        }
+      },
+    });
+
+    await vmA.exports.processNext(55);
+    const queueA = await vmA.exports.getQueue();
+    assert.equal(providerSubmitCallsA, 0, 'Extension MUST NOT call provider submit when bridge is unreachable');
+    assert.equal(vmA.state.debuggerAttachCalls.length, 0, 'Extension MUST abort before attaching debugger');
+    assert.equal(queueA.items[0].status, 'paused');
+    assert.equal(queueA.items[0].lastErrorCode, 'BRIDGE_UNREACHABLE');
+    assert.equal(queueA.running, false);
+    assert.equal(queueA.status, 'paused');
+
+    // Case B: Bridge reachable for /holds, /jobs/claim-lease & /jobs/submit-grant, then UNREACHABLE on /jobs/begin-submit
+    let providerSubmitCallsB = 0;
+    const vmB = loadBackgroundVm({
+      initialTabs: [
+        { id: 502, url: 'https://flow.google.com/project/flow_f05_proj_b', status: 'complete', active: true, windowId: 1 },
+      ],
+      initialStorage: {
+        settings: {
+          bridgeEnabled: true,
+          bridgeUrl: 'http://127.0.0.1:18765',
+          bridgeToken: 'tok_f05',
+          delaySeconds: 30,
+        },
+        queue: {
+          epoch: 56,
+          running: true,
+          status: 'running',
+          index: 0,
+          batchId: 'batch_f05_b',
+          tabId: 502,
+          projectId: 'proj_f05_b',
+          providerProjectId: 'flow_f05_proj_b',
+          accountId: 'acct_f05_b',
+          durableMode: true,
+          fromBridge: true,
+          mediaMode: 'video',
+          aspectRatio: '16:9',
+          items: [
+            {
+              label: 'SHOT_002',
+              prompt: 'Pips wave lanterns, dialogue only, no background music',
+              status: 'pending',
+              jobId: 'job_f05_durable_b',
+              refs: [],
+            },
+          ],
+        },
+      },
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes('/holds')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, holds: [] }) };
+        }
+        if (u.includes('/jobs/claim-lease')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, lease_epoch: 1 }) };
+        }
+        if (u.includes('/jobs/submit-grant')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, submit_grant_id: 'sg_f05_b' }) };
+        }
+        if (u.includes('/jobs/begin-submit')) {
+          throw new Error('connect ECONNREFUSED on /jobs/begin-submit');
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+      sendMessageImpl: async (_tabId, msg) => {
+        if (!msg) return { ok: true };
+        if (msg.action === 'locateComposer') return { ok: true, rect: { x: 100, y: 100 } };
+        if (msg.action === 'focusCheck') return { focused: true };
+        if (msg.action === 'measureResidue') return { residue: '' };
+        if (msg.action === 'verifyComposer') return { ok: true };
+        if (msg.action === 'locateSubmit') return { ok: true, rect: { x: 999, y: 999 } };
+        if (msg.action === 'fillPrompt') {
+          providerSubmitCallsB += 1;
+          return { submitted: true };
+        }
+        return { ok: true };
+      },
+      onDebuggerCommand: (method, params) => {
+        if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed' && params.x === 999 && params.y === 999) {
+          providerSubmitCallsB += 1;
+        }
+      },
+    });
+
+    await vmB.exports.processNext(56);
+    const queueB = await vmB.exports.getQueue();
+    assert.equal(providerSubmitCallsB, 0, 'Extension MUST NOT click Generate or fallback fillPrompt when /jobs/begin-submit is unreachable');
+    assert.equal(queueB.items[0].status, 'paused');
+    assert.equal(queueB.items[0].lastErrorCode, 'BRIDGE_UNREACHABLE');
+    assert.equal(queueB.running, false);
+    assert.equal(queueB.status, 'paused');
+  });
+
+  test('V311-F06: Mid-batch fault injection rolls back 100% atomically (0 partial batches & 0 partial jobs) and retry with same idempotencyKey commits 2/2 cleanly', () => {
+    const dir = makeTempDir('film-core-v311-f06-');
+    const dbPath = path.join(dir, 'f06_atomic.sqlite');
+    const corpusPath = path.join(dir, 'corpus.jsonl');
+
+    const probeScript = `
+      const bridge = require(${JSON.stringify(CANONICAL_BRIDGE)});
+      const { submitScenesBatch, getRuntime } = bridge;
+      const input = {
+        mode: 'image',
+        projectId: 'proj_f06',
+        providerProjectId: 'flow_f06',
+        accountId: 'acct_f06',
+        idempotencyKey: 'idem_v311_f06_atomic',
+        prompts: [
+          'SHOT_001: First atomic batch prompt',
+          'SHOT_002: Second atomic batch prompt',
+        ],
+      };
+
+      // 1. Fault right after job 1 of 2 inside the single atomic transaction (op index 6)
+      let faultCode = null;
+      try {
+        submitScenesBatch(input, { actor: 'qa_f06', simulateMidBatchErrorAt: 6 });
+      } catch (e) {
+        faultCode = e.code || e.message;
+      }
+
+      const { db } = getRuntime();
+      const batchesAfterFault = Number(db.queryOne('SELECT COUNT(*) AS cnt FROM batches').cnt);
+      const jobsAfterFault = Number(db.queryOne('SELECT COUNT(*) AS cnt FROM generation_jobs').cnt);
+
+      // 2. Retry with identical idempotencyKey succeeds cleanly with 2/2 jobs
+      const retryRes = submitScenesBatch(input, { actor: 'qa_f06' });
+      const batchesAfterRetry = Number(db.queryOne('SELECT COUNT(*) AS cnt FROM batches').cnt);
+      const jobsAfterRetry = Number(db.queryOne('SELECT COUNT(*) AS cnt FROM generation_jobs').cnt);
+
+      // 3. Re-calling with same key returns idempotent=true with all 2 jobIds
+      const dedupRes = submitScenesBatch(input, { actor: 'qa_f06' });
+
+      // 4. Incomplete legacy batch row (QUEUED with empty jobIds & 0 DB jobs) fails closed with 409 BATCH_INCOMPLETE_RECOVERY_REQUIRED
+      const nowIso = new Date().toISOString();
+      const partialInput = { ...input, idempotencyKey: 'idem_v311_f06_incomplete' };
+      const goodPayloadHash = db.queryOne('SELECT payload_hash FROM batches WHERE idempotency_key = ?', [input.idempotencyKey]).payload_hash;
+      db.run(
+        \`INSERT INTO batches (batch_id, project_id, provider_project_id, account_id, idempotency_key, payload_hash, mode, status, total_jobs, payload_json, created_at, updated_at)
+         VALUES ('b_corrupt_partial', 'proj_f06', 'flow_f06', 'acct_f06', ?, ?, 'image', 'QUEUED', 2, '{"jobIds":[]}', ?, ?)\`,
+        [partialInput.idempotencyKey, goodPayloadHash, nowIso, nowIso]
+      );
+      let incompleteErr = null;
+      try {
+        submitScenesBatch(partialInput, { actor: 'qa_f06' });
+      } catch (e) {
+        incompleteErr = { status: e.status, code: e.code };
+      }
+
+      console.log(JSON.stringify({
+        faultCode,
+        batchesAfterFault,
+        jobsAfterFault,
+        retryOk: retryRes.ok,
+        retryIdempotent: Boolean(retryRes.idempotent),
+        retryJobIdsCount: retryRes.jobIds.length,
+        batchesAfterRetry,
+        jobsAfterRetry,
+        dedupIdempotent: Boolean(dedupRes.idempotent),
+        dedupJobIdsCount: dedupRes.jobIds.length,
+        incompleteErr,
+      }));
+    `;
+
+    const stdout = execFileSync(process.execPath, ['-e', probeScript], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        FILM_CORE_DB_PATH: dbPath,
+        FLOW_CORPUS_PATH: corpusPath,
+        FLOW_PROJECTS_ROOT: dir,
+        FLOW_BRIDGE_PORT: '18906',
+      },
+    });
+    const out = JSON.parse(stdout.trim());
+    assert.ok(out.faultCode, 'Expected simulated mid-batch fault to throw');
+    assert.equal(out.batchesAfterFault, 0, 'Mid-batch fault MUST leave 0 partial batches rows');
+    assert.equal(out.jobsAfterFault, 0, 'Mid-batch fault MUST leave 0 partial generation_jobs rows');
+    assert.equal(out.retryOk, true);
+    assert.equal(out.retryIdempotent, false);
+    assert.equal(out.retryJobIdsCount, 2);
+    assert.equal(out.batchesAfterRetry, 1);
+    assert.equal(out.jobsAfterRetry, 2);
+    assert.equal(out.dedupIdempotent, true);
+    assert.equal(out.dedupJobIdsCount, 2);
+    assert.equal(out.incompleteErr?.status, 409);
+    assert.equal(out.incompleteErr?.code, 'BATCH_INCOMPLETE_RECOVERY_REQUIRED');
+  });
+
+  test('V311-F07: Modifying 1 byte of a reference PNG at the same path & re-pushing with same idempotencyKey MUST reject 409 IDEMPOTENCY_CONFLICT', async () => {
+    const dir = makeTempDir('film-core-v311-f07-');
+    const dbPath = path.join(dir, 'f07_idem.sqlite');
+    const corpusPath = path.join(dir, 'corpus.jsonl');
+    const port = await getFreePort();
+    const refPath = path.join(dir, 'bruno_mutable_ref.png');
+
+    const pngV1 = makeValidTestPngBuffer(8, 8, 0x41);
+    const pngV2 = makeValidTestPngBuffer(8, 8, 0x42);
+    fs.writeFileSync(refPath, pngV1);
+    const shaV1 = crypto.createHash('sha256').update(pngV1).digest('hex');
+    const shaV2 = crypto.createHash('sha256').update(pngV2).digest('hex');
+    assert.notEqual(shaV1, shaV2);
+
+    const srv = await spawnBridgeServer(MCPB_BRIDGE, {
+      port,
+      dbPath,
+      corpusPath,
+      projectsRoot: dir,
+    });
+
+    try {
+      const baseBody = {
+        mode: 'image',
+        prompts: ['SHOT_001: Bruno F07 byte-fingerprinted reference'],
+        referenceImages: [[refPath]],
+        projectId: 'proj_f07',
+        providerProjectId: 'flow_f07',
+        accountId: 'acct_f07',
+        idempotencyKey: 'idem_v311_f07_fixed',
+      };
+
+      // 1. Initial push succeeds with V1 sha256
+      const push1 = await httpRequestJson(port, 'POST', '/push', { body: baseBody });
+      assert.equal(push1.status, 200);
+      assert.equal(push1.json.requiredAssetsByShot[0][0].sha256, shaV1);
+      assert.equal(push1.json.requiredAssetsByShot[0][0].asset_revision, 1);
+
+      // 2. Modify PNG bytes at the EXACT SAME path & re-push with SAME idempotencyKey -> MUST reject 409 IDEMPOTENCY_CONFLICT!
+      fs.writeFileSync(refPath, pngV2);
+      const pushConflict = await httpRequestJson(port, 'POST', '/push', { body: baseBody });
+      assert.equal(
+        pushConflict.status,
+        409,
+        `Expected 409 IDEMPOTENCY_CONFLICT on modified ref bytes, got ${pushConflict.status}: ${JSON.stringify(pushConflict.json)}`
+      );
+      assert.equal(pushConflict.json.ok, false);
+      assert.equal(pushConflict.json.code, ERROR_CODES.IDEMPOTENCY_CONFLICT);
+
+      // 3. Intentional retake with NEW idempotencyKey succeeds with new shaV2 & asset_revision=2
+      const pushRetake = await httpRequestJson(port, 'POST', '/push', {
+        body: { ...baseBody, idempotencyKey: 'idem_v311_f07_retake_v2' },
+      });
+      assert.equal(pushRetake.status, 200);
+      assert.equal(pushRetake.json.requiredAssetsByShot[0][0].sha256, shaV2);
+      assert.equal(pushRetake.json.requiredAssetsByShot[0][0].asset_revision, 2);
+    } finally {
+      await killChildAndWait(srv.child);
+    }
+  });
+
+  test('V311-F08: Account max_concurrency=1 counts BOTH SUBMITTED & UNKNOWN across profiles until released by OUTPUT_READY or REVIEW_REQUIRED', () => {
+    const fx = createRuntimeFixture();
+    const t0 = Date.parse('2026-12-06T19:00:00Z');
+    fx.accountPolicy.upsertAccount({
+      account_id: 'acct_f08',
+      max_concurrency: 1,
+      min_spacing_sec: 0,
+      now: t0,
+    });
+
+    const jobA = fx.jobService.createJob({
+      project_id: 'ep_f08',
+      provider_project_id: 'flow_f08_a',
+      account_id: 'acct_f08',
+      shot_id: 'SHOT_001',
+      prompt: 'Shot A concurrency lock, no background music',
+      idempotency_key: 'idem_f08_a',
+      now: t0,
+    }).job;
+    const jobB = fx.jobService.createJob({
+      project_id: 'ep_f08',
+      provider_project_id: 'flow_f08_b',
+      account_id: 'acct_f08',
+      shot_id: 'SHOT_002',
+      prompt: 'Shot B waiting for slot, no background music',
+      idempotency_key: 'idem_f08_b',
+      now: t0,
+    }).job;
+
+    // 1. Move Job A to SUBMITTED -> Profile B MUST be blocked (RATE_LIMITED)
+    const leaseA = fx.jobService.claimLease({ job_id: jobA.job_id, profile_id: 'prof_A', now: t0 + 1000 });
+    assert.equal(leaseA.ok, true);
+    const grantA = fx.jobService.requestSubmitGrant({ job_id: jobA.job_id, profile_id: 'prof_A', lease_epoch: leaseA.lease_epoch, now: t0 + 2000 });
+    assert.equal(grantA.ok, true);
+    const beginA = fx.jobService.beginSubmit({ job_id: jobA.job_id, profile_id: 'prof_A', lease_epoch: leaseA.lease_epoch, submit_grant_id: grantA.submit_grant_id, now: t0 + 3000 });
+    assert.equal(beginA.ok, true);
+    const subA = fx.jobService.recordSubmitResult({
+      job_id: jobA.job_id,
+      lease_epoch: leaseA.lease_epoch,
+      outcome: 'SUBMITTED',
+      provider_operation_id: 'op_f08_sub_a',
+      now: t0 + 4000,
+    });
+    assert.equal(subA.ok, true);
+    assert.equal(subA.job.status, 'SUBMITTED');
+
+    const claimWhileSubmitted = fx.jobService.claimLease({ job_id: jobB.job_id, profile_id: 'prof_B', now: t0 + 5000 });
+    assert.equal(claimWhileSubmitted.ok, false, 'Job A in SUBMITTED MUST still hold account concurrency slot');
+    assert.equal(claimWhileSubmitted.code, ERROR_CODES.RATE_LIMITED);
+
+    // 2. Release Job A via OUTPUT_READY -> Profile B can now claim Job B
+    const doneA = fx.jobService.transitionJob({ job_id: jobA.job_id, to_state: 'OUTPUT_READY', now: t0 + 6000 });
+    assert.equal(doneA.ok, true);
+
+    const leaseB = fx.jobService.claimLease({ job_id: jobB.job_id, profile_id: 'prof_B', now: t0 + 7000 });
+    assert.equal(leaseB.ok, true);
+
+    // 3. Move Job B to UNKNOWN (timeout during SUBMITTING) -> Job C on Profile A MUST STILL be blocked!
+    const jobC = fx.jobService.createJob({
+      project_id: 'ep_f08',
+      provider_project_id: 'flow_f08_c',
+      account_id: 'acct_f08',
+      shot_id: 'SHOT_003',
+      prompt: 'Shot C blocked by UNKNOWN, no background music',
+      idempotency_key: 'idem_f08_c',
+      now: t0 + 7500,
+    }).job;
+
+    const grantB = fx.jobService.requestSubmitGrant({ job_id: jobB.job_id, profile_id: 'prof_B', lease_epoch: leaseB.lease_epoch, now: t0 + 8000 });
+    assert.equal(grantB.ok, true);
+    const beginB = fx.jobService.beginSubmit({ job_id: jobB.job_id, profile_id: 'prof_B', lease_epoch: leaseB.lease_epoch, submit_grant_id: grantB.submit_grant_id, now: t0 + 9000 });
+    assert.equal(beginB.ok, true);
+    const unkB = fx.jobService.recordSubmitResult({
+      job_id: jobB.job_id,
+      lease_epoch: leaseB.lease_epoch,
+      outcome: 'TIMEOUT',
+      now: t0 + 10_000,
+    });
+    assert.equal(unkB.ok, true);
+    assert.equal(unkB.job.status, 'UNKNOWN');
+
+    const claimWhileUnknown = fx.jobService.claimLease({ job_id: jobC.job_id, profile_id: 'prof_A', now: t0 + 11_000 });
+    assert.equal(claimWhileUnknown.ok, false, 'Job B in UNKNOWN MUST still hold account concurrency slot');
+    assert.equal(claimWhileUnknown.code, ERROR_CODES.RATE_LIMITED);
+
+    // 4. Reconcile Job B -> REVIEW_REQUIRED -> slot released -> Profile A claims Job C cleanly!
+    const recB = fx.reconcileService.reconcileUnknownJob({
+      job_id: jobB.job_id,
+      providerEvidence: [],
+      now: t0 + 12_000,
+    });
+    assert.equal(recB.resolution, 'REVIEW_REQUIRED');
+
+    const claimAfterRelease = fx.jobService.claimLease({ job_id: jobC.job_id, profile_id: 'prof_A', now: t0 + 13_000 });
+    assert.equal(claimAfterRelease.ok, true, 'Slot MUST be released once UNKNOWN moves to REVIEW_REQUIRED');
+  });
+
+  test('V311-F09: Credits-only ACTUAL preserves USD reservation exposure against hard cap AND live bridge requestSubmitGrant enforces budget hard-cap with real budget_reservation_id & HTTP 402', async () => {
+    // Part (a): Direct CostLedgerService credits-only ACTUAL exposure lock
+    const fx = createRuntimeFixture();
+    const ledger = new CostLedgerService(fx.db);
+    ledger.setBudgetPolicy({
+      project_id: 'proj_f09_unit',
+      episode_id: 'EP_F09',
+      currency: 'USD',
+      hard_cap_amount: 1.0,
+      unknown_exposure_estimate: 0.8,
+    });
+
+    const r1 = ledger.reserveForJob({
+      project_id: 'proj_f09_unit',
+      episode_id: 'EP_F09',
+      shot_id: 'SHOT_001',
+      idempotency_key: 'f09_unit_job1',
+      estimate_amount: 0.8,
+      currency: 'USD',
+      provider_credits_estimated: 5,
+      credit_unit: 'veo_credits',
+    });
+    assert.equal(r1.ok, true);
+
+    // Record credits-only ACTUAL (actual_amount: null, provider_credits_actual: 5) -> MUST NOT drop $0.80 exposure!
+    const actCreditsOnly = ledger.recordActualOrAdjustment({
+      idempotency_key: 'f09_unit_job1_credits_only',
+      adjustment_of_event_id: r1.cost_event.cost_event_id,
+      actual_amount: null,
+      currency: 'USD',
+      provider_credits_actual: 5,
+      credit_unit: 'veo_credits',
+      usage_source: 'provider_credit_counter',
+    });
+    assert.equal(actCreditsOnly.ok, true);
+    assert.equal(actCreditsOnly.cost_event.actual_amount, null);
+
+    // Job 2 reserve $0.80 ($0.80 + $0.80 > $1.00 cap) -> MUST FAIL BUDGET_EXCEEDED!
+    const r2 = ledger.reserveForJob({
+      project_id: 'proj_f09_unit',
+      episode_id: 'EP_F09',
+      shot_id: 'SHOT_002',
+      idempotency_key: 'f09_unit_job2',
+      estimate_amount: 0.8,
+      currency: 'USD',
+    });
+    assert.equal(r2.ok, false);
+    assert.equal(r2.code, ERROR_CODES.BUDGET_EXCEEDED);
+
+    const repUnit = ledger.getEpisodeCostReport({ project_id: 'proj_f09_unit', episode_id: 'EP_F09' });
+    assert.equal(repUnit.pending_estimates_by_currency.USD, 0.8);
+    assert.equal(repUnit.total_projected_by_currency.USD, 0.8);
+
+    // Part (b): Live mcpb/server/flow-bridge.js budget policy + requestSubmitGrant reservation & HTTP 402 enforcement
+    const dir = makeTempDir('film-core-v311-f09-live-');
+    const dbPath = path.join(dir, 'f09_live.sqlite');
+    const corpusPath = path.join(dir, 'corpus.jsonl');
+    const port = await getFreePort();
+    const token = 'v311_f09_token';
+    const authHeaders = { 'X-Studio-Bridge-Token': token };
+
+    const srv = await spawnBridgeServer(MCPB_BRIDGE, {
+      port,
+      dbPath,
+      corpusPath,
+      token,
+      projectsRoot: dir,
+    });
+
+    try {
+      const polRes = await httpRequestJson(port, 'POST', '/budget/policy', {
+        headers: authHeaders,
+        body: {
+          project_id: 'proj_f09_live',
+          episode_id: 'EP_F09',
+          currency: 'USD',
+          hard_cap_amount: 1.0,
+          unknown_exposure_estimate: 0.8,
+        },
+      });
+      assert.equal(polRes.status, 200, `POST /budget/policy failed: ${JSON.stringify(polRes.json)}`);
+
+      // Push 2 jobs on separate accounts sharing the same project+episode $1.00 hard cap
+      const push1 = await httpRequestJson(port, 'POST', '/push', {
+        headers: authHeaders,
+        body: {
+          mode: 'image',
+          projectId: 'proj_f09_live',
+          providerProjectId: 'flow_f09_live',
+          episodeId: 'EP_F09',
+          accountId: 'acct_f09_1',
+          idempotencyKey: 'idem_f09_live_1',
+          prompts: ['SHOT_001: Budget test job 1'],
+        },
+      });
+      assert.equal(push1.status, 200);
+      const job1Id = push1.json.jobIds[0];
+
+      const push2 = await httpRequestJson(port, 'POST', '/push', {
+        headers: authHeaders,
+        body: {
+          mode: 'image',
+          projectId: 'proj_f09_live',
+          providerProjectId: 'flow_f09_live',
+          episodeId: 'EP_F09',
+          accountId: 'acct_f09_2',
+          idempotencyKey: 'idem_f09_live_2',
+          prompts: ['SHOT_002: Budget test job 2'],
+        },
+      });
+      assert.equal(push2.status, 200);
+      const job2Id = push2.json.jobIds[0];
+
+      // Job 1 lease + requestSubmitGrant ($0.80) -> SUCCEEDS with real non-null budget_reservation_id!
+      const lease1 = await httpRequestJson(port, 'POST', '/jobs/claim-lease', {
+        headers: authHeaders,
+        body: { job_id: job1Id, profile_id: 'prof_f09_1' },
+      });
+      assert.equal(lease1.status, 200);
+
+      const grant1 = await httpRequestJson(port, 'POST', '/jobs/submit-grant', {
+        headers: authHeaders,
+        body: {
+          job_id: job1Id,
+          profile_id: 'prof_f09_1',
+          lease_epoch: lease1.json.lease_epoch,
+          project_id: 'proj_f09_live',
+          provider_project_id: 'flow_f09_live',
+          estimate_amount: 0.8,
+          currency: 'USD',
+        },
+      });
+      assert.equal(grant1.status, 200, `Expected grant1 200, got ${grant1.status}: ${JSON.stringify(grant1.json)}`);
+      assert.ok(grant1.json.budget_reservation_id, 'Expected non-null budget_reservation_id on SubmitGrant');
+      assert.equal(grant1.json.grant.budget_reservation_id, grant1.json.budget_reservation_id);
+      const grant1Schema = validateV31Contract('SubmitGrant', grant1.json.grant);
+      assert.equal(grant1Schema.ok, true, `SubmitGrant schema errors: ${grant1Schema.errors.join('; ')}`);
+
+      // Job 2 lease + requestSubmitGrant ($0.80) -> MUST FAIL CLOSED with HTTP 402 BUDGET_EXCEEDED!
+      const lease2 = await httpRequestJson(port, 'POST', '/jobs/claim-lease', {
+        headers: authHeaders,
+        body: { job_id: job2Id, profile_id: 'prof_f09_2' },
+      });
+      assert.equal(lease2.status, 200);
+
+      const grant2 = await httpRequestJson(port, 'POST', '/jobs/submit-grant', {
+        headers: authHeaders,
+        body: {
+          job_id: job2Id,
+          profile_id: 'prof_f09_2',
+          lease_epoch: lease2.json.lease_epoch,
+          project_id: 'proj_f09_live',
+          provider_project_id: 'flow_f09_live',
+          estimate_amount: 0.8,
+          currency: 'USD',
+        },
+      });
+      assert.equal(grant2.status, 402, `Expected HTTP 402 BUDGET_EXCEEDED on grant2, got ${grant2.status}: ${JSON.stringify(grant2.json)}`);
+      assert.equal(grant2.json.ok, false);
+      assert.equal(grant2.json.code, ERROR_CODES.BUDGET_EXCEEDED);
+
+      // GET /budget/report confirms projected exposure remains $0.80
+      const repLive = await httpRequestJson(port, 'GET', '/budget/report?projectId=proj_f09_live&episodeId=EP_F09', {
+        headers: authHeaders,
+      });
+      assert.equal(repLive.status, 200);
+      assert.equal(repLive.json.total_projected_by_currency.USD, 0.8);
+    } finally {
+      await killChildAndWait(srv.child);
+    }
+  });
+});
+
+describe('V3.1.1 Round 2 Red-Team Regression Locks — Runtime, Bridge & Extension (MAJ-01, MAJ-02, MIN-03..04)', () => {
+  test('V311-R1-MAJ01: Unconfigured currency bypass -> 409 BUDGET_CURRENCY_POLICY_MISMATCH, null/cross job reservation -> RESERVATION_JOB_MISMATCH, ACTUAL-closed -> RESERVATION_ALREADY_CLOSED, bound -> RESERVATION_ALREADY_BOUND', async () => {
+    // 1. Live bridge: USD-capped project rejects unconfigured currency "EUR" with 409 BUDGET_CURRENCY_POLICY_MISMATCH
+    const dir = makeTempDir('film-core-v311-r1-maj01-');
+    const dbPath = path.join(dir, 'r1_maj01.sqlite');
+    const corpusPath = path.join(dir, 'corpus.jsonl');
+    const port = await getFreePort();
+    const token = 'r1_maj01_token';
+    const authHeaders = { 'X-Studio-Bridge-Token': token };
+
+    const srv = await spawnBridgeServer(MCPB_BRIDGE, {
+      port,
+      dbPath,
+      corpusPath,
+      token,
+      projectsRoot: dir,
+    });
+    try {
+      const polRes = await httpRequestJson(port, 'POST', '/budget/policy', {
+        headers: authHeaders,
+        body: {
+          project_id: 'proj_r1_maj01',
+          episode_id: 'EP_R1_MAJ01',
+          currency: 'USD',
+          hard_cap_amount: 1.0,
+          unknown_exposure_estimate: 0.8,
+        },
+      });
+      assert.equal(polRes.status, 200);
+
+      const pushRes = await httpRequestJson(port, 'POST', '/push', {
+        headers: authHeaders,
+        body: {
+          mode: 'image',
+          projectId: 'proj_r1_maj01',
+          providerProjectId: 'flow_r1_maj01',
+          episodeId: 'EP_R1_MAJ01',
+          accountId: 'acct_r1_maj01',
+          idempotencyKey: 'idem_r1_maj01_eur',
+          prompts: ['SHOT_001: EUR currency bypass attempt on USD cap'],
+        },
+      });
+      assert.equal(pushRes.status, 200);
+      const liveJobId = pushRes.json.jobIds[0];
+
+      const leaseLive = await httpRequestJson(port, 'POST', '/jobs/claim-lease', {
+        headers: authHeaders,
+        body: { job_id: liveJobId, profile_id: 'prof_r1_m01' },
+      });
+      assert.equal(leaseLive.status, 200);
+
+      const eurGrant = await httpRequestJson(port, 'POST', '/jobs/submit-grant', {
+        headers: authHeaders,
+        body: {
+          job_id: liveJobId,
+          profile_id: 'prof_r1_m01',
+          lease_epoch: leaseLive.json.lease_epoch,
+          project_id: 'proj_r1_maj01',
+          provider_project_id: 'flow_r1_maj01',
+          estimate_amount: 0.1,
+          currency: 'EUR',
+        },
+      });
+      assert.equal(eurGrant.status, 409, `Expected 409 BUDGET_CURRENCY_POLICY_MISMATCH, got ${eurGrant.status}: ${JSON.stringify(eurGrant.json)}`);
+      assert.equal(eurGrant.json.ok, false);
+      assert.equal(eurGrant.json.code, 'BUDGET_CURRENCY_POLICY_MISMATCH');
+    } finally {
+      await killChildAndWait(srv.child);
+    }
+
+    // 2. Direct JobService + CostLedgerService reservation binding & closure checks
+    const fx = createRuntimeFixture();
+    const costLedger = new CostLedgerService(fx.db);
+    const jobSvc = new JobService(fx.db, {
+      accountPolicy: fx.accountPolicy,
+      assetService: fx.assetService,
+      costLedger,
+    });
+    const t0 = Date.parse('2026-12-06T20:00:00Z');
+    fx.accountPolicy.upsertAccount({ account_id: 'acct_r1_resv', max_concurrency: 5, min_spacing_sec: 0, now: t0 });
+    costLedger.setBudgetPolicy({
+      project_id: 'proj_r1_resv',
+      episode_id: 'EP_R1_RESV',
+      currency: 'USD',
+      hard_cap_amount: 5.0,
+      unknown_exposure_estimate: 0.5,
+      now: t0,
+    });
+
+    const job1 = jobSvc.createJob({
+      project_id: 'proj_r1_resv',
+      provider_project_id: 'flow_r1_resv',
+      episode_id: 'EP_R1_RESV',
+      account_id: 'acct_r1_resv',
+      shot_id: 'SHOT_001',
+      prompt: 'Job 1 reservation guard, no background music',
+      idempotency_key: 'idem_r1_resv_j1',
+      now: t0,
+    }).job;
+    const job2 = jobSvc.createJob({
+      project_id: 'proj_r1_resv',
+      provider_project_id: 'flow_r1_resv',
+      episode_id: 'EP_R1_RESV',
+      account_id: 'acct_r1_resv',
+      shot_id: 'SHOT_002',
+      prompt: 'Job 2 reservation guard, no background music',
+      idempotency_key: 'idem_r1_resv_j2',
+      now: t0,
+    }).job;
+
+    const l1 = jobSvc.claimLease({ job_id: job1.job_id, profile_id: 'prof_1', now: t0 + 1000 });
+    const l2 = jobSvc.claimLease({ job_id: job2.job_id, profile_id: 'prof_2', now: t0 + 1000 });
+    assert.equal(l1.ok, true);
+    assert.equal(l2.ok, true);
+
+    // (a) Reusing job_id: null reservation -> RESERVATION_JOB_MISMATCH
+    const nullJobResv = costLedger.reserveForJob({
+      project_id: 'proj_r1_resv',
+      episode_id: 'EP_R1_RESV',
+      job_id: null,
+      idempotency_key: 'resv_null_job_id',
+      estimate_amount: 0.5,
+      currency: 'USD',
+      now: t0 + 1500,
+    });
+    assert.equal(nullJobResv.ok, true);
+    const grantNullJob = jobSvc.requestSubmitGrant({
+      job_id: job1.job_id,
+      profile_id: 'prof_1',
+      lease_epoch: l1.lease_epoch,
+      budget_reservation_id: nullJobResv.cost_event.cost_event_id,
+      now: t0 + 2000,
+    });
+    assert.equal(grantNullJob.ok, false);
+    assert.equal(grantNullJob.status, 409);
+    assert.equal(grantNullJob.code, 'RESERVATION_JOB_MISMATCH');
+
+    // (b) Reusing ACTUAL-closed reservation -> RESERVATION_ALREADY_CLOSED
+    const closedResv = costLedger.reserveForJob({
+      project_id: 'proj_r1_resv',
+      episode_id: 'EP_R1_RESV',
+      job_id: job1.job_id,
+      idempotency_key: 'resv_for_actual_close',
+      estimate_amount: 0.5,
+      currency: 'USD',
+      now: t0 + 2500,
+    });
+    assert.equal(closedResv.ok, true);
+    const actClose = costLedger.recordActualOrAdjustment({
+      idempotency_key: 'act_close_r1_m01',
+      adjustment_of_event_id: closedResv.cost_event.cost_event_id,
+      actual_amount: 0.5,
+      currency: 'USD',
+      now: t0 + 2600,
+    });
+    assert.equal(actClose.ok, true);
+
+    const grantClosed = jobSvc.requestSubmitGrant({
+      job_id: job1.job_id,
+      profile_id: 'prof_1',
+      lease_epoch: l1.lease_epoch,
+      budget_reservation_id: closedResv.cost_event.cost_event_id,
+      now: t0 + 3000,
+    });
+    assert.equal(grantClosed.ok, false);
+    assert.equal(grantClosed.status, 409);
+    assert.equal(grantClosed.code, 'RESERVATION_ALREADY_CLOSED');
+
+    // (c) Reusing bound reservation across jobs -> RESERVATION_JOB_MISMATCH & RESERVATION_ALREADY_BOUND
+    const validResvJ1 = costLedger.reserveForJob({
+      project_id: 'proj_r1_resv',
+      episode_id: 'EP_R1_RESV',
+      job_id: job1.job_id,
+      idempotency_key: 'resv_valid_j1_bind',
+      estimate_amount: 0.5,
+      currency: 'USD',
+      now: t0 + 3500,
+    });
+    assert.equal(validResvJ1.ok, true);
+    const grantJ1Ok = jobSvc.requestSubmitGrant({
+      job_id: job1.job_id,
+      profile_id: 'prof_1',
+      lease_epoch: l1.lease_epoch,
+      budget_reservation_id: validResvJ1.cost_event.cost_event_id,
+      now: t0 + 3600,
+    });
+    assert.equal(grantJ1Ok.ok, true);
+    assert.equal(grantJ1Ok.budget_reservation_id, validResvJ1.cost_event.cost_event_id);
+
+    // Passing job1's bound reservation to job2 -> RESERVATION_JOB_MISMATCH
+    const grantCrossJob = jobSvc.requestSubmitGrant({
+      job_id: job2.job_id,
+      profile_id: 'prof_2',
+      lease_epoch: l2.lease_epoch,
+      budget_reservation_id: validResvJ1.cost_event.cost_event_id,
+      now: t0 + 3700,
+    });
+    assert.equal(grantCrossJob.ok, false);
+    assert.equal(grantCrossJob.code, 'RESERVATION_JOB_MISMATCH');
+
+    // Reservation matching job2's job_id that is ALREADY bound on another job's SUBMIT_GRANT_ISSUED -> RESERVATION_ALREADY_BOUND
+    const boundElsewhereResv = costLedger.reserveForJob({
+      project_id: 'proj_r1_resv',
+      episode_id: 'EP_R1_RESV',
+      job_id: job2.job_id,
+      idempotency_key: 'resv_already_bound_elsewhere',
+      estimate_amount: 0.5,
+      currency: 'USD',
+      now: t0 + 3800,
+    });
+    assert.equal(boundElsewhereResv.ok, true);
+    const evBind = fx.db.buildLogEventOp({
+      event_type: 'SUBMIT_GRANT_ISSUED',
+      entity_type: 'job',
+      entity_id: job1.job_id,
+      to_state: 'LEASED',
+      actor: 'prof_1',
+      reason: 'simulate_already_bound_grant',
+      payload: { budget_reservation_id: boundElsewhereResv.cost_event.cost_event_id },
+      now: t0 + 3850,
+    });
+    assert.equal(fx.db.tx([evBind.op]).ok, true);
+
+    const grantAlreadyBound = jobSvc.requestSubmitGrant({
+      job_id: job2.job_id,
+      profile_id: 'prof_2',
+      lease_epoch: l2.lease_epoch,
+      budget_reservation_id: boundElsewhereResv.cost_event.cost_event_id,
+      now: t0 + 3900,
+    });
+    assert.equal(grantAlreadyBound.ok, false);
+    assert.equal(grantAlreadyBound.status, 409);
+    assert.equal(grantAlreadyBound.code, 'RESERVATION_ALREADY_BOUND');
+  });
+
+  test('V311-R1-MAJ02: Legacy /command-result ready[] without evidence rejects VERIFICATION_EVIDENCE_REQUIRED (stays WAIT_ASSETS) while real evidence transitions READY; MIN-03 CREATED batch -> 409; MIN-04 remote submit_job enforces fail-closed lease/grant/begin-submit', async () => {
+    // 1. MAJ-02 on live mcpb/server/flow-bridge.js
+    const dir = makeTempDir('film-core-v311-r1-maj02-');
+    const dbPath = path.join(dir, 'r1_maj02.sqlite');
+    const corpusPath = path.join(dir, 'corpus.jsonl');
+    const port = await getFreePort();
+    const token = 'r1_maj02_token';
+    const authHeaders = { 'X-Studio-Bridge-Token': token };
+
+    const pngB = path.join(dir, 'ref_r1_maj02.png');
+    fs.writeFileSync(pngB, makeValidTestPngBuffer(8, 8, 0x63));
+
+    const srv = await spawnBridgeServer(MCPB_BRIDGE, {
+      port,
+      dbPath,
+      corpusPath,
+      token,
+      projectsRoot: dir,
+    });
+    try {
+      const pushRes = await httpRequestJson(port, 'POST', '/push', {
+        headers: authHeaders,
+        body: {
+          mode: 'image',
+          prompts: ['SHOT_001: MAJ-02 legacy ready[] zero-evidence rejection test'],
+          referenceImages: [[pngB]],
+          projectId: 'proj_r1_m02',
+          providerProjectId: 'flow_r1_m02',
+          accountId: 'acct_r1_m02',
+          idempotencyKey: 'idem_r1_m02_wait',
+        },
+      });
+      assert.equal(pushRes.status, 200);
+      const jobId = pushRes.json.jobIds[0];
+
+      const cmd1 = await httpRequestJson(port, 'POST', '/command', {
+        headers: authHeaders,
+        body: {
+          action: 'preupload_assets',
+          target_profile_id: 'prof_m02',
+          target_account_id: 'acct_r1_m02',
+          target_project_id: 'flow_r1_m02',
+          args: { files: [pngB], projectId: 'flow_r1_m02', accountId: 'acct_r1_m02' },
+        },
+      });
+      assert.equal(cmd1.status, 200);
+
+      // Legacy result.ready: [pngB] with ZERO evidence -> VERIFICATION_EVIDENCE_REQUIRED, job MUST stay WAIT_ASSETS!
+      const noEvRes = await httpRequestJson(port, 'POST', '/command-result', {
+        headers: authHeaders,
+        body: {
+          command_id: cmd1.json.command.command_id,
+          profile_id: 'prof_m02',
+          status: 'SUCCEEDED',
+          result: { ok: true, ready: [pngB] },
+        },
+      });
+      assert.equal(noEvRes.status, 200);
+      assert.equal(noEvRes.json.asset_uploads_recorded?.length || 0, 0);
+      assert.ok(
+        Array.isArray(noEvRes.json.asset_upload_errors) &&
+          noEvRes.json.asset_upload_errors.some((e) => e.code === 'VERIFICATION_EVIDENCE_REQUIRED'),
+        `Expected VERIFICATION_EVIDENCE_REQUIRED, got ${JSON.stringify(noEvRes.json)}`
+      );
+
+      const jobStillWaiting = await httpRequestJson(port, 'GET', `/jobs/${encodeURIComponent(jobId)}`);
+      assert.equal(jobStillWaiting.json.job.status, 'WAIT_ASSETS');
+
+      // Now submit legacy result.ready: [pngB] WITH real evidence_ref -> transitions WAIT_ASSETS -> READY!
+      const cmd2 = await httpRequestJson(port, 'POST', '/command', {
+        headers: authHeaders,
+        body: {
+          action: 'preupload_assets',
+          target_profile_id: 'prof_m02',
+          target_account_id: 'acct_r1_m02',
+          target_project_id: 'flow_r1_m02',
+          args: { files: [pngB], projectId: 'flow_r1_m02', accountId: 'acct_r1_m02' },
+        },
+      });
+      assert.equal(cmd2.status, 200);
+
+      const withEvRes = await httpRequestJson(port, 'POST', '/command-result', {
+        headers: authHeaders,
+        body: {
+          command_id: cmd2.json.command.command_id,
+          profile_id: 'prof_m02',
+          status: 'SUCCEEDED',
+          evidence_ref: 'dom://flow/flow_r1_m02/gallery/verified-ref-001',
+          result: { ok: true, ready: [pngB] },
+        },
+      });
+      assert.equal(withEvRes.status, 200);
+      assert.equal(withEvRes.json.asset_uploads_recorded?.length, 1);
+      assert.equal(withEvRes.json.asset_uploads_recorded[0].status, 'READY');
+      assert.ok(withEvRes.json.refresh?.transitioned_job_ids?.includes(jobId));
+
+      const jobNowReady = await httpRequestJson(port, 'GET', `/jobs/${encodeURIComponent(jobId)}`);
+      assert.equal(jobNowReady.json.job.status, 'READY');
+    } finally {
+      await killChildAndWait(srv.child);
+    }
+
+    // 2. MIN-03: CREATED incomplete batch row -> 409 BATCH_INCOMPLETE_RECOVERY_REQUIRED
+    const min03Dir = makeTempDir('film-core-v311-r1-min03-');
+    const min03Script = `
+      const bridge = require(${JSON.stringify(CANONICAL_BRIDGE)});
+      const { submitScenesBatch, getRuntime } = bridge;
+      const baseInput = {
+        mode: 'image',
+        projectId: 'proj_min03',
+        providerProjectId: 'flow_min03',
+        accountId: 'acct_min03',
+        idempotencyKey: 'idem_min03_seed',
+        prompts: ['SHOT_001: Seed', 'SHOT_002: Seed'],
+      };
+      submitScenesBatch(baseInput, { actor: 'qa_min03' });
+      const { db } = getRuntime();
+      const goodHash = db.queryOne('SELECT payload_hash FROM batches WHERE idempotency_key = ?', [baseInput.idempotencyKey]).payload_hash;
+      const nowIso = new Date().toISOString();
+      const createdKey = 'idem_min03_created_incomplete';
+      db.run(
+        \`INSERT INTO batches (batch_id, project_id, provider_project_id, account_id, idempotency_key, payload_hash, mode, status, total_jobs, payload_json, created_at, updated_at)
+         VALUES ('b_min03_created', 'proj_min03', 'flow_min03', 'acct_min03', ?, ?, 'image', 'CREATED', 2, '{"jobIds":[]}', ?, ?)\`,
+        [createdKey, goodHash, nowIso, nowIso]
+      );
+      let errOut = null;
+      try {
+        submitScenesBatch({ ...baseInput, idempotencyKey: createdKey }, { actor: 'qa_min03' });
+      } catch (e) {
+        errOut = { status: e.status, code: e.code };
+      }
+      console.log(JSON.stringify(errOut));
+    `;
+    const min03Stdout = execFileSync(process.execPath, ['-e', min03Script], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        FILM_CORE_DB_PATH: path.join(min03Dir, 'min03.sqlite'),
+        FLOW_CORPUS_PATH: path.join(min03Dir, 'corpus.jsonl'),
+        FLOW_PROJECTS_ROOT: min03Dir,
+        FLOW_BRIDGE_PORT: '18913',
+      },
+    });
+    const min03Err = JSON.parse(min03Stdout.trim());
+    assert.equal(min03Err.status, 409);
+    assert.equal(min03Err.code, 'BATCH_INCOMPLETE_RECOVERY_REQUIRED');
+
+    // 3. MIN-04: VM remote submit_job with jobId enforces claim-lease -> submit-grant -> begin-submit fail-closed (0 clicks when bridge unreachable/denied)
+    const runMin04Scenario = async (scenario) => {
+      let delivered = false;
+      let providerClicks = 0;
+      const lifecycleCalls = [];
+      const cmdResults = [];
+
+      const vmBg = loadBackgroundVm({
+        initialTabs: [
+          { id: 701, url: 'https://flow.google.com/project/flow_min04', status: 'complete', active: true, windowId: 1 },
+        ],
+        initialStorage: {
+          settings: { bridgeEnabled: true, bridgeUrl: 'http://127.0.0.1:18765', bridgeToken: 'tok_min04' },
+        },
+        fetchImpl: async (url, opts) => {
+          const u = String(url);
+          if (u.includes('/pending')) {
+            if (!delivered) {
+              delivered = true;
+              return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                  empty: true,
+                  command: {
+                    id: `cmd_min04_${scenario}`,
+                    command_id: `cmd_min04_${scenario}`,
+                    action: 'submit_job',
+                    target_project_id: 'flow_min04',
+                    target_account_id: 'acct_min04',
+                    args: {
+                      jobId: `job_min04_${scenario}`,
+                      projectId: 'flow_min04',
+                      internalProjectId: 'proj_min04',
+                      accountId: 'acct_min04',
+                      mode: 'video',
+                      prompt: 'Bruno checks lantern, dialogue only, no background music',
+                    },
+                  },
+                }),
+              };
+            }
+            return { ok: true, status: 200, json: async () => ({ empty: true }) };
+          }
+          if (u.includes('/holds')) {
+            return { ok: true, status: 200, json: async () => ({ ok: true, holds: [] }) };
+          }
+          if (u.includes('/jobs/claim-lease')) {
+            lifecycleCalls.push('claim-lease');
+            if (scenario === 'unreachable_lease') throw new Error('ECONNREFUSED claim-lease');
+            return { ok: true, status: 200, json: async () => ({ ok: true, lease_epoch: 1 }) };
+          }
+          if (u.includes('/jobs/submit-grant')) {
+            lifecycleCalls.push('submit-grant');
+            if (scenario === 'denied_grant') {
+              return { ok: false, status: 402, json: async () => ({ ok: false, code: 'BUDGET_EXCEEDED', error: 'cap reached' }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true, submit_grant_id: 'sg_min04_1' }) };
+          }
+          if (u.includes('/jobs/begin-submit')) {
+            lifecycleCalls.push('begin-submit');
+            if (scenario === 'unreachable_begin') throw new Error('ECONNREFUSED begin-submit');
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          }
+          if (u.includes('/jobs/submit-result')) {
+            lifecycleCalls.push('submit-result');
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          }
+          if (u.includes('/command-result')) {
+            cmdResults.push(JSON.parse(opts.body));
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          }
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        },
+        sendMessageImpl: async (_tabId, msg) => {
+          if (!msg) return { ok: true };
+          if (msg.action === 'locateComposer') return { ok: true, rect: { x: 100, y: 100 } };
+          if (msg.action === 'focusCheck') return { focused: true };
+          if (msg.action === 'measureResidue') return { residue: '' };
+          if (msg.action === 'verifyComposer') return { ok: true };
+          if (msg.action === 'locateSubmit') return { ok: true, rect: { x: 888, y: 888 } };
+          if (msg.action === 'composerStatus') return { text: '' };
+          if (msg.action === 'inspectComposerAttachments') return { alerts: [] };
+          if (msg.action === 'fillPrompt') {
+            providerClicks += 1;
+            return { submitted: true };
+          }
+          return { ok: true };
+        },
+        onDebuggerCommand: (method, params) => {
+          if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed' && params.x === 888 && params.y === 888) {
+            providerClicks += 1;
+          }
+        },
+      });
+
+      await vmBg.exports.pullFromBridge(true);
+      return {
+        providerClicks,
+        lifecycleCalls,
+        cmdResult: cmdResults.find((r) => (r.command_id || r.commandId) === `cmd_min04_${scenario}`) || null,
+      };
+    };
+
+    const sUnreachLease = await runMin04Scenario('unreachable_lease');
+    assert.equal(sUnreachLease.providerClicks, 0);
+    assert.deepEqual(sUnreachLease.lifecycleCalls, ['claim-lease']);
+    assert.equal(sUnreachLease.cmdResult?.status, 'FAILED');
+    assert.equal(sUnreachLease.cmdResult?.error_code, 'BRIDGE_UNREACHABLE');
+
+    const sDeniedGrant = await runMin04Scenario('denied_grant');
+    assert.equal(sDeniedGrant.providerClicks, 0);
+    assert.deepEqual(sDeniedGrant.lifecycleCalls, ['claim-lease', 'submit-grant']);
+    assert.equal(sDeniedGrant.cmdResult?.status, 'FAILED');
+    assert.equal(sDeniedGrant.cmdResult?.error_code, 'BUDGET_EXCEEDED');
+
+    const sUnreachBegin = await runMin04Scenario('unreachable_begin');
+    assert.equal(sUnreachBegin.providerClicks, 0);
+    assert.deepEqual(sUnreachBegin.lifecycleCalls, ['claim-lease', 'submit-grant', 'begin-submit']);
+    assert.equal(sUnreachBegin.cmdResult?.status, 'FAILED');
+    assert.equal(sUnreachBegin.cmdResult?.error_code, 'BRIDGE_UNREACHABLE');
+
+    const sHappy = await runMin04Scenario('happy');
+    assert.equal(sHappy.providerClicks, 1);
+    assert.deepEqual(sHappy.lifecycleCalls, ['claim-lease', 'submit-grant', 'begin-submit', 'submit-result']);
+    assert.equal(sHappy.cmdResult?.status, 'SUCCEEDED');
   });
 });

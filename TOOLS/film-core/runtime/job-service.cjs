@@ -25,8 +25,10 @@ const {
   toIso,
   toMs,
 } = require('./db.cjs');
+const { ACTIVE_CONCURRENCY_STATES } = require('./account-policy.cjs');
 
 const VALID_JOB_STATE_SET = Object.freeze(new Set(JOB_STATES));
+const ACTIVE_CONCURRENCY_STATES_SQL = ACTIVE_CONCURRENCY_STATES.map((s) => `'${s}'`).join(', ');
 
 function safeJsonParse(str, fallback = null) {
   if (str == null || str === '') return fallback;
@@ -94,12 +96,36 @@ function hydrateJob(row) {
 }
 
 class JobService {
-  constructor(db, accountPolicy, assetService = null) {
+  constructor(db, accountPolicyOrOpts, assetService = null, costLedger = null) {
     if (!db) throw new Error('JobService requires FilmCoreDb instance');
-    if (!accountPolicy) throw new Error('JobService requires AccountPolicyService instance');
+    let resolvedAccountPolicy = accountPolicyOrOpts;
+    let resolvedAssetService = assetService;
+    let resolvedCostLedger = costLedger;
+
+    if (
+      accountPolicyOrOpts &&
+      typeof accountPolicyOrOpts === 'object' &&
+      typeof accountPolicyOrOpts.checkAdmission !== 'function' &&
+      accountPolicyOrOpts.accountPolicy
+    ) {
+      resolvedAccountPolicy = accountPolicyOrOpts.accountPolicy;
+      resolvedAssetService = accountPolicyOrOpts.assetService ?? assetService ?? null;
+      resolvedCostLedger = accountPolicyOrOpts.costLedger ?? costLedger ?? null;
+    } else if (
+      assetService &&
+      typeof assetService === 'object' &&
+      typeof assetService.verifyBatchReadiness !== 'function' &&
+      ('assetService' in assetService || 'costLedger' in assetService)
+    ) {
+      resolvedAssetService = assetService.assetService ?? null;
+      resolvedCostLedger = assetService.costLedger ?? costLedger ?? null;
+    }
+
+    if (!resolvedAccountPolicy) throw new Error('JobService requires AccountPolicyService instance');
     this.db = db;
-    this.accountPolicy = accountPolicy;
-    this.assetService = assetService;
+    this.accountPolicy = resolvedAccountPolicy;
+    this.assetService = resolvedAssetService;
+    this.costLedger = resolvedCostLedger;
   }
 
   getJob(job_id) {
@@ -138,7 +164,11 @@ class JobService {
     return rows.map(hydrateJob);
   }
 
-  createJob(spec) {
+  /**
+   * Build the SQLite ops for creating a single generation_job so both `createJob` and
+   * `submitScenesBatch` (F06 single atomic batch+jobs transaction) share 100% identical logic.
+   */
+  prepareCreateJobOps(spec, { includeEnsureOps = false } = {}) {
     if (!spec || typeof spec !== 'object') {
       return { ok: false, status: 400, code: 'INVALID_JOB_SPEC', message: 'Job spec object is required' };
     }
@@ -208,7 +238,12 @@ class JobService {
           ok: true,
           idempotent: true,
           created: false,
+          job_id: existing.job_id,
+          idempotency_key: idempotencyKey,
+          payload_hash: payloadHash,
           job: existing,
+          ops: [],
+          event_ids: [],
         };
       }
       return {
@@ -288,9 +323,12 @@ class JobService {
       now: nowIso,
     });
 
-    const ops = [
-      this.db.buildEnsureAccountOp(accountId, nowIso),
-      this.db.buildEnsureProjectOp(projectId, providerProjectId, accountId, episodeId, nowIso),
+    const ops = [];
+    if (includeEnsureOps) {
+      ops.push(this.db.buildEnsureAccountOp(accountId, nowIso));
+      ops.push(this.db.buildEnsureProjectOp(projectId, providerProjectId, accountId, episodeId, nowIso));
+    }
+    ops.push(
       {
         mode: 'run',
         sql: `
@@ -330,11 +368,33 @@ class JobService {
         ],
       },
       evCreate.op,
-      evReady.op,
+      evReady.op
+    );
+
+    return {
+      ok: true,
+      idempotent: false,
+      created: true,
+      job_id: jobId,
+      idempotency_key: idempotencyKey,
+      payload_hash: payloadHash,
+      target_status: targetStatus,
+      asset_readiness: assetReadiness,
+      event_ids: [evCreate.event_id, evReady.event_id],
+      ops,
+    };
+  }
+
+  createJob(spec) {
+    const prep = this.prepareCreateJobOps(spec, { includeEnsureOps: true });
+    if (!prep.ok || prep.idempotent) return prep;
+
+    const ops = [
+      ...prep.ops,
       {
         mode: 'one',
         sql: 'SELECT * FROM generation_jobs WHERE job_id = ?',
-        params: [jobId],
+        params: [prep.job_id],
       },
     ];
 
@@ -342,9 +402,9 @@ class JobService {
     if (!txRes.ok) {
       // Handle simultaneous concurrent createJob with identical idempotency_key (RT-04)
       if (txRes.code === 'UNIQUE_CONSTRAINT_VIOLATION') {
-        const raced = this.getJobByIdempotencyKey(idempotencyKey);
+        const raced = this.getJobByIdempotencyKey(prep.idempotency_key);
         if (raced) {
-          if (raced.payload_hash === payloadHash) {
+          if (raced.payload_hash === prep.payload_hash) {
             return { ok: true, idempotent: true, created: false, job: raced };
           }
           return {
@@ -353,8 +413,8 @@ class JobService {
             code: ERROR_CODES.IDEMPOTENCY_CONFLICT,
             retryable: false,
             existing_job_id: raced.job_id,
-            idempotency_key: idempotencyKey,
-            message: `Concurrent idempotency_key "${idempotencyKey}" payload mismatch`,
+            idempotency_key: prep.idempotency_key,
+            message: `Concurrent idempotency_key "${prep.idempotency_key}" payload mismatch`,
           };
         }
       }
@@ -366,28 +426,38 @@ class JobService {
       idempotent: false,
       created: true,
       job: hydrateJob(txRes.results[txRes.results.length - 1]),
-      asset_readiness: assetReadiness,
-      event_ids: [evCreate.event_id, evReady.event_id],
+      asset_readiness: prep.asset_readiness,
+      event_ids: prep.event_ids,
     };
   }
 
-  refreshAssetReadiness(job_id, { now = null } = {}) {
+  refreshAssetReadiness(job_id, { actor = 'system', now = null } = {}) {
     const job = this.getJob(job_id);
     if (!job) return { ok: false, status: 404, code: 'JOB_NOT_FOUND', message: `Job not found: ${job_id}` };
     if (job.status !== 'WAIT_ASSETS' && job.status !== 'QUEUED') {
       return { ok: true, unchanged: true, job };
     }
+    const jobRequiredAssets =
+      Array.isArray(job.required_assets) && job.required_assets.length > 0
+        ? job.required_assets
+        : Array.isArray(job.attachment_manifest)
+          ? job.attachment_manifest
+          : job.attachment_manifest && Array.isArray(job.attachment_manifest.required_assets)
+            ? job.attachment_manifest.required_assets
+            : [];
     if (!this.assetService) {
       return this.transitionJob({
         job_id,
         to_state: 'READY',
-        actor: 'system',
+        actor,
         reason: 'no_asset_service_required',
+        event_type: 'JOB_ASSETS_READY',
         now,
       });
     }
     const check = this.assetService.verifyBatchReadiness({
-      requiredAssets: job.required_assets,
+      requiredAssets: jobRequiredAssets,
+      required_assets: jobRequiredAssets,
       provider: job.provider,
       account_id: job.account_id,
       provider_project_id: job.provider_project_id || job.project_id,
@@ -398,10 +468,113 @@ class JobService {
     return this.transitionJob({
       job_id,
       to_state: 'READY',
-      actor: 'system',
+      actor,
       reason: 'all_required_assets_ready',
+      event_type: 'JOB_ASSETS_READY',
       now,
     });
+  }
+
+  /**
+   * F04 — Re-evaluate all WAIT_ASSETS jobs for an account (and optional provider_project_id / sha256s)
+   * after upload receipts are recorded, atomically transitioning satisfied jobs WAIT_ASSETS -> READY.
+   */
+  refreshJobsWaitingForAssets({
+    account_id = null,
+    provider_project_id = null,
+    provider = 'google-flow',
+    sha256s = null,
+    actor = 'system',
+    now = null,
+  } = {}) {
+    const clauses = ["status = 'WAIT_ASSETS'"];
+    const params = [];
+
+    if (account_id && String(account_id).trim()) {
+      clauses.push('account_id = ?');
+      params.push(String(account_id).trim());
+    }
+    if (provider_project_id && String(provider_project_id).trim()) {
+      clauses.push('COALESCE(provider_project_id, project_id) = ?');
+      params.push(String(provider_project_id).trim());
+    }
+    if (provider && String(provider).trim()) {
+      clauses.push("COALESCE(provider, 'google-flow') = ?");
+      params.push(String(provider).trim());
+    }
+
+    const rows = this.db.queryAll(
+      `SELECT * FROM generation_jobs WHERE ${clauses.join(' AND ')} ORDER BY created_at ASC`,
+      params
+    );
+
+    const shaFilter =
+      Array.isArray(sha256s) && sha256s.length > 0
+        ? new Set(sha256s.filter(Boolean).map((s) => String(s).trim().toLowerCase()))
+        : null;
+
+    let checkedCount = 0;
+    const transitionedJobIds = [];
+    const stillWaitingJobIds = [];
+
+    for (const row of rows) {
+      const job = hydrateJob(row);
+      const jobRequiredAssets =
+        Array.isArray(job.required_assets) && job.required_assets.length > 0
+          ? job.required_assets
+          : Array.isArray(job.attachment_manifest)
+            ? job.attachment_manifest
+            : job.attachment_manifest && Array.isArray(job.attachment_manifest.required_assets)
+              ? job.attachment_manifest.required_assets
+              : [];
+
+      if (shaFilter && jobRequiredAssets.length > 0) {
+        const hasAnySha = jobRequiredAssets.some((a) => a && a.sha256);
+        const matchesFilter = jobRequiredAssets.some(
+          (a) => a && a.sha256 && shaFilter.has(String(a.sha256).trim().toLowerCase())
+        );
+        if (hasAnySha && !matchesFilter) {
+          continue;
+        }
+      }
+
+      checkedCount += 1;
+
+      if (this.assetService && jobRequiredAssets.length > 0) {
+        const readiness = this.assetService.verifyBatchReadiness({
+          required_assets: jobRequiredAssets,
+          requiredAssets: jobRequiredAssets,
+          provider: job.provider || provider || 'google-flow',
+          account_id: job.account_id,
+          provider_project_id: job.provider_project_id || provider_project_id || job.project_id,
+        });
+        if (!readiness.ok) {
+          stillWaitingJobIds.push(job.job_id);
+          continue;
+        }
+      }
+
+      const tr = this.transitionJob({
+        job_id: job.job_id,
+        to_state: 'READY',
+        actor,
+        reason: 'all_required_assets_ready',
+        event_type: 'JOB_ASSETS_READY',
+        now,
+      });
+      if (tr && tr.ok) {
+        transitionedJobIds.push(job.job_id);
+      } else {
+        stillWaitingJobIds.push(job.job_id);
+      }
+    }
+
+    return {
+      ok: true,
+      checked_count: checkedCount,
+      transitioned_job_ids: transitionedJobIds,
+      still_waiting_job_ids: stillWaitingJobIds,
+    };
   }
 
   transitionJob({
@@ -410,6 +583,7 @@ class JobService {
     lease_epoch = null,
     actor = 'system',
     reason = 'state_transition',
+    event_type = 'JOB_STATE_CHANGED',
     evidence_ref = null,
     provider_operation_id = null,
     output_artifact_id = null,
@@ -467,7 +641,7 @@ class JobService {
     const clearLease = target === 'READY' || target === 'CANCELLED' || target === 'RETRYABLE';
 
     const ev = this.db.buildLogEventOp({
-      event_type: 'JOB_STATE_CHANGED',
+      event_type: event_type || 'JOB_STATE_CHANGED',
       entity_type: 'generation_job',
       entity_id: job.job_id,
       from_state: job.status,
@@ -623,11 +797,14 @@ class JobService {
       },
       {
         mode: 'assert_sql',
+        // F08: max_concurrency bounds ALL active + unreconciled provider operations per account_id
+        // (LEASED, SUBMITTING, SUBMITTED, GENERATING, UNKNOWN). Released only when monitoring or
+        // reconciliation transitions a job to OUTPUT_READY, REVIEW_REQUIRED, CANCELLED, BLOCKED, or RETRYABLE.
         sql: `
           SELECT
             CASE WHEN (
               SELECT COUNT(*) FROM generation_jobs
-              WHERE account_id = ? AND status IN ('LEASED', 'SUBMITTING', 'GENERATING')
+              WHERE account_id = ? AND status IN (${ACTIVE_CONCURRENCY_STATES_SQL})
             ) < a.max_concurrency THEN 1 ELSE 0 END AS ok,
             a.max_concurrency AS max_concurrency
           FROM accounts a
@@ -755,13 +932,22 @@ class JobService {
 
   requestSubmitGrant({
     job_id,
-    profile_id,
+    profile_id = null,
+    lease_owner = null,
     lease_epoch,
     project_id = undefined,
     provider_project_id = undefined,
-    grant_ttl_sec = 20,
+    grant_ttl_sec = null,
+    ttlSec = null,
+    estimate_amount = undefined,
+    currency = null,
+    budget_reservation_id = null,
+    provider_credits_estimated = null,
+    credit_unit = null,
     now = null,
   }) {
+    const resolvedProfileId = profile_id || lease_owner;
+    const resolvedGrantTtlSec = grant_ttl_sec ?? ttlSec ?? 20;
     const nowMs = toMs(now);
     const nowIso = toIso(nowMs);
     const job = this.getJob(job_id);
@@ -773,7 +959,7 @@ class JobService {
     if (
       job.status !== 'LEASED' ||
       Number(job.lease_epoch) !== Number(lease_epoch) ||
-      String(job.lease_owner || '') !== String(profile_id || '') ||
+      String(job.lease_owner || '') !== String(resolvedProfileId || '') ||
       !job.lease_expires_at ||
       nowMs > toMs(job.lease_expires_at)
     ) {
@@ -789,10 +975,10 @@ class JobService {
       };
     }
 
-    // 2. Re-check shared account hold & admission (RT-02, RT-13)
+    // 2. Re-check shared account hold & admission (RT-02, RT-13, F08)
     const admission = this.accountPolicy.checkAdmission({
       account_id: job.account_id,
-      profile_id,
+      profile_id: resolvedProfileId,
       exclude_job_id: job.job_id,
       include_leased: true,
       now: nowMs,
@@ -833,6 +1019,7 @@ class JobService {
     if (job.required_assets.length > 0 && this.assetService) {
       const readiness = this.assetService.verifyBatchReadiness({
         requiredAssets: job.required_assets,
+        required_assets: job.required_assets,
         provider: job.provider,
         account_id: job.account_id,
         provider_project_id: job.provider_project_id || job.project_id,
@@ -846,67 +1033,353 @@ class JobService {
       }
     }
 
+    // 5. F09 / MAJ-01 — Budget Hard-Cap Reservation wired atomically into submit grant admission!
+    let resolvedBudgetReservationId = null;
+    let budgetOps = [];
+    let resvIdemKey = null;
+
+    if (this.costLedger) {
+      // Query ALL active budget policies governing this job's (project_id, episode_id) or project-wide scope.
+      const scopePolicies = this.db.queryAll(
+        `SELECT * FROM budget_policies
+         WHERE project_id = ?
+           AND (episode_id = ? OR episode_id IS NULL)
+           AND active = 1
+         ORDER BY CASE WHEN episode_id IS NOT NULL THEN 0 ELSE 1 END, updated_at DESC`,
+        [job.project_id, job.episode_id]
+      );
+      const reqCurrency =
+        currency != null && String(currency).trim() ? String(currency).trim().toUpperCase() : null;
+
+      if (budget_reservation_id) {
+        const existingResv =
+          typeof this.costLedger.getCostEvent === 'function'
+            ? this.costLedger.getCostEvent(budget_reservation_id)
+            : this.db.queryOne('SELECT * FROM cost_events WHERE cost_event_id = ?', [String(budget_reservation_id)]);
+        if (!existingResv || existingResv.event_kind !== 'RESERVATION') {
+          return {
+            ok: false,
+            status: 409,
+            code: 'INVALID_BUDGET_RESERVATION',
+            retryable: false,
+            job_id: job.job_id,
+            message: `Invalid or missing budget_reservation_id "${budget_reservation_id}" for job "${job.job_id}"`,
+          };
+        }
+        // MAJ-01(b1): Explicit reservation MUST be strictly bound to this exact job_id (NEVER null or another job!)
+        if (!existingResv.job_id || String(existingResv.job_id) !== String(job.job_id)) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'RESERVATION_JOB_MISMATCH',
+            retryable: false,
+            job_id: job.job_id,
+            budget_reservation_id: existingResv.cost_event_id,
+            reservation_job_id: existingResv.job_id || null,
+            message: `Budget reservation "${existingResv.cost_event_id}" is bound to job_id="${existingResv.job_id || 'null'}", not "${job.job_id}"`,
+          };
+        }
+        // MAJ-01(b4): Project, episode, and currency policy binding
+        if (
+          existingResv.project_id !== job.project_id ||
+          (job.episode_id && existingResv.episode_id !== job.episode_id) ||
+          (!job.episode_id && existingResv.episode_id != null)
+        ) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'INVALID_BUDGET_RESERVATION',
+            retryable: false,
+            job_id: job.job_id,
+            budget_reservation_id: existingResv.cost_event_id,
+            message: `Budget reservation "${existingResv.cost_event_id}" scope (${existingResv.project_id}/${existingResv.episode_id || 'PROJECT'}) does not match job (${job.project_id}/${job.episode_id || 'PROJECT'})`,
+          };
+        }
+        const resvCurrency = String(existingResv.currency || '').trim().toUpperCase();
+        if (reqCurrency && reqCurrency !== resvCurrency) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'BUDGET_CURRENCY_POLICY_MISMATCH',
+            retryable: false,
+            job_id: job.job_id,
+            requested_currency: reqCurrency,
+            reservation_currency: resvCurrency,
+            message: `Requested currency "${reqCurrency}" does not match reservation currency "${resvCurrency}"`,
+          };
+        }
+        if (scopePolicies.length > 0) {
+          const matchingPol = this.costLedger.getBudgetPolicy({
+            project_id: job.project_id,
+            episode_id: job.episode_id,
+            currency: resvCurrency,
+          });
+          if (!matchingPol) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'BUDGET_CURRENCY_POLICY_MISMATCH',
+              retryable: false,
+              job_id: job.job_id,
+              reservation_currency: resvCurrency,
+              active_policy_currencies: [...new Set(scopePolicies.map((p) => p.currency))],
+              message: `Budget reservation currency "${resvCurrency}" does not match any active budget policy for ${job.project_id}${job.episode_id ? '/' + job.episode_id : ''}`,
+            };
+          }
+        }
+        // MAJ-01(b2): Reservation MUST NOT already be closed by RELEASE, verified monetary ACTUAL, or ZERO_CHARGE_CONFIRMED!
+        const closingRow = this.db.queryOne(
+          `SELECT cost_event_id, event_kind, actual_amount, reconciliation_status
+           FROM cost_events
+           WHERE adjustment_of_event_id = ?
+             AND (
+               event_kind = 'RELEASE'
+               OR (
+                 event_kind = 'ACTUAL'
+                 AND (
+                   actual_amount IS NOT NULL
+                   OR reconciliation_status = 'ZERO_CHARGE_CONFIRMED'
+                 )
+               )
+             )
+           LIMIT 1`,
+          [existingResv.cost_event_id]
+        );
+        if (closingRow) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'RESERVATION_ALREADY_CLOSED',
+            retryable: false,
+            job_id: job.job_id,
+            budget_reservation_id: existingResv.cost_event_id,
+            closing_event_id: closingRow.cost_event_id,
+            closing_event_kind: closingRow.event_kind,
+            message: `Budget reservation "${existingResv.cost_event_id}" was already closed by ${closingRow.event_kind} (${closingRow.cost_event_id})`,
+          };
+        }
+        // MAJ-01(b3): Reservation MUST NOT already be bound to another job's issued grant!
+        const boundOther = this.db.queryOne(
+          `SELECT event_id, entity_id
+           FROM events
+           WHERE event_type = 'SUBMIT_GRANT_ISSUED'
+             AND entity_id != ?
+             AND json_extract(payload_json, '$.budget_reservation_id') = ?
+           LIMIT 1`,
+          [job.job_id, existingResv.cost_event_id]
+        );
+        if (boundOther) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'RESERVATION_ALREADY_BOUND',
+            retryable: false,
+            job_id: job.job_id,
+            budget_reservation_id: existingResv.cost_event_id,
+            bound_job_id: boundOther.entity_id,
+            message: `Budget reservation "${existingResv.cost_event_id}" is already bound to job "${boundOther.entity_id}"`,
+          };
+        }
+        // Also re-assert open & unbound atomically inside the BEGIN IMMEDIATE grant transaction!
+        budgetOps = [
+          {
+            mode: 'assert_sql',
+            sql: `
+              SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok
+              FROM cost_events
+              WHERE adjustment_of_event_id = ?
+                AND (
+                  event_kind = 'RELEASE'
+                  OR (
+                    event_kind = 'ACTUAL'
+                    AND (
+                      actual_amount IS NOT NULL
+                      OR reconciliation_status = 'ZERO_CHARGE_CONFIRMED'
+                    )
+                  )
+                )
+            `,
+            params: [existingResv.cost_event_id],
+            fail_code: 'RESERVATION_ALREADY_CLOSED',
+            fail_status: 409,
+            fail_retryable: false,
+            fail_message: `Budget reservation "${existingResv.cost_event_id}" became closed before grant commit`,
+          },
+          {
+            mode: 'assert_sql',
+            sql: `
+              SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok
+              FROM events
+              WHERE event_type = 'SUBMIT_GRANT_ISSUED'
+                AND entity_id != ?
+                AND json_extract(payload_json, '$.budget_reservation_id') = ?
+            `,
+            params: [job.job_id, existingResv.cost_event_id],
+            fail_code: 'RESERVATION_ALREADY_BOUND',
+            fail_status: 409,
+            fail_retryable: false,
+            fail_message: `Budget reservation "${existingResv.cost_event_id}" became bound to another job before grant commit`,
+          },
+        ];
+        resolvedBudgetReservationId = existingResv.cost_event_id;
+      } else {
+        // MAJ-01(a): When ANY active budget policy governs this project/episode, requesting a currency
+        // without a matching active policy MUST fail closed with 409 BUDGET_CURRENCY_POLICY_MISMATCH!
+        let activePolicy = null;
+        if (reqCurrency) {
+          activePolicy = this.costLedger.getBudgetPolicy({
+            project_id: job.project_id,
+            episode_id: job.episode_id,
+            currency: reqCurrency,
+          });
+          if (!activePolicy && scopePolicies.length > 0) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'BUDGET_CURRENCY_POLICY_MISMATCH',
+              retryable: false,
+              job_id: job.job_id,
+              requested_currency: reqCurrency,
+              active_policy_currencies: [...new Set(scopePolicies.map((p) => p.currency))],
+              message: `Currency "${reqCurrency}" has no active budget policy for ${job.project_id}${job.episode_id ? '/' + job.episode_id : ''} (active policies: ${[...new Set(scopePolicies.map((p) => p.currency))].join(', ')})`,
+            };
+          }
+        } else {
+          activePolicy = scopePolicies[0] || null;
+        }
+
+        if (activePolicy || estimate_amount !== undefined) {
+          const payloadMeta = (job.payload && job.payload.metadata) || {};
+          const effectiveEstimate =
+            estimate_amount !== undefined
+              ? estimate_amount
+              : payloadMeta.estimate_amount !== undefined
+                ? payloadMeta.estimate_amount
+                : null;
+          const effectiveCurrency = reqCurrency || (activePolicy ? activePolicy.currency : 'USD');
+          resvIdemKey = `submit_resv:${job.job_id}:${job.generation_intent_id}`;
+
+          if (typeof this.costLedger.prepareReserveForJobOps === 'function') {
+            const prepResv = this.costLedger.prepareReserveForJobOps({
+              project_id: job.project_id,
+              episode_id: job.episode_id,
+              shot_id: job.shot_id,
+              take_id: job.take_id,
+              job_id: job.job_id,
+              idempotency_key: resvIdemKey,
+              estimate_amount: effectiveEstimate,
+              currency: effectiveCurrency,
+              provider_credits_estimated,
+              credit_unit,
+              actor: String(resolvedProfileId),
+              now: nowIso,
+            });
+            if (!prepResv.ok) {
+              return { ...prepResv, status: prepResv.status || 402, job_id: job.job_id };
+            }
+            resolvedBudgetReservationId = prepResv.cost_event_id;
+            budgetOps = prepResv.idempotent ? [] : prepResv.ops || [];
+          } else {
+            const resv = this.costLedger.reserveForJob({
+              project_id: job.project_id,
+              episode_id: job.episode_id,
+              shot_id: job.shot_id,
+              take_id: job.take_id,
+              job_id: job.job_id,
+              idempotency_key: resvIdemKey,
+              estimate_amount: effectiveEstimate,
+              currency: effectiveCurrency,
+              provider_credits_estimated,
+              credit_unit,
+              actor: String(resolvedProfileId),
+              now: nowIso,
+            });
+            if (!resv.ok) {
+              return { ...resv, status: resv.status || 402, job_id: job.job_id };
+            }
+            resolvedBudgetReservationId = resv.cost_event ? resv.cost_event.cost_event_id : null;
+          }
+        }
+      }
+    }
+
     const grantId = `sg_${crypto.randomUUID()}`;
-    const grantExpiresIso = toIso(nowMs + Math.max(2, Number(grant_ttl_sec) || 20) * 1000);
-    const ev = this.db.buildLogEventOp({
-      event_type: 'SUBMIT_GRANT_ISSUED',
-      entity_type: 'generation_job',
-      entity_id: job.job_id,
-      from_state: 'LEASED',
-      to_state: 'LEASED',
-      actor: String(profile_id),
-      reason: 'short_lived_submit_grant',
-      revision: job.revision,
-      payload: {
-        lease_epoch: job.lease_epoch,
-        submit_grant_id: grantId,
-        submit_grant_expires_at: grantExpiresIso,
-      },
-      now: nowIso,
-    });
+    const grantExpiresIso = toIso(nowMs + Math.max(2, Number(resolvedGrantTtlSec) || 20) * 1000);
+    const buildGrantTx = (resvId, extraBudgetOps) => {
+      const ev = this.db.buildLogEventOp({
+        event_type: 'SUBMIT_GRANT_ISSUED',
+        entity_type: 'generation_job',
+        entity_id: job.job_id,
+        from_state: 'LEASED',
+        to_state: 'LEASED',
+        actor: String(resolvedProfileId),
+        reason: 'short_lived_submit_grant',
+        revision: job.revision,
+        payload: {
+          lease_epoch: job.lease_epoch,
+          submit_grant_id: grantId,
+          submit_grant_expires_at: grantExpiresIso,
+          budget_reservation_id: resvId,
+        },
+        now: nowIso,
+      });
 
-    const txRes = this.db.tx([
-      {
-        mode: 'assert_sql',
-        sql: `
-          SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok
-          FROM account_holds
-          WHERE account_id = ? AND status IN ('ACTIVE', 'PENDING_RECOVERY_CHECK')
-        `,
-        params: [job.account_id],
-        fail_code: ERROR_CODES.ACCOUNT_HELD,
-        fail_status: 429,
-        fail_retryable: true,
-        fail_message: `Account "${job.account_id}" became held before submit grant`,
-      },
-      {
-        mode: 'run_assert_changes',
-        expected_changes: 1,
-        fail_code: ERROR_CODES.STALE_LEASE,
-        fail_status: 409,
-        fail_message: 'Lease changed before submit grant could be issued',
-        sql: `
-          UPDATE generation_jobs
-          SET submit_grant_id = ?, submit_grant_expires_at = ?, updated_at = ?
-          WHERE job_id = ? AND status = 'LEASED' AND lease_epoch = ? AND lease_owner = ?
-        `,
-        params: [grantId, grantExpiresIso, nowIso, job.job_id, Number(lease_epoch), String(profile_id)],
-      },
-      ev.op,
-    ]);
+      const ops = [
+        {
+          mode: 'assert_sql',
+          sql: `
+            SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok
+            FROM account_holds
+            WHERE account_id = ? AND status IN ('ACTIVE', 'PENDING_RECOVERY_CHECK')
+          `,
+          params: [job.account_id],
+          fail_code: ERROR_CODES.ACCOUNT_HELD,
+          fail_status: 429,
+          fail_retryable: true,
+          fail_message: `Account "${job.account_id}" became held before submit grant`,
+        },
+        ...extraBudgetOps,
+        {
+          mode: 'run_assert_changes',
+          expected_changes: 1,
+          fail_code: ERROR_CODES.STALE_LEASE,
+          fail_status: 409,
+          fail_message: 'Lease changed before submit grant could be issued',
+          sql: `
+            UPDATE generation_jobs
+            SET submit_grant_id = ?, submit_grant_expires_at = ?, updated_at = ?
+            WHERE job_id = ? AND status = 'LEASED' AND lease_epoch = ? AND lease_owner = ?
+          `,
+          params: [grantId, grantExpiresIso, nowIso, job.job_id, Number(lease_epoch), String(resolvedProfileId)],
+        },
+        ev.op,
+      ];
+      return { ev, txRes: this.db.tx(ops) };
+    };
 
-    if (!txRes.ok) return txRes;
+    let { ev, txRes } = buildGrantTx(resolvedBudgetReservationId, budgetOps);
+    if (!txRes.ok && txRes.code === 'UNIQUE_CONSTRAINT_VIOLATION' && resvIdemKey && budgetOps.length > 0) {
+      const racedResv = this.db.queryOne('SELECT * FROM cost_events WHERE idempotency_key = ?', [resvIdemKey]);
+      if (racedResv) {
+        resolvedBudgetReservationId = racedResv.cost_event_id;
+        ({ ev, txRes } = buildGrantTx(resolvedBudgetReservationId, []));
+      }
+    }
+
+    if (!txRes.ok) {
+      return { ...txRes, job_id: job.job_id };
+    }
     const resolvedProviderProjectId = job.provider_project_id || job.project_id;
     const grant = {
       grant_id: grantId,
       job_id: job.job_id,
       account_id: job.account_id,
-      profile_id: String(profile_id),
+      profile_id: String(resolvedProfileId),
       project_id: job.project_id,
       provider_project_id: resolvedProviderProjectId,
       lease_epoch: job.lease_epoch,
       attachment_manifest_hash: null,
-      budget_reservation_id: null,
+      budget_reservation_id: resolvedBudgetReservationId,
       status: 'ISSUED',
       issued_at: nowIso,
       expires_at: grantExpiresIso,
@@ -917,6 +1390,7 @@ class JobService {
       grant,
       submit_grant_id: grantId,
       submit_grant_expires_at: grantExpiresIso,
+      budget_reservation_id: resolvedBudgetReservationId,
       event_id: ev.event_id,
     };
   }

@@ -19,6 +19,26 @@ const { ERROR_CODES, toIso, toMs } = require('./db.cjs');
 const ALLOWED_CLEAR_ROLES = Object.freeze(new Set(['operator', 'admin', 'human_pin']));
 const ALLOWED_HOLD_SCOPES = Object.freeze(new Set(['account', 'provider', 'project']));
 
+// F08 — Canonical account concurrency states:
+// `max_concurrency` bounds total active + unreconciled provider operations per `account_id`
+// across all profiles sharing that account (including SUBMITTED operations in flight at the
+// provider and UNKNOWN operations awaiting reconciliation). A slot is released ONLY when
+// monitoring or reconciliation transitions a job to OUTPUT_READY, REVIEW_REQUIRED,
+// CANCELLED, BLOCKED, or RETRYABLE.
+const ACTIVE_CONCURRENCY_STATES = Object.freeze([
+  'LEASED',
+  'SUBMITTING',
+  'SUBMITTED',
+  'GENERATING',
+  'UNKNOWN',
+]);
+const ACTIVE_NON_LEASED_CONCURRENCY_STATES = Object.freeze([
+  'SUBMITTING',
+  'SUBMITTED',
+  'GENERATING',
+  'UNKNOWN',
+]);
+
 class AccountPolicyService {
   constructor(db) {
     if (!db) throw new Error('AccountPolicyService requires FilmCoreDb instance');
@@ -499,12 +519,16 @@ class AccountPolicyService {
       };
     }
 
-    // 2. Account concurrency across ALL profiles sharing account_id (RT-13)
+    // 2. Account concurrency across ALL profiles sharing account_id (RT-13 / F08)
+    // Counts active + unreconciled provider operations (LEASED, SUBMITTING, SUBMITTED, GENERATING, UNKNOWN).
     const acct = this.getAccount(id) || { max_concurrency: 1, min_spacing_sec: 45, last_submit_at: null };
     const maxConcurrency = Math.max(1, Number(acct.max_concurrency) || 1);
     const minSpacingSec = Math.max(0, Number(acct.min_spacing_sec ?? 45));
 
-    const states = include_leased ? "('LEASED', 'SUBMITTING', 'GENERATING')" : "('SUBMITTING', 'GENERATING')";
+    const activeStateList = include_leased
+      ? ACTIVE_CONCURRENCY_STATES
+      : ACTIVE_NON_LEASED_CONCURRENCY_STATES;
+    const states = `(${activeStateList.map((s) => `'${s}'`).join(', ')})`;
     const params = [id];
     let excludeClause = '';
     if (exclude_job_id) {
@@ -571,4 +595,6 @@ class AccountPolicyService {
 module.exports = {
   AccountPolicyService,
   ALLOWED_CLEAR_ROLES,
+  ACTIVE_CONCURRENCY_STATES,
+  ACTIVE_NON_LEASED_CONCURRENCY_STATES,
 };

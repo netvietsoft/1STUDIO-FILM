@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { EXIT_CODES, resolveConfig } from '../runtime/doctor.mjs';
+import { computeCanonicalSha256 } from '../contracts/index.mjs';
 import { loadPolicyWithHash } from './evidence/provenance.mjs';
 import { evaluateReleaseGate } from './release-gate.mjs';
 
@@ -154,22 +155,187 @@ export function runReleaseCheckFromFile({
   trustedAuthContext = null,
   verifiedSessionIds = null,
   authSessionProof = null,
+  baseDir = null,
+  studioRoot = null,
   env = process.env,
 } = {}) {
+  const writeOutIfNeeded = (obj) => {
+    if (outPath) {
+      fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+      fs.writeFileSync(outPath, JSON.stringify(obj, null, 2), 'utf8');
+    }
+    return obj;
+  };
+
   if (!inputPath || !fs.existsSync(inputPath)) {
-    return {
+    return writeOutIfNeeded({
       schema_version: '1.0.0',
       command_type: 'release-check',
       verdict: 'BLOCKED',
+      aggregate_verdict: 'BLOCKED',
       exit_code: EXIT_CODES.BLOCKED,
       code: 'RELEASE_INPUT_NOT_FOUND',
+      reason_codes: ['RELEASE_INPUT_NOT_FOUND'],
       reason: `Release input file not found: ${inputPath}`,
-    };
+      release_manifest: null,
+    });
   }
   const polLoaded = loadPolicyWithHash(policyPath);
-  if (!polLoaded.ok) return { command_type: 'release-check', ...polLoaded };
+  if (!polLoaded.ok) {
+    return writeOutIfNeeded({
+      command_type: 'release-check',
+      ...polLoaded,
+      aggregate_verdict: polLoaded.verdict || 'BLOCKED',
+      release_manifest: null,
+    });
+  }
 
-  const payload = JSON.parse(fs.readFileSync(inputPath, 'utf8').replace(/^\uFEFF/, ''));
+  let payload;
+  try {
+    payload = JSON.parse(fs.readFileSync(inputPath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (e) {
+    return writeOutIfNeeded({
+      schema_version: '1.0.0',
+      command_type: 'release-check',
+      verdict: 'FAIL',
+      aggregate_verdict: 'FAIL',
+      exit_code: EXIT_CODES.FAIL,
+      code: 'RELEASE_INPUT_INVALID_JSON',
+      reason_codes: ['RELEASE_INPUT_INVALID_JSON'],
+      reason: `Failed to parse release input JSON: ${e.message}`,
+      release_manifest: null,
+    });
+  }
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return writeOutIfNeeded({
+      schema_version: '1.0.0',
+      command_type: 'release-check',
+      verdict: 'FAIL',
+      aggregate_verdict: 'FAIL',
+      exit_code: EXIT_CODES.FAIL,
+      code: 'RELEASE_INPUT_INVALID_OBJECT',
+      reason_codes: ['RELEASE_INPUT_INVALID_OBJECT'],
+      reason: 'Release input JSON must be a plain object',
+      release_manifest: null,
+    });
+  }
+
+  // F01 (FAIL-CLOSED): Untrusted --input JSON can NEVER override or alter the trusted --policy file!
+  if (payload.policy !== undefined && payload.policy !== null) {
+    let providedPolicyHash = null;
+    if (typeof payload.policy === 'object' && !Array.isArray(payload.policy)) {
+      try {
+        providedPolicyHash = computeCanonicalSha256(payload.policy);
+      } catch {
+        providedPolicyHash = null;
+      }
+    }
+    if (!providedPolicyHash || providedPolicyHash !== polLoaded.policy_hash) {
+      return writeOutIfNeeded({
+        schema_version: '1.0.0',
+        command_type: 'release-check',
+        verdict: 'FAIL',
+        aggregate_verdict: 'FAIL',
+        exit_code: EXIT_CODES.FAIL,
+        code: 'POLICY_OVERRIDE_FORBIDDEN',
+        reason_codes: ['POLICY_OVERRIDE_FORBIDDEN', 'POLICY_HASH_MISMATCH'],
+        policy_version: polLoaded.policy_version,
+        policy_hash: polLoaded.policy_hash,
+        provided_policy_hash: providedPolicyHash,
+        reason: 'Untrusted release input attempted to override or alter the trusted release policy',
+        release_manifest: null,
+      });
+    }
+  }
+
+  const providedPolicyHashField = payload.policy_hash ?? payload.policyHash ?? null;
+  if (
+    providedPolicyHashField !== null &&
+    String(providedPolicyHashField) !== polLoaded.policy_hash
+  ) {
+    return writeOutIfNeeded({
+      schema_version: '1.0.0',
+      command_type: 'release-check',
+      verdict: 'FAIL',
+      aggregate_verdict: 'FAIL',
+      exit_code: EXIT_CODES.FAIL,
+      code: 'POLICY_HASH_MISMATCH',
+      reason_codes: ['POLICY_HASH_MISMATCH', 'POLICY_OVERRIDE_FORBIDDEN'],
+      policy_version: polLoaded.policy_version,
+      policy_hash: polLoaded.policy_hash,
+      provided_policy_hash: String(providedPolicyHashField),
+      reason: `Input policy_hash (${providedPolicyHashField}) does not match trusted policy (${polLoaded.policy_hash})`,
+      release_manifest: null,
+    });
+  }
+
+  const providedPolicyVersionField = payload.policy_version ?? payload.policyVersion ?? null;
+  if (
+    providedPolicyVersionField !== null &&
+    String(providedPolicyVersionField) !== polLoaded.policy_version
+  ) {
+    return writeOutIfNeeded({
+      schema_version: '1.0.0',
+      command_type: 'release-check',
+      verdict: 'FAIL',
+      aggregate_verdict: 'FAIL',
+      exit_code: EXIT_CODES.FAIL,
+      code: 'POLICY_OVERRIDE_FORBIDDEN',
+      reason_codes: ['POLICY_OVERRIDE_FORBIDDEN', 'POLICY_VERSION_MISMATCH'],
+      policy_version: polLoaded.policy_version,
+      policy_hash: polLoaded.policy_hash,
+      provided_policy_version: String(providedPolicyVersionField),
+      reason: `Input policy_version (${providedPolicyVersionField}) does not match trusted policy (${polLoaded.policy_version})`,
+      release_manifest: null,
+    });
+  }
+
+  const epManifest = payload.episodeManifest || payload.episode_manifest;
+  if (
+    epManifest &&
+    typeof epManifest === 'object' &&
+    epManifest.policy_hash &&
+    String(epManifest.policy_hash) !== polLoaded.policy_hash
+  ) {
+    return writeOutIfNeeded({
+      schema_version: '1.0.0',
+      command_type: 'release-check',
+      verdict: 'FAIL',
+      aggregate_verdict: 'FAIL',
+      exit_code: EXIT_CODES.FAIL,
+      code: 'POLICY_HASH_MISMATCH',
+      reason_codes: ['POLICY_HASH_MISMATCH'],
+      policy_version: polLoaded.policy_version,
+      policy_hash: polLoaded.policy_hash,
+      provided_policy_hash: String(epManifest.policy_hash),
+      reason: `Episode manifest policy_hash (${epManifest.policy_hash}) does not match trusted policy (${polLoaded.policy_hash})`,
+      release_manifest: null,
+    });
+  }
+
+  if (
+    epManifest &&
+    typeof epManifest === 'object' &&
+    epManifest.policy_version !== undefined &&
+    epManifest.policy_version !== null &&
+    String(epManifest.policy_version) !== polLoaded.policy_version
+  ) {
+    return writeOutIfNeeded({
+      schema_version: '1.0.0',
+      command_type: 'release-check',
+      verdict: 'FAIL',
+      aggregate_verdict: 'FAIL',
+      exit_code: EXIT_CODES.FAIL,
+      code: 'POLICY_OVERRIDE_FORBIDDEN',
+      reason_codes: ['POLICY_OVERRIDE_FORBIDDEN', 'POLICY_VERSION_MISMATCH'],
+      policy_version: polLoaded.policy_version,
+      policy_hash: polLoaded.policy_hash,
+      provided_policy_version: String(epManifest.policy_version),
+      reason: `Episode manifest policy_version (${epManifest.policy_version}) does not match trusted policy (${polLoaded.policy_version})`,
+      release_manifest: null,
+    });
+  }
 
   // R2-CRIT-02: ALWAYS pass an explicit process/server-derived trustedAuthContext and disable
   // inline caller_identity fallback so untrusted --input JSON can NEVER self-assert human auth!
@@ -178,26 +344,32 @@ export function runReleaseCheckFromFile({
       ? trustedAuthContext
       : resolveOutOfBandCliAuthContext({ authSessionProof, env });
 
+  const resolvedBaseDir = baseDir ? path.resolve(baseDir) : path.dirname(path.resolve(inputPath));
+  const resolvedStudioRoot = studioRoot
+    ? path.resolve(studioRoot)
+    : resolveConfig().config.studioRoot;
+
+  // F01 + F02: ALWAYS enforce trusted polLoaded.policy and ALWAYS verify real artifact bytes/hashes on disk!
   const result = evaluateReleaseGate({
-    episodeManifest: payload.episodeManifest || payload.episode_manifest,
+    episodeManifest: epManifest,
     masterArtifact: payload.masterArtifact || payload.master_artifact,
     edl: payload.edl || null,
     qaChecks: payload.qaChecks || payload.qa_checks || [],
     approvals: payload.approvals || [],
-    policy: payload.policy || polLoaded.policy,
+    takeApprovals: payload.takeApprovals || payload.take_approvals || null,
+    policy: polLoaded.policy,
     priorQaRun: payload.priorQaRun || payload.prior_qa_run || null,
     currentProvenance: payload.currentProvenance || payload.current_provenance || null,
     trustedAuthContext: effectiveTrustedAuthContext,
     verifiedSessionIds,
     allowInlineHumanSession: false,
+    verifyArtifacts: true,
+    baseDir: resolvedBaseDir,
+    studioRoot: resolvedStudioRoot,
   });
 
   const out = { command_type: 'release-check', ...result };
-  if (outPath) {
-    fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-    fs.writeFileSync(outPath, JSON.stringify(out, null, 2), 'utf8');
-  }
-  return out;
+  return writeOutIfNeeded(out);
 }
 
 function parseArgs(argv) {
@@ -241,6 +413,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
         policyPath: flags.policy || DEFAULT_POLICY_PATH,
         outPath: flags.out || null,
         authSessionProof: flags['auth-session-proof'] || null,
+        baseDir: flags['base-dir'] || null,
+        studioRoot: flags['studio-root'] || null,
       });
     } else {
       res = {

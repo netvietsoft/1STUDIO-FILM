@@ -120,6 +120,7 @@ function normalizeStems(stemsInput, edl, baseDir) {
       total_samples: Number(match.total_samples || totalSamples),
       gain_stage: gainStage,
       dialogue_clean_verified: Boolean(match.dialogue_clean_verified === true),
+      provenance: match.provenance || null,
     });
   }
 
@@ -161,6 +162,9 @@ export function exportNlePackage({
   outManifestPath = null,
   packageRoot = null,
   writeFiles = true,
+  verifySourceHashes = true,
+  stemsSeparated = null,
+  busProvenance = null,
 } = {}) {
   if (!edl || !Array.isArray(edl.shots) || edl.shots.length === 0) {
     return {
@@ -206,10 +210,97 @@ export function exportNlePackage({
   const width = edl.resolution?.width || 1920;
   const height = edl.resolution?.height || 1080;
 
-  // Map transitions by outgoing shot_id
+  // Map transitions by outgoing & incoming shot_id
   const transitionAfterShot = new Map();
+  const transitionBeforeShot = new Map();
   for (const tr of (edl.transitions || [])) {
-    transitionAfterShot.set(tr.from_shot_id, tr);
+    if (tr?.from_shot_id) transitionAfterShot.set(tr.from_shot_id, tr);
+    if (tr?.to_shot_id) transitionBeforeShot.set(tr.to_shot_id, tr);
+  }
+
+  // F11 (FAIL-CLOSED): Validate every clip's source trim bounds, transition handle headroom,
+  // and on-disk source SHA-256 hash BEFORE emitting XML or relink manifest!
+  for (let i = 0; i < edl.shots.length; i += 1) {
+    const s = edl.shots[i];
+    const srcIn = Number.isInteger(s.source_in_frame) ? s.source_in_frame : s.source_in_frames;
+    const srcOut = Number.isInteger(s.source_out_frame) ? s.source_out_frame : s.source_out_frames;
+    const srcTotal = s.source_total_frames;
+
+    if (
+      !Number.isInteger(srcIn) ||
+      !Number.isInteger(srcOut) ||
+      srcIn < 0 ||
+      srcOut <= srcIn ||
+      (Number.isInteger(srcTotal) && srcTotal > 0 && srcOut > srcTotal)
+    ) {
+      return {
+        ok: false,
+        verdict: 'FAIL',
+        exit_code: EXIT_CODES.FAIL,
+        code: 'NLE_SOURCE_TRIM_OUT_OF_BOUNDS',
+        shot_id: s.shot_id,
+        source_in_frame: srcIn,
+        source_out_frame: srcOut,
+        source_total_frames: srcTotal,
+        reason: `NLE clip "${s.shot_id}" source trim [${srcIn}, ${srcOut}) is out of bounds for source_total_frames=${srcTotal}`,
+      };
+    }
+
+    const trIn = transitionBeforeShot.get(s.shot_id);
+    if (trIn && trIn.duration_frames > 0) {
+      const reqHead = Math.max(0, trIn.cut_frame - trIn.start_frame);
+      if (srcIn < reqHead) {
+        return {
+          ok: false,
+          verdict: 'FAIL',
+          exit_code: EXIT_CODES.FAIL,
+          code: 'NLE_SOURCE_TRIM_OUT_OF_BOUNDS',
+          shot_id: s.shot_id,
+          source_in_frame: srcIn,
+          required_head_handle: reqHead,
+          reason: `NLE clip "${s.shot_id}" source_in_frame (${srcIn}) lacks required head handle (${reqHead}f) for transition ${trIn.transition_id || trIn.type}`,
+        };
+      }
+    }
+
+    const trOut = transitionAfterShot.get(s.shot_id);
+    if (trOut && trOut.duration_frames > 0 && Number.isInteger(srcTotal) && srcTotal > 0) {
+      const reqTail = Math.max(0, trOut.end_frame - trOut.cut_frame);
+      if (srcOut + reqTail > srcTotal) {
+        return {
+          ok: false,
+          verdict: 'FAIL',
+          exit_code: EXIT_CODES.FAIL,
+          code: 'NLE_SOURCE_TRIM_OUT_OF_BOUNDS',
+          shot_id: s.shot_id,
+          source_out_frame: srcOut,
+          source_total_frames: srcTotal,
+          required_tail_handle: reqTail,
+          reason: `NLE clip "${s.shot_id}" source_out_frame (${srcOut}) + tail handle (${reqTail}f) exceeds source_total_frames (${srcTotal})`,
+        };
+      }
+    }
+
+    if (verifySourceHashes !== false && s.artifact_path) {
+      const expectedHash = s.source_artifact_sha256 || s.source_sha256 || null;
+      const absArt = path.resolve(String(s.artifact_path));
+      if (expectedHash && fs.existsSync(absArt)) {
+        const actualHash = sha256File(absArt);
+        if (actualHash !== expectedHash) {
+          return {
+            ok: false,
+            verdict: 'FAIL',
+            exit_code: EXIT_CODES.FAIL,
+            code: 'NLE_SOURCE_HASH_MISMATCH',
+            shot_id: s.shot_id,
+            artifact_path: absArt,
+            expected_sha256: expectedHash,
+            actual_sha256: actualHash,
+            reason: `NLE clip "${s.shot_id}" hash mismatch against referenced file on disk (expected ${expectedHash}, actual ${actualHash})`,
+          };
+        }
+      }
+    }
   }
 
   const videoTrackNodes = [];
@@ -226,6 +317,7 @@ export function exportNlePackage({
     const relPath = s.artifact_path ? toPosixRelative(baseDir, s.artifact_path) : `media/${fileName}`;
     const logicalUri = s.logical_uri || `artifact://episodes/${edl.episode_id}/takes/${s.take_id}/${fileName}`;
     const pathUrl = toPortablePathUrl(relPath, fileName);
+    const clipSha = s.source_artifact_sha256 || s.source_sha256 || null;
 
     relinkEntries.push({
       id: fileId,
@@ -234,7 +326,10 @@ export function exportNlePackage({
       take_id: s.take_id,
       relative_path: relPath,
       logical_uri: logicalUri,
-      sha256: s.source_sha256 || null,
+      sha256: clipSha,
+      source_in_frame: s.source_in_frame,
+      source_out_frame: s.source_out_frame,
+      source_total_frames: s.source_total_frames,
     });
 
     videoTrackNodes.push(`          <clipitem id="${xmlEsc(clipId)}">
@@ -318,6 +413,7 @@ export function exportNlePackage({
       role: st.role,
       gain_stage: st.gain_stage,
       dialogue_clean_verified: st.dialogue_clean_verified,
+      provenance: st.provenance || null,
       relative_path: st.relative_path,
       logical_uri: st.logical_uri,
       sha256: st.sha256,
@@ -392,6 +488,7 @@ ${audioTrackNodes.join('\n')}
     schema_version: '1.0.0',
     exporter_version: NLE_EXPORTER_VERSION,
     target_nle: targetNle,
+    nle_source_mode: edl.nle_source_mode || null,
     nle_import_status: 'XML_GENERATED_UNVERIFIED',
     episode_id: edl.episode_id,
     edl_hash: edl.edl_hash,
@@ -406,6 +503,8 @@ ${audioTrackNodes.join('\n')}
     baked: bakedRequired,
     unsupported_effects: unsupportedEffects,
     stems: normalizedStems,
+    stems_separated: stemsSeparated,
+    bus_provenance: busProvenance,
     missing_standard_stems: missingStems,
     master_reference: masterRefMeta,
     relink_manifest: relinkEntries,

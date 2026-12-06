@@ -38,6 +38,7 @@
 | ERR-20261205-030 | RESOLVED | S1 HIGH | ai-film/turbo-speed-qsv-ipv6 | 3-min V2 production took 89 min due to sequential single-profile `105s` delay + per-shot asset upload (`72m`) & 3× redundant CPU `libx264 medium` post-prod re-encodes (`16m 16s`); plus Windows IPv6 blackhole causing 25s+ timeouts on `yt-dlp` YouTube channel scraping without `--force-ipv4` | 2026-12-05 | ceo-1company |
 | ERR-20261205-031 | RESOLVED | S0 CRITICAL | filmos/sop-v3-cross-engine-redteam | Cross-engine contract drift between multi-agent modules caused `GATE_F_TAKE_APPROVED` fail-open bypass (`verdict` vs `decision`, `hardFail` ignored), `AssetRegistry` lookup mismatch, `MoneyGate` `approver_id` rejection, `GATE_I_RELEASE` secret-scan skip when `publicMetadata` supplied, `filmos-ctl` CLI mismatch & `/download-url` missing SSRF allowlist (`RT01–RT07`) | 2026-12-05 | agent-13-auditor |
 | ERR-20261206-032 | RESOLVED | S0 CRITICAL | film-core/v31-audit-and-redteam | Legacy V2 forensic false `10/10 PASS` on `SHOT_005` (6 Pips vs 5, `F01`), `F02–F15` fail-open bridge/extension/XML/hardcode flaws, plus Wave 2/Round 2 multi-agent Red-Team findings (`release-gate` `REJECTED`/STALE/anti-spoof CLI bypass, 5/5 cross-agent schema drift, `flow-bridge.js` `local_path` vs `filePath` silent `required_assets` drop, `default_project` deadlock, 31 side-band SQLite columns & PNG IDAT CRC/zlib bypass) | 2026-12-06 | agent-13-auditor |
+| ERR-20261206-033 | RESOLVED | S0 CRITICAL | film-core/v311-integration-f01-f14-ci | External V3.1 audit at `7b54ab8` uncovered 14 cross-module integration gaps (`F01–F14`: CLI JSON policy override, unbound QA/take approval/missing master, self-asserted voice listening, `preupload` stuck in `WAIT_ASSETS`, offline bridge submit bypass, non-atomic batch+jobs, path-only batch idempotency, `SUBMITTED`/`UNKNOWN` concurrency omission, credits-only `ACTUAL` dropping money exposure & unlinked submit budget cap, FFmpeg concat skipping EDL transitions, conformed XML trim/hash drift, NLE failure returning PASS, in-RAM `SeriesManager` CAS overwrite, header-only WebP `VP8X` PASS) + 7 clean-checkout Linux portability failures + 6 Round 1 Red-Team bypasses (`CRIT-01..02`, `MAJ-01..04`) | 2026-12-06 | agent-13-auditor |
 
 ---
 
@@ -1821,3 +1822,42 @@ CONFIRMED (FACT): (1) Báo cáo V2 cũ dựa vào đếm clip/log nội bộ kh�
 ### Prevention / Guardrail
 * Mọi đầu ra JSON của module `film-core` phải vượt `validateV31Contract(...)` trực tiếp trong test; mọi CLI duyệt phát hành tuyệt đối cấm tin trường `caller_identity`/`trustedAuthContext` bên trong tệp `--input` JSON (bắt buộc out-of-band HMAC/server session); mọi thao tác đăng ký asset trên bridge phải fail-closed thay vì âm thầm rớt về `[]`.
 * Related ACQ-ID: `ACQ-20261206-034`
+
+
+---
+
+## ERR-20261206-033 — 14 Lỗ Hổng Tích Hợp Ranh Giới Module (`F01–F14`), 7 Lỗi Clean-Checkout Linux Trên `7b54ab8` & 6 Lỗ Hổng Đối Kháng Nâng Cao (`CRIT-01..02`, `MAJ-01..04`)
+
+- Status: RESOLVED
+- Severity: S0 CRITICAL
+- Component/Module: `TOOLS/film-core/{quality,postprod,runtime,finance,series}`, `TOOLS/ExtentionVideo/{bridge,extension}`, `TOOLS/FilmOS/runtime/gates/repo-security-scan.mjs`, `.github/workflows/film-core-ci.yml`, `tests/film-core/`
+- Environment: Windows 11 (`Node v20.20.2`, `Python 3.13.17`, `SQLite 3.50.4`, `FFmpeg N-129410`) + Clean Git Checkout Simulation + GitHub Actions Ubuntu CI (`Node 20/24`, `Python 3.12`, `FFmpeg 7.x`)
+- Version/Commit: Branch `feat/v31-hardening-integration-f01-f14` (base `main` `7b54ab8`, `2026-12-06`)
+- First seen: 2026-12-06T14:34:00+07:00
+- Last seen: 2026-12-06T15:34:00+07:00
+- Resolved at: 2026-12-06T16:05:00+07:00
+- Owner/Agent: `agent-13-auditor`
+- Recurrence count: 2
+- Tags: `film-core`, `v3.1.1`, `integration-boundaries`, `policy-override`, `provenance`, `xfade-render`, `sqlite-cas`, `budget-hardcap`, `clean-checkout-ci`, `red-team`
+
+### Summary
+Báo cáo kiểm tra độc lập trên commit `7b54ab8` (chạy trên Linux sạch `Node v24.22.3` / `FFmpeg 7.1.5`) phát hiện **14 lỗ hổng ranh giới tích hợp (`F01–F14`)** và **7 bài test đỏ trên clean Git checkout** (`T11`, `H03`, `K05`, `PP-04`, `SEC01`, `QA-05`, `REDTEAM-QA-02`) cùng việc thiếu workflow GitHub Actions dưới `.github/`. Sau Wave 1 vá toàn bộ `F01–F14`, **Agent 13** tiếp tục tái hiện **6 lỗ hổng vượt cổng nâng cao** ở Round 1: `CRIT-01` (gắn `shot_id`/`take_id` lên master check để né hash master), `CRIT-02` (bỏ `takeApprovals` để qua `approval_event_id` bịa/trùng giữa 2 shot), `MAJ-01` (truyền `currency: EUR` né cap `USD` & tái sử dụng reservation `job_id: null` / đã đóng `ACTUAL`), `MAJ-02` (nhánh legacy `result.ready` tự bịa `evidence_locator`), `MAJ-03` (master approval thiếu `policy_hash`/`episode_id`), và `MAJ-04` (`media-validator.mjs` fail-open khi thiếu FFmpeg).
+
+### Symptoms / Error signature
+`payload.policy || polLoaded.policy` allowing untrusted JSON policy override (`F01`); cross-episode/hash/missing-master QA returning `exit 0 / PASS` (`F02`); `preupload_assets` leaving job stuck in `WAIT_ASSETS` (`F04`); unreachable bridge VM still firing `providerSubmitCalls=1` (`F05`); mid-batch error returning `idempotent: true, returnedJobIds: 0` (`F06`); credits-only `ACTUAL` closing `$0.80` money reservation (`F09`); red+blue 12f dissolve rendering hard cut (`F10`); conformed XML keeping `in=12, out=60, duration=72` on 48f clip (`F11`); `SeriesManager` silent overwrite between 2 instances (`F13`); 6KB `RIFF/WEBP/VP8X` passing (`F14`); clean Linux checkout `114/121` (`7 FAIL`).
+
+### Root cause
+CONFIRMED (FACT): (1) Các cổng kiểm tra trước đó chưa ràng buộc đầy đủ ngữ cảnh thực thể (`episode_id`, `take_id`, `subject_hash`, `policy_hash`, `takeApprovals`, `currency` active policy) và có vài nhánh fallback fail-open (`payload.policy`, `suppliedTakeApprovals.length > 0`, `{ checked: false, ok: true }`, legacy synthetic `evidence_locator`); (2) Một số đường nối trạng thái giữa các module chưa khép vòng (`preupload_assets -> recordUploadState -> refreshJobsWaitingForAssets`, `CostLedgerService -> requestSubmitGrant`, `edl.transitions -> FFmpeg xfade`, `SeriesManager -> SQLite BEGIN IMMEDIATE CAS`); (3) Các bài test cũ trộn chung fixture tổng hợp với đường dẫn media/corpus untracked cục bộ và thiếu flags `setparams`/`x264-params` cho BT.709 trên FFmpeg 7.x.
+
+### Resolution / Mitigation
+1. **Đợt A (`F01–F06`, `F09` + `CRIT-01..02`, `MAJ-01..03`):** Khóa cứng `--policy` trên CLI (`POLICY_OVERRIDE_FORBIDDEN`); ép kiểm soát chặt master/shot hash binding, `takeApprovals` thật không trùng `approval_event_id` và `policy_hash`/`policy_version`/`episode_id` trên master approval; gom `evaluateDialogueAndVoice` dùng chung trusted auth + hash audio; nối `POST /assets/upload-receipt` & `POST /command-result` (không bịa `evidence_locator`) -> `recordUploadState` -> `refreshJobsWaitingForAssets` (`WAIT_ASSETS -> READY`); khóa pause `BRIDGE_UNREACHABLE` trong `background.js`; gom tạo batch + toàn bộ jobs + assets vào 1 transaction `BEGIN IMMEDIATE`; giữ exposure tiền khi `ACTUAL` chỉ có credits và nối đồng bộ `CostLedgerService` (`cost-ledger-core.cjs`) vào `requestSubmitGrant` (chặn `BUDGET_CURRENCY_POLICY_MISMATCH` & tái sử dụng reservation).
+2. **Đợt B (`F07–F08`, `F10–F14` + `MAJ-04`):** Hash bytes ảnh trước batch idempotency; tính `SUBMITTED` & `UNKNOWN` vào `ACTIVE_CONCURRENCY_STATES`; thực thi FFmpeg `xfade` + `acrossfade` thật cho EDL transitions (fail-closed `UNSUPPORTED_EDL_TRANSITION`) + báo cáo `bus_provenance` trung thực; hỗ trợ `nleSourceMode: 'conformed' | 'original'` đồng nhất trim/total/SHA-256 + tổng hợp non-PASS khi NLE lỗi; thay `INSERT OR REPLACE` bằng SQLite `BEGIN IMMEDIATE` CAS trong `SeriesManager`; kiểm decode pixel WebP/JPEG thật bằng FFmpeg (fail-closed `BLOCKED / TOOL_MISSING` khi thiếu FFmpeg).
+3. **Đợt C (Clean Checkout & CI):** Sửa `repo-security-scan.mjs` chạy `git check-ignore --no-index` độc lập thư mục `RESOURES/`; tách `scripts/audit-local-media.mjs`; thêm `.github/workflows/film-core-ci.yml` (`Node 20/24`, `Python 3.12`, `FFmpeg`, `FLOW_ENFORCE_MONEY_GATE=1`); chuẩn hóa BT.709 `setparams`/`x264-params` & tách fixture clean-checkout cho `PP-04`, `T11`, `K05`, `H03`.
+
+### Verification
+- Test/command: Agent 4 + Agent 13 độc lập chạy Round 2 live probes cho toàn bộ `F01–F14` + `CRIT-01..02` + `MAJ-01..04` + `MIN-01..04`, chạy 8/8 cổng CI + full `141`-test suite (`FLOW_ENFORCE_MONEY_GATE=1`) trên CẢ workspace lẫn mô phỏng **100% Clean Git Checkout** (`497` tệp, `0` `.mp4`, `0` `corpus.jsonl`, `0` `RESOURES/`, `0` `.sqlite*`).
+- Result: **`VERIFIED_OFFLINE_ACCEPTED`** (`0 CRITICAL`, `0 MAJOR`, `0` technical `MINOR`), **`141 / 141 PASS`** (`0 FAIL`, `0 SKIP`) trên cả Workspace (`8/8` cổng) lẫn Clean Git Checkout (`9/9` cổng), chi phí **`$0`**.
+
+### Prevention / Guardrail
+* Mọi bản vá tích hợp ranh giới đều đã khóa thành 20 bài kiểm thử hồi quy (`V311-F01..F14` + `V311-R1-CRIT01/02` + `V311-R1-MAJ01..04`); mọi PR/push vào `main` và `feat/**` bắt buộc chạy qua `.github/workflows/film-core-ci.yml` với `FLOW_ENFORCE_MONEY_GATE=1` trên clean checkout.
+* Related ACQ-ID: `ACQ-20261206-035`

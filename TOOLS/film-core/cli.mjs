@@ -214,6 +214,8 @@ function main() {
         policyPath: flags.policy || DEFAULT_POLICY_PATH,
         outPath: flags.out || null,
         authSessionProof: flags['auth-session-proof'] || null,
+        baseDir: flags['base-dir'] || null,
+        studioRoot: flags['studio-root'] || null,
       });
       break;
     }

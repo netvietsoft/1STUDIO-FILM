@@ -1,0 +1,96 @@
+name: Film-Core Offline Verification CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: film-core-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  FLOW_ENFORCE_MONEY_GATE: '1'
+  CI_OFFLINE_ONLY: '1'
+
+jobs:
+  offline-gates-and-tests:
+    name: Offline Gates & Tests (Node ${{ matrix.node-version }} / Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['20', '24']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install FFmpeg and FFprobe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Verify offline toolchain versions
+        run: |
+          node --version
+          python3 --version
+          python3 -c "import sqlite3; print(sqlite3.sqlite_version)"
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Gate 1 — Verify FILM profile (OPS-04)
+        run: node scripts/verify.mjs --profile film
+
+      - name: Gate 2 — Verify MCPB bridge packaging parity
+        run: node TOOLS/ExtentionVideo/bridge/scripts/build-mcpb.cjs --check
+
+      - name: Gate 3 — Verify Film KB and skill mirrors sync
+        run: node TOOLS/film-knowledge/sync-skills.mjs --check
+
+      - name: Gate 4 — Validate Canonical Film Knowledge Base
+        run: node TOOLS/film-knowledge/validate-kb.mjs
+
+      - name: Gate 5 — Validate Project Memory (ERR & ACQ)
+        run: node scripts/validate-project-memory.mjs
+
+      - name: Gate 6 — Run repository security and hygiene scanner (SEC01)
+        run: node TOOLS/FilmOS/runtime/gates/repo-security-scan.mjs
+
+      - name: Gate 7 — Run film-core portability doctor (dry-run)
+        run: node TOOLS/film-core/cli.mjs doctor --dry-run --no-probe-encoders
+
+      - name: Suite 8 — Run film-core V3.1 offline test suites
+        run: >-
+          node --test
+          tests/film-core/runtime.test.mjs
+          tests/film-core/quality.test.mjs
+          tests/film-core/postprod_series_cost_ops.test.mjs
+
+      - name: Suite 9 — Run FilmOS SOP V3.0 & S1 security test suites
+        run: >-
+          node --test
+          TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs
+          TOOLS/FilmOS/tests/security_hardening.test.mjs
+
+      - name: Gate 10 — Verify clean-checkout local-media audit separation
+        run: node scripts/audit-local-media.mjs

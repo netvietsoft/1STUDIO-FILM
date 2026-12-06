@@ -862,11 +862,18 @@ describe('Part A — SOP V3.0 Mandatory Offline Verification Tests (T01–T25)',
       'EP001_SQ001_SC001_BT001_SH009',
     ]);
 
-    // Real disk audit on PROJECTS/flow-pilot-ep01
+    // Real disk audit on PROJECTS/flow-pilot-ep01 (clean-checkout portable: checks exact missing set when local MP4s exist, or 10/10 missing on clean checkout)
     const realRes = auditPilotEp01(STUDIO_ROOT);
     assert.equal(realRes.v3_gate_verdict, 'BLOCKED');
     assert.ok(realRes.v3_gate_failure_classes.includes('FC_STORY_BEAT_MISSING'));
-    assert.deepEqual(realRes.missing_shots, ['SHOT_003', 'SHOT_004', 'SHOT_009']);
+    const pilotClipsDir = path.join(STUDIO_ROOT, 'PROJECTS', 'flow-pilot-ep01', 'clips');
+    const hasLocalPilotMp4s = fs.existsSync(pilotClipsDir)
+      && fs.readdirSync(pilotClipsDir).some((n) => /\.mp4$/i.test(n));
+    if (hasLocalPilotMp4s) {
+      assert.deepEqual(realRes.missing_shots, ['SHOT_003', 'SHOT_004', 'SHOT_009']);
+    } else {
+      assert.equal(realRes.missing_shots.length, 10);
+    }
   });
 
   test('T12: Missing or corrupt generation log, or mismatched project_id/batch_id blocks assembly (FC_MISSING_EVIDENCE)', () => {
@@ -1612,14 +1619,38 @@ describe('Part B — Knowledge Factory & Bruno EP01 E2E Continuity Tests (K01–
     assert.equal(checkSkillDrift({ studioRoot: sandbox }).ok, true);
   });
 
-  test('K05: loadAndJoinCorpus parses real 68-line corpus.jsonl cleanly AND quarantines ambiguous multi-attempt verdict joins', () => {
+  test('K05: loadAndJoinCorpus parses 68-line corpus cleanly (local corpus.jsonl or synthetic clean-checkout fixture) AND quarantines ambiguous multi-attempt verdict joins', () => {
     const realCorpusPath = path.join(STUDIO_ROOT, 'TOOLS', 'FilmOS', 'Docs', 'superpowers', 'research', 'corpus', 'corpus.jsonl');
-    const realRes = loadAndJoinCorpus(realCorpusPath);
-    assert.equal(realRes.ok, true);
-    assert.equal(realRes.parse.total_lines, 68);
-    assert.equal(realRes.parse.malformed_count, 0);
-    assert.equal(realRes.summary.total_generations, 68);
-    assert.equal(realRes.summary.total_verdicts, 0);
+    let targetCorpusPath = realCorpusPath;
+    if (!fs.existsSync(realCorpusPath)) {
+      // Clean Git checkout lacks untracked corpus.jsonl: verify fail-closed CORPUS_FILE_NOT_FOUND, then validate 68-line clean fixture in os.tmpdir()
+      const missingRes = loadAndJoinCorpus(realCorpusPath);
+      assert.equal(missingRes.ok, false);
+      assert.equal(missingRes.code, 'CORPUS_FILE_NOT_FOUND');
+
+      const tmpCorpusDir = makeTempDir('filmos-k05-corpus-');
+      targetCorpusPath = path.join(tmpCorpusDir, 'corpus_68_clean.jsonl');
+      const lines = [];
+      for (let i = 1; i <= 68; i++) {
+        lines.push(JSON.stringify({
+          event_id: `ev_k05_gen_${String(i).padStart(3, '0')}`,
+          ts: `2026-12-06T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+          type: 'generation',
+          batch: 'B_K05_SYNTH',
+          shot_label: `SHOT_${String(i).padStart(3, '0')}`,
+          status: 'sent',
+          provider: 'veo-flow',
+        }));
+      }
+      fs.writeFileSync(targetCorpusPath, lines.join('\n') + '\n', 'utf8');
+    }
+
+    const corpusRes = loadAndJoinCorpus(targetCorpusPath);
+    assert.equal(corpusRes.ok, true);
+    assert.equal(corpusRes.parse.total_lines, 68);
+    assert.equal(corpusRes.parse.malformed_count, 0);
+    assert.equal(corpusRes.summary.total_generations, 68);
+    assert.equal(corpusRes.summary.total_verdicts, 0);
 
     // Synthetic ambiguous legacy multi-attempt verdict join -> MUST quarantine, NEVER guess!
     const ambText = [
@@ -2105,24 +2136,62 @@ describe('Part C — Hardening & Real Disk Pilot Audits (H01–H03)', () => {
     }
   });
 
-  test('H03: Real disk pilot audits — flow-pilot-ep01 BLOCKED (missing SHOT_003/004/009 + stale false pass) & bruno V2 decodes 26/26 JPEGs honestly', () => {
+  test('H03: Real disk pilot audits — flow-pilot-ep01 BLOCKED (stale false pass + stray isolation) & bruno V2 decodes 26/26 JPEGs honestly (clean-checkout portable)', () => {
     const ep01 = auditPilotEp01(STUDIO_ROOT);
     assert.equal(ep01.v3_gate_verdict, 'BLOCKED');
     assert.equal(ep01.v3_gate_blocked_as_expected, true);
-    assert.deepEqual(ep01.missing_shots, ['SHOT_003', 'SHOT_004', 'SHOT_009']);
     assert.equal(ep01.legacy_report.stale_false_pass_flagged, true);
-    assert.equal(ep01.ignored_stray_files.length, 7);
+
+    const pilotClipsDir = path.join(STUDIO_ROOT, 'PROJECTS', 'flow-pilot-ep01', 'clips');
+    const hasLocalPilotMp4s = fs.existsSync(pilotClipsDir)
+      && fs.readdirSync(pilotClipsDir).some((n) => /\.mp4$/i.test(n));
+    if (hasLocalPilotMp4s) {
+      assert.deepEqual(ep01.missing_shots, ['SHOT_003', 'SHOT_004', 'SHOT_009']);
+      assert.equal(ep01.ignored_stray_files.length, 7);
+    } else {
+      assert.equal(ep01.missing_shots.length, 10);
+      assert.equal(ep01.ignored_stray_files.length, 0);
+    }
 
     const bruno = auditBrunoV2Master(STUDIO_ROOT);
     assert.equal(bruno.preprod_6pack_audit.total_images_scanned, 26);
     assert.equal(bruno.preprod_6pack_audit.valid_real_images, 26);
     assert.equal(bruno.preprod_6pack_audit.failed_images, 0);
     assert.equal(bruno.v2_shots_audit.expected_shots, 25);
-    assert.equal(bruno.v2_shots_audit.present_on_disk, 25);
-    assert.equal(bruno.v2_shots_audit.missing_shots.length, 0);
-    assert.equal(bruno.v2_master_audit.master_exists, true);
     assert.equal(bruno.strict_v3_release_verdict, 'BLOCKED');
     assert.ok(bruno.pending_v3_governance.length >= 4);
+
+    const brunoClipsDir = path.join(STUDIO_ROOT, 'PROJECTS', 'bruno-ep01-full-3min', 'v2_master', 'clips');
+    const hasLocalBrunoMp4s = fs.existsSync(brunoClipsDir)
+      && fs.readdirSync(brunoClipsDir).some((n) => /\.mp4$/i.test(n));
+    if (hasLocalBrunoMp4s) {
+      assert.equal(bruno.v2_shots_audit.present_on_disk, 25);
+      assert.equal(bruno.v2_shots_audit.missing_shots.length, 0);
+      assert.equal(bruno.v2_master_audit.master_exists, true);
+    } else {
+      assert.equal(bruno.v2_shots_audit.present_on_disk, 0);
+      assert.equal(bruno.v2_shots_audit.missing_shots.length, 25);
+      assert.equal(bruno.v2_master_audit.master_exists, false);
+    }
+
+    // Synthetic temp-dir stray-file isolation check (unconditional on BOTH author disk & clean Git checkout)
+    const strayFx = createPostprodFixture(3, { usableDuration: 8.0, targetDurationSec: 24 });
+    for (let s = 1; s <= 3; s++) {
+      writeFileEnsureDir(
+        path.join(strayFx.projectDir, 'clips', `RAW_00${s}.mp4`),
+        Buffer.alloc(1024, 0x77)
+      );
+    }
+    const strayGate = verifyPostprodAssemblyGate({
+      projectDir: strayFx.projectDir,
+      timelineManifest: strayFx.timelineManifest,
+      selectedTakes: strayFx.selectedTakes,
+      generationLog: strayFx.logPath,
+      expectedProjectId: strayFx.timelineManifest.project_id,
+      expectedBatchId: strayFx.timelineManifest.batch_id,
+    });
+    assert.equal(strayGate.verdict, 'PASS');
+    assert.equal(strayGate.ignored_stray_files.length, 3);
   });
 });
 

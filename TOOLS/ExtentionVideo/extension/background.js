@@ -400,6 +400,11 @@ async function replaceQueue(prompts, delaySeconds, opts = {}) {
     items: buildQueueItems(prompts, labelPrefix, customLabels, referenceImages, jobIds, requiredAssetsByShot),
     index: 0,
     running: false,
+    status: 'idle',
+    durableMode: (opts && opts.durableMode !== undefined)
+      ? Boolean(opts.durableMode)
+      : Boolean((jobIds && jobIds.some(Boolean)) || (opts && opts.fromBridge)),
+    fromBridge: Boolean(opts && opts.fromBridge),
     mediaMode,
     aspectRatio,
     labelPrefix,
@@ -890,11 +895,50 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
   };
 }
 
-// V3.1 (F07 / RT-08): Per-file pre-upload with single-file sequential fallback & fail-closed readiness verification!
+// V3.1 (F07 / RT-08 / F04): Per-file pre-upload with single-file sequential fallback, fail-closed
+// readiness verification & structured `uploadedAssets` receipts for SQLite `asset_uploads` sync!
 async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
   const uniqueFiles = [...new Set((Array.isArray(filePaths) ? filePaths : []).filter(Boolean))];
+  const buildUploadedAssets = (readyFiles) => {
+    const assetsMetaList = (opts && Array.isArray(opts.assetsMeta)) ? opts.assetsMeta : [];
+    const metaByFile = (opts && opts.expectedMetaByFile && typeof opts.expectedMetaByFile === 'object') ? opts.expectedMetaByFile : {};
+    const defaultAccountId = (opts && opts.accountId) ? String(opts.accountId).trim() : null;
+    const defaultProvProjId = (opts && opts.providerProjectId) ? String(opts.providerProjectId).trim() : null;
+    const cmdTag = (opts && opts.commandId) ? `#cmd=${encodeURIComponent(String(opts.commandId))}` : '';
+    return (Array.isArray(readyFiles) ? readyFiles : []).map((fp) => {
+      const fileStr = String(fp || '');
+      const filename = fileStr.split(/[\\/]/).pop() || '';
+      const fnLow = filename.toLowerCase();
+      const meta =
+        assetsMetaList.find(
+          (m) =>
+            m &&
+            (m.filePath === fileStr ||
+              m.local_path === fileStr ||
+              (m.filename && String(m.filename).toLowerCase() === fnLow))
+        ) ||
+        metaByFile[fileStr] ||
+        metaByFile[fnLow] ||
+        null;
+      const provProj = (meta && meta.provider_project_id) || defaultProvProjId || null;
+      return {
+        filePath: fileStr,
+        filename,
+        asset_id: (meta && meta.asset_id) || null,
+        asset_revision: (meta && meta.asset_revision != null) ? Number(meta.asset_revision) : null,
+        sha256: (meta && meta.sha256) || null,
+        provider: 'google-flow',
+        account_id: (meta && meta.account_id) || defaultAccountId || null,
+        provider_project_id: provProj,
+        provider_asset_id: (meta && meta.provider_asset_id) || null,
+        verification_level: 'dom_gallery_verified',
+        evidence_locator: `dom://flow/${encodeURIComponent(provProj || 'unknown')}/uploads/${encodeURIComponent(filename)}${cmdTag}`,
+        status: 'READY'
+      };
+    });
+  };
   if (!uniqueFiles.length) {
-    return { ok: true, code: 'READY', uploaded: 0, skipped: 0, total: 0, ready: [], failed: [], unknown: [], missing: [] };
+    return { ok: true, code: 'READY', uploaded: 0, skipped: 0, total: 0, ready: [], failed: [], unknown: [], missing: [], uploadedAssets: [] };
   }
   const timeoutMs = Number((opts && opts.timeoutMs) || 45000);
 
@@ -1043,7 +1087,8 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
       failed: [],
       unknown: [],
       missing: [],
-      remainingUploading: 0
+      remainingUploading: 0,
+      uploadedAssets: buildUploadedAssets(initialClass.ready)
     };
   }
 
@@ -1063,7 +1108,8 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
         ready: initialClass.ready,
         failed: initialClass.failed,
         unknown: initialClass.unknown,
-        missing: missingFiles
+        missing: missingFiles,
+        uploadedAssets: buildUploadedAssets(initialClass.ready)
       };
     }
 
@@ -1077,7 +1123,8 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
         ready: initialClass.ready,
         failed: initialClass.failed,
         unknown: initialClass.unknown,
-        missing: missingFiles
+        missing: missingFiles,
+        uploadedAssets: buildUploadedAssets(initialClass.ready)
       };
     }
 
@@ -1145,7 +1192,7 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
     lastClass.missing.length === 0 &&
     uploadingCount === 0;
 
-  // V3.1 (F07 / RT-08): NEVER return ok:true if any file is failed, still uploading, unknown, or missing!
+  // V3.1 (F07 / RT-08 / F04): NEVER return ok:true if any file is failed, still uploading, unknown, or missing!
   return {
     ok: allReady,
     code: allReady ? 'READY' : 'UPLOAD_TIMEOUT',
@@ -1158,7 +1205,8 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
     unknown: lastClass.unknown,
     missing: lastClass.missing,
     remainingUploading: uploadingCount,
-    elapsedSec: Math.round((Date.now() - t0) / 1000)
+    elapsedSec: Math.round((Date.now() - t0) / 1000),
+    uploadedAssets: buildUploadedAssets(lastClass.ready)
   };
 }
 
@@ -1277,14 +1325,18 @@ async function trustedFill(tabId, prompt, opts = {}) {
       const btn = await sendToContent(tabId, { action: 'locateSubmit', prompt, residue });
       if (!btn || !btn.ok) return { submitted: false, error: (btn && btn.error) || 'Không thấy nút Generate' };
 
-      // V3.1 (CRIT-03 #2): Pre-click SQLite journal hook (LEASED -> SUBMITTING right before clicking Generate!)
+      // V3.1 (CRIT-03 #2 / F05): Pre-click SQLite journal hook (LEASED -> SUBMITTING right before clicking Generate!)
+      // Fail-closed: if hook returns falsy or ok === false, abort BEFORE clicking Generate!
       if (typeof opts.beforeSubmitClick === 'function') {
         const journalRes = await opts.beforeSubmitClick();
-        if (journalRes && journalRes.ok === false) {
+        if (!journalRes || journalRes.ok === false) {
           return {
             submitted: false,
-            code: journalRes.code || 'BEGIN_SUBMIT_REJECTED',
-            error: journalRes.error || 'Pre-click begin-submit rejected'
+            blocked: !!(journalRes ? journalRes.blocked !== false : true),
+            pause: !!(journalRes && journalRes.pause),
+            code: (journalRes && journalRes.code) || 'BEGIN_SUBMIT_REJECTED',
+            reason: (journalRes && (journalRes.reason || journalRes.error)) || 'Pre-click begin-submit rejected',
+            error: (journalRes && journalRes.error) || 'Pre-click begin-submit rejected'
           };
         }
       }
@@ -1377,6 +1429,8 @@ async function processNext(expectedEpoch) {
           providerProjectId: normalizeProviderProjectId(queue.providerProjectId),
           accountId: queue.accountId || 'default',
           batchId,
+          durableMode: queue.durableMode,
+          fromBridge: !!queue.fromBridge,
           mediaMode: queue.mediaMode || 'video',
           aspectRatio: queue.aspectRatio || '16:9'
         },
@@ -1417,6 +1471,7 @@ async function processNext(expectedEpoch) {
 
     let status = 'error';
     let error = null;
+    let lastErrorCode = null;
     let newTabId = null;
     let heldPause = false;
     let leaseEpoch = null;
@@ -1424,6 +1479,7 @@ async function processNext(expectedEpoch) {
     let beginSubmitSent = false;
     const profileId = await getOrCreateProfileId();
     const jobId = (job.item && job.item.jobId) ? String(job.item.jobId) : null;
+    const isDurableJob = Boolean(jobId || job.durableMode !== false);
     const targetProjectId = normalizeProviderProjectId(job.providerProjectId);
 
     const recordBridgeSubmitResult = async (outcome, extra = {}) => {
@@ -1443,50 +1499,105 @@ async function processNext(expectedEpoch) {
       if (activeHold) {
         heldPause = true;
         status = 'pending'; // Never clicked external provider; pause safely preserving item!
+        lastErrorCode = 'ACCOUNT_HELD';
         error = `ACCOUNT_HELD (${activeHold.reason || activeHold.status}) until ${activeHold.expires_at || 'recovery_check'}`;
       } else {
-        // V3.1 (CRIT-03 #2): Wire SQLite job lease & submit-grant lifecycle when jobId is present (graceful offline skip)
+        // V3.1.1 (CRIT-03 #2 / F05): Fail-closed SQLite job lease & submit-grant lifecycle for ANY durable job!
+        // When bridge is unreachable or lease/grant is unconfirmed, pause immediately — NEVER submit to provider!
         let abortedByBridgeLifecycle = false;
-        if (jobId && settings.bridgeEnabled !== false) {
-          const leaseRes = await callBridgeJobEndpoint('/jobs/claim-lease', {
-            job_id: jobId,
-            profile_id: profileId,
-            worker_session_id: WORKER_SESSION_ID,
-            lease_ttl_sec: 120
-          }, settings);
-          if (leaseRes.reachable) {
-            if (!leaseRes.ok) {
+        if (isDurableJob) {
+          if (!jobId) {
+            abortedByBridgeLifecycle = true;
+            heldPause = true;
+            status = 'paused';
+            lastErrorCode = 'BRIDGE_UNREACHABLE';
+            error = 'BRIDGE_UNREACHABLE: Durable queue item is missing jobId; fail-closed pause before submit';
+            console.warn('[Claude→Flow] Fail-closed pause:', error);
+          } else if (settings.bridgeEnabled === false) {
+            abortedByBridgeLifecycle = true;
+            heldPause = true;
+            status = 'paused';
+            lastErrorCode = 'BRIDGE_UNREACHABLE';
+            error = `BRIDGE_UNREACHABLE: Bridge disabled in settings for durable job ${jobId}; fail-closed pause`;
+            console.warn('[Claude→Flow] Fail-closed pause:', error);
+          } else {
+            const leaseRes = await callBridgeJobEndpoint('/jobs/claim-lease', {
+              job_id: jobId,
+              profile_id: profileId,
+              worker_session_id: WORKER_SESSION_ID,
+              lease_ttl_sec: 120
+            }, settings);
+            if (!leaseRes.reachable) {
+              abortedByBridgeLifecycle = true;
+              heldPause = true;
+              status = 'paused';
+              lastErrorCode = 'BRIDGE_UNREACHABLE';
+              error = `BRIDGE_UNREACHABLE: Bridge unreachable on /jobs/claim-lease (${leaseRes.error || 'connection failed'})`;
+              console.warn('[Claude→Flow] Fail-closed pause:', error);
+            } else if (!leaseRes.ok) {
               abortedByBridgeLifecycle = true;
               const errCode = leaseRes.code || 'LEASE_DENIED';
+              lastErrorCode = errCode;
               error = `${errCode}: ${(leaseRes.data && (leaseRes.data.message || leaseRes.data.error)) || 'claim-lease rejected'}`;
               if (errCode === 'ACCOUNT_HELD' || errCode === 'RATE_LIMITED' || leaseRes.status === 429) {
                 heldPause = true;
                 status = 'pending';
+              } else if (errCode === 'STORAGE_UNAVAILABLE' || leaseRes.status >= 500) {
+                heldPause = true;
+                status = 'paused';
               } else {
                 status = 'error';
               }
             } else {
               leaseEpoch = leaseRes.data && leaseRes.data.lease_epoch;
-              const grantRes = await callBridgeJobEndpoint('/jobs/submit-grant', {
-                job_id: jobId,
-                profile_id: profileId,
-                lease_epoch: leaseEpoch,
-                project_id: job.projectId || undefined,
-                provider_project_id: targetProjectId || undefined,
-                grant_ttl_sec: 30
-              }, settings);
-              if (grantRes.reachable && !grantRes.ok) {
+              if (leaseEpoch == null) {
                 abortedByBridgeLifecycle = true;
-                const errCode = grantRes.code || 'SUBMIT_GRANT_DENIED';
-                error = `${errCode}: ${(grantRes.data && (grantRes.data.message || grantRes.data.error)) || 'submit-grant rejected'}`;
-                if (errCode === 'ACCOUNT_HELD' || errCode === 'RATE_LIMITED' || grantRes.status === 429) {
+                heldPause = true;
+                status = 'paused';
+                lastErrorCode = 'BRIDGE_UNREACHABLE';
+                error = `BRIDGE_UNREACHABLE: Missing lease_epoch in /jobs/claim-lease response for job ${jobId}`;
+                console.warn('[Claude→Flow] Fail-closed pause:', error);
+              } else {
+                const grantRes = await callBridgeJobEndpoint('/jobs/submit-grant', {
+                  job_id: jobId,
+                  profile_id: profileId,
+                  lease_epoch: leaseEpoch,
+                  project_id: job.projectId || undefined,
+                  provider_project_id: targetProjectId || undefined,
+                  grant_ttl_sec: 30
+                }, settings);
+                if (!grantRes.reachable) {
+                  abortedByBridgeLifecycle = true;
                   heldPause = true;
-                  status = 'pending';
+                  status = 'paused';
+                  lastErrorCode = 'BRIDGE_UNREACHABLE';
+                  error = `BRIDGE_UNREACHABLE: Bridge unreachable on /jobs/submit-grant (${grantRes.error || 'connection failed'})`;
+                  console.warn('[Claude→Flow] Fail-closed pause:', error);
+                } else if (!grantRes.ok) {
+                  abortedByBridgeLifecycle = true;
+                  const errCode = grantRes.code || 'SUBMIT_GRANT_DENIED';
+                  lastErrorCode = errCode;
+                  error = `${errCode}: ${(grantRes.data && (grantRes.data.message || grantRes.data.error)) || 'submit-grant rejected'}`;
+                  if (errCode === 'ACCOUNT_HELD' || errCode === 'RATE_LIMITED' || grantRes.status === 429) {
+                    heldPause = true;
+                    status = 'pending';
+                  } else if (errCode === 'BUDGET_EXCEEDED' || grantRes.status === 402 || errCode === 'STORAGE_UNAVAILABLE' || grantRes.status >= 500) {
+                    heldPause = true;
+                    status = 'paused';
+                  } else {
+                    status = 'error';
+                  }
                 } else {
-                  status = 'error';
+                  submitGrantId = (grantRes.data && (grantRes.data.submit_grant_id || grantRes.data.grant_id)) || null;
+                  if (!submitGrantId) {
+                    abortedByBridgeLifecycle = true;
+                    heldPause = true;
+                    status = 'paused';
+                    lastErrorCode = 'BRIDGE_UNREACHABLE';
+                    error = `BRIDGE_UNREACHABLE: Missing submit_grant_id in /jobs/submit-grant response for job ${jobId}`;
+                    console.warn('[Claude→Flow] Fail-closed pause:', error);
+                  }
                 }
-              } else if (grantRes.ok && grantRes.data) {
-                submitGrantId = grantRes.data.submit_grant_id || grantRes.data.grant_id || null;
               }
             }
           }
@@ -1501,7 +1612,17 @@ async function processNext(expectedEpoch) {
           }
 
           const performBeginSubmit = async () => {
-            if (!jobId || leaseEpoch == null || !submitGrantId) return { ok: true };
+            if (!isDurableJob) return { ok: true };
+            if (!jobId || leaseEpoch == null || !submitGrantId) {
+              return {
+                ok: false,
+                blocked: true,
+                pause: true,
+                code: 'BRIDGE_UNREACHABLE',
+                reason: 'Missing confirmed lease_epoch or submit_grant_id before submit',
+                error: 'BRIDGE_UNREACHABLE: Missing confirmed lease_epoch or submit_grant_id before submit'
+              };
+            }
             const attManifest = (Array.isArray(job.item.requiredAssets) && job.item.requiredAssets.length > 0)
               ? job.item.requiredAssets.map(a => ({
                   asset_id: a.asset_id,
@@ -1517,12 +1638,36 @@ async function processNext(expectedEpoch) {
               attachment_manifest: attManifest,
               max_provider_refs: MAX_PROVIDER_REFS
             }, settings);
-            if (!begRes.reachable) return { ok: true };
-            if (!begRes.ok) {
+            if (!begRes.reachable) {
+              const reason = `Bridge unreachable on /jobs/begin-submit (${begRes.error || 'connection failed'})`;
+              console.warn('[Claude→Flow] Fail-closed pause:', reason);
               return {
                 ok: false,
-                code: begRes.code || 'BEGIN_SUBMIT_REJECTED',
-                error: (begRes.data && (begRes.data.message || begRes.data.error)) || 'begin-submit rejected'
+                blocked: true,
+                pause: true,
+                code: 'BRIDGE_UNREACHABLE',
+                reason,
+                error: `BRIDGE_UNREACHABLE: ${reason}`
+              };
+            }
+            if (!begRes.ok) {
+              const errCode = begRes.code || 'BEGIN_SUBMIT_REJECTED';
+              const reason = (begRes.data && (begRes.data.message || begRes.data.error)) || 'begin-submit rejected';
+              const shouldPause =
+                errCode === 'ACCOUNT_HELD' ||
+                errCode === 'RATE_LIMITED' ||
+                errCode === 'BUDGET_EXCEEDED' ||
+                errCode === 'STORAGE_UNAVAILABLE' ||
+                begRes.status === 429 ||
+                begRes.status === 402 ||
+                begRes.status >= 500;
+              return {
+                ok: false,
+                blocked: true,
+                pause: shouldPause,
+                code: errCode,
+                reason,
+                error: `${errCode}: ${reason}`
               };
             }
             beginSubmitSent = true;
@@ -1562,7 +1707,14 @@ async function processNext(expectedEpoch) {
                 }
                 const begFallback = await performBeginSubmit();
                 if (!begFallback.ok) {
-                  result = { submitted: false, code: begFallback.code, error: begFallback.error };
+                  result = {
+                    submitted: false,
+                    blocked: !!begFallback.blocked,
+                    pause: !!begFallback.pause,
+                    code: begFallback.code,
+                    reason: begFallback.reason,
+                    error: begFallback.error
+                  };
                 } else {
                   console.warn('[Claude→Flow] trustedFill lỗi, fallback synthetic:', e.message);
                   try {
@@ -1588,22 +1740,29 @@ async function processNext(expectedEpoch) {
           } else if (result && result.postSubmitUnknown) {
             // V3.1 (MAJ-04 #3): Post-click uncertainty ALWAYS marks 'unknown' (NEVER 'error'!)
             status = 'unknown';
+            lastErrorCode = result.code || 'SUBMISSION_UNKNOWN';
             error = result.error || 'SUBMISSION_UNKNOWN: Kết quả sau khi bấm Generate không xác định — cần đối soát trước khi gửi lại.';
             if (result.code === 'ACCOUNT_HELD') heldPause = true;
             await recordBridgeSubmitResult(
               result.code === 'ACCOUNT_HELD' ? 'PROVIDER_HOLD' : 'UNKNOWN',
-              { error_code: result.code || 'SUBMISSION_UNKNOWN', error_message: error }
+              { error_code: lastErrorCode, error_message: error }
             );
           } else {
             error = (result && result.error) || 'Không gửi được';
+            lastErrorCode = (result && result.code) || null;
             if (result && result.code === 'ACCOUNT_HELD') {
               heldPause = true;
               if (!beginSubmitSent) status = 'pending';
+            } else if (result && (result.pause || result.code === 'BRIDGE_UNREACHABLE') && !beginSubmitSent) {
+              heldPause = true;
+              status = 'paused';
+              lastErrorCode = result.code || 'BRIDGE_UNREACHABLE';
             }
             if (beginSubmitSent) {
               status = 'unknown';
+              lastErrorCode = (result && result.code) || 'SUBMISSION_UNKNOWN';
               await recordBridgeSubmitResult('UNKNOWN', {
-                error_code: (result && result.code) || 'SUBMISSION_UNKNOWN',
+                error_code: lastErrorCode,
                 error_message: error
               });
             }
@@ -1613,6 +1772,7 @@ async function processNext(expectedEpoch) {
     } catch (e) {
       if (beginSubmitSent) {
         status = 'unknown';
+        lastErrorCode = 'SUBMISSION_UNKNOWN';
         error = 'SUBMISSION_UNKNOWN: ' + e.message;
         await recordBridgeSubmitResult('UNKNOWN', { error_code: 'SUBMISSION_UNKNOWN', error_message: error });
       } else {
@@ -1627,17 +1787,27 @@ async function processNext(expectedEpoch) {
       const fi = fresh.items[job.pos];
       if (fi && fi.id === job.item.id && fi.status === 'submitting') {
         fi.status = status;
+        if (lastErrorCode) fi.lastErrorCode = lastErrorCode; else delete fi.lastErrorCode;
         if (error) fi.error = error; else delete fi.error;
       }
       if (newTabId) fresh.tabId = newTabId;
-      if (heldPause) fresh.running = false;
+      if (heldPause) {
+        fresh.running = false;
+        fresh.status = 'paused';
+        fresh.pauseReason = lastErrorCode || error || 'PAUSED';
+      }
 
       const hasPending = fresh.items.some(i => i.status === 'pending');
       if (fresh.running && hasPending) {
+        fresh.status = 'running';
+        delete fresh.pauseReason;
         const delayMin = Math.max(0.5, (fresh.delaySeconds || 90) / 60); // alarms tối thiểu 30s
         await chrome.alarms.create(ALARM_NEXT, { delayInMinutes: delayMin });
       } else {
-        fresh.running = false; // xong hết, bị hold, hoặc user đã Dừng giữa chừng (giữ nguyên kết quả)
+        fresh.running = false; // xong hết, bị hold/pause, hoặc user đã Dừng giữa chừng (giữ nguyên kết quả)
+        if (!heldPause && fresh.status !== 'paused') {
+          fresh.status = hasPending ? 'paused' : 'idle';
+        }
         await chrome.alarms.clear(ALARM_NEXT);
         await chrome.alarms.clear(ALARM_WATCHDOG);
       }
@@ -1769,7 +1939,7 @@ async function reportStateToBridge(queueOverride) {
   } catch { /* ignore */ }
   let qSummary = null;
   if (queue && Array.isArray(queue.items)) {
-    const counts = { total: queue.items.length, pending: 0, submitting: 0, sent: 0, error: 0, unknown: 0 };
+    const counts = { total: queue.items.length, pending: 0, paused: 0, submitting: 0, sent: 0, error: 0, unknown: 0 };
     for (const it of queue.items) {
       if (it.status in counts) counts[it.status]++;
     }
@@ -1779,12 +1949,14 @@ async function reportStateToBridge(queueOverride) {
       providerProjectId: queue.providerProjectId || null,
       accountId: queue.accountId || settings.accountLabel || 'default',
       running: !!queue.running,
+      status: queue.status || (queue.running ? 'running' : 'idle'),
+      pauseReason: queue.pauseReason || null,
       mediaMode: queue.mediaMode || 'video',
       aspectRatio: queue.aspectRatio || '16:9',
       delaySeconds: queue.delaySeconds,
       tabId: queue.tabId || null,
       counts,
-      items: queue.items.map(i => ({ id: i.id, label: i.label, status: i.status, error: i.error || null }))
+      items: queue.items.map(i => ({ id: i.id, label: i.label, status: i.status, lastErrorCode: i.lastErrorCode || null, error: i.error || null }))
     };
   }
   const primaryTab = flowTabs.find(t => t.active) || flowTabs[0] || null;
@@ -1921,6 +2093,8 @@ async function pullFromBridge(manual) {
         cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
       } else if (cmd.action === 'submit_job') {
         const cmdAccountId = String(cmd.target_account_id || (cmd.args && (cmd.args.accountId || cmd.args.account_id)) || settings.accountLabel || 'default').trim() || 'default';
+        const cmdJobId = (cmd.args && (cmd.args.jobId || cmd.args.job_id)) ? String(cmd.args.jobId || cmd.args.job_id).trim() : null;
+        const isDurableSubmitCmd = Boolean(cmdJobId || (cmd.args && cmd.args.durableMode === true));
         const activeHold = await checkAccountHold(cmdAccountId);
         if (activeHold) {
           cmdStatus = 'FAILED';
@@ -1936,24 +2110,156 @@ async function pullFromBridge(manual) {
             cmdErrCode = !ft ? 'PROJECT_CONTEXT_MISMATCH' : 'INVALID_COMMAND_ARGS';
             cmdErrMsg = !ft ? 'no_matching_flow_tab' : 'submit_job requires args.prompt';
           } else {
-            const subRes = await trustedFill(ft.id, promptText, {
-              mode: (cmd.args && cmd.args.mode) || 'video',
-              aspectRatio: (cmd.args && cmd.args.aspectRatio) || '16:9',
-              refs: (cmd.args && Array.isArray(cmd.args.refs)) ? cmd.args.refs : [],
-              expectedProjectId: reqProj || null,
-              accountId: cmdAccountId
-            });
-            cmdResult = subRes;
-            if (subRes && subRes.submitted) {
-              cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
-            } else if (subRes && subRes.postSubmitUnknown) {
-              cmdStatus = 'UNKNOWN';
-              cmdErrCode = subRes.code || 'SUBMISSION_UNKNOWN';
-              cmdErrMsg = subRes.error || 'SUBMISSION_UNKNOWN';
-            } else {
-              cmdStatus = 'FAILED';
-              cmdErrCode = (subRes && subRes.code) || null;
-              cmdErrMsg = (subRes && subRes.error) || 'submit_job failed';
+            // MIN-04: When submit_job carries a jobId (or durableMode === true), enforce full fail-closed
+            // claim-lease -> submit-grant -> begin-submit admission BEFORE invoking trustedFill!
+            let cmdAborted = false;
+            let cmdLeaseEpoch = null;
+            let cmdGrantId = null;
+            let cmdBeginSubmitSent = false;
+            const cmdProjectId = (cmd.args && (cmd.args.internalProjectId || cmd.args.project_id || cmd.args.projectId)) || null;
+
+            if (isDurableSubmitCmd) {
+              if (!cmdJobId) {
+                cmdAborted = true;
+                cmdStatus = 'FAILED';
+                cmdErrCode = 'BRIDGE_UNREACHABLE';
+                cmdErrMsg = 'submit_job in durableMode requires args.jobId';
+                cmdResult = { submitted: false, blocked: true, pause: true, code: 'BRIDGE_UNREACHABLE', error: cmdErrMsg };
+              } else {
+                const leaseRes = await callBridgeJobEndpoint('/jobs/claim-lease', {
+                  job_id: cmdJobId,
+                  profile_id: profileId,
+                  worker_session_id: WORKER_SESSION_ID,
+                  lease_ttl_sec: 120
+                }, settings);
+                if (!leaseRes.reachable) {
+                  cmdAborted = true;
+                  cmdStatus = 'FAILED';
+                  cmdErrCode = 'BRIDGE_UNREACHABLE';
+                  cmdErrMsg = `BRIDGE_UNREACHABLE on /jobs/claim-lease: ${leaseRes.error || 'connection failed'}`;
+                  cmdResult = { submitted: false, blocked: true, pause: true, code: 'BRIDGE_UNREACHABLE', error: cmdErrMsg };
+                } else if (!leaseRes.ok || leaseRes.data?.lease_epoch == null) {
+                  cmdAborted = true;
+                  cmdStatus = 'FAILED';
+                  cmdErrCode = leaseRes.code || 'LEASE_DENIED';
+                  cmdErrMsg = (leaseRes.data && (leaseRes.data.message || leaseRes.data.error)) || 'claim-lease rejected';
+                  cmdResult = { submitted: false, blocked: true, code: cmdErrCode, error: cmdErrMsg };
+                } else {
+                  cmdLeaseEpoch = leaseRes.data.lease_epoch;
+                  const grantRes = await callBridgeJobEndpoint('/jobs/submit-grant', {
+                    job_id: cmdJobId,
+                    profile_id: profileId,
+                    lease_epoch: cmdLeaseEpoch,
+                    project_id: cmdProjectId || undefined,
+                    provider_project_id: reqProj || undefined,
+                    grant_ttl_sec: 30,
+                    ...(cmd.args && cmd.args.estimate_amount !== undefined ? { estimate_amount: cmd.args.estimate_amount } : {}),
+                    ...(cmd.args && cmd.args.currency ? { currency: cmd.args.currency } : {}),
+                    ...(cmd.args && cmd.args.budget_reservation_id ? { budget_reservation_id: cmd.args.budget_reservation_id } : {})
+                  }, settings);
+                  if (!grantRes.reachable) {
+                    cmdAborted = true;
+                    cmdStatus = 'FAILED';
+                    cmdErrCode = 'BRIDGE_UNREACHABLE';
+                    cmdErrMsg = `BRIDGE_UNREACHABLE on /jobs/submit-grant: ${grantRes.error || 'connection failed'}`;
+                    cmdResult = { submitted: false, blocked: true, pause: true, code: 'BRIDGE_UNREACHABLE', error: cmdErrMsg };
+                  } else if (!grantRes.ok || !(grantRes.data && (grantRes.data.submit_grant_id || grantRes.data.grant_id))) {
+                    cmdAborted = true;
+                    cmdStatus = 'FAILED';
+                    cmdErrCode = grantRes.code || 'SUBMIT_GRANT_DENIED';
+                    cmdErrMsg = (grantRes.data && (grantRes.data.message || grantRes.data.error)) || 'submit-grant rejected';
+                    cmdResult = { submitted: false, blocked: true, code: cmdErrCode, error: cmdErrMsg };
+                  } else {
+                    cmdGrantId = grantRes.data.submit_grant_id || grantRes.data.grant_id;
+                  }
+                }
+              }
+            }
+
+            if (!cmdAborted) {
+              const performCmdBeginSubmit = async () => {
+                if (!isDurableSubmitCmd) return { ok: true };
+                if (!cmdJobId || cmdLeaseEpoch == null || !cmdGrantId) {
+                  return {
+                    ok: false,
+                    blocked: true,
+                    pause: true,
+                    code: 'BRIDGE_UNREACHABLE',
+                    reason: 'Missing confirmed lease_epoch or submit_grant_id for submit_job',
+                    error: 'BRIDGE_UNREACHABLE: Missing confirmed lease_epoch or submit_grant_id for submit_job'
+                  };
+                }
+                const attManifest = (cmd.args && Array.isArray(cmd.args.attachment_manifest))
+                  ? cmd.args.attachment_manifest
+                  : (cmd.args && Array.isArray(cmd.args.requiredAssets) && cmd.args.requiredAssets.length > 0)
+                    ? cmd.args.requiredAssets.map(a => ({ asset_id: a.asset_id, asset_revision: a.asset_revision, sha256: a.sha256 }))
+                    : null;
+                const begRes = await callBridgeJobEndpoint('/jobs/begin-submit', {
+                  job_id: cmdJobId,
+                  profile_id: profileId,
+                  lease_epoch: cmdLeaseEpoch,
+                  submit_grant_id: cmdGrantId,
+                  attachment_manifest: attManifest,
+                  max_provider_refs: MAX_PROVIDER_REFS
+                }, settings);
+                if (!begRes.reachable) {
+                  return {
+                    ok: false,
+                    blocked: true,
+                    pause: true,
+                    code: 'BRIDGE_UNREACHABLE',
+                    reason: `Bridge unreachable on /jobs/begin-submit (${begRes.error || 'connection failed'})`,
+                    error: `BRIDGE_UNREACHABLE: Bridge unreachable on /jobs/begin-submit (${begRes.error || 'connection failed'})`
+                  };
+                }
+                if (!begRes.ok) {
+                  const errCode = begRes.code || 'BEGIN_SUBMIT_REJECTED';
+                  const msg = (begRes.data && (begRes.data.message || begRes.data.error)) || 'begin-submit rejected';
+                  return { ok: false, blocked: true, code: errCode, reason: msg, error: `${errCode}: ${msg}` };
+                }
+                cmdBeginSubmitSent = true;
+                return { ok: true };
+              };
+
+              const subRes = await trustedFill(ft.id, promptText, {
+                mode: (cmd.args && cmd.args.mode) || 'video',
+                aspectRatio: (cmd.args && cmd.args.aspectRatio) || '16:9',
+                refs: (cmd.args && Array.isArray(cmd.args.refs)) ? cmd.args.refs : [],
+                expectedProjectId: reqProj || null,
+                accountId: cmdAccountId,
+                beforeSubmitClick: performCmdBeginSubmit
+              });
+              cmdResult = subRes;
+              if (subRes && subRes.submitted) {
+                cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
+                if (isDurableSubmitCmd && cmdBeginSubmitSent && cmdJobId && cmdLeaseEpoch != null) {
+                  await callBridgeJobEndpoint('/jobs/submit-result', {
+                    job_id: cmdJobId,
+                    lease_epoch: cmdLeaseEpoch,
+                    outcome: 'SUBMITTED',
+                    evidence_ref: `ext://tab/${ft.id}/cmd/${cmd.id}`,
+                    actor: profileId
+                  }, settings);
+                }
+              } else if ((subRes && subRes.postSubmitUnknown) || cmdBeginSubmitSent) {
+                cmdStatus = 'UNKNOWN';
+                cmdErrCode = (subRes && subRes.code) || 'SUBMISSION_UNKNOWN';
+                cmdErrMsg = (subRes && subRes.error) || 'SUBMISSION_UNKNOWN';
+                if (isDurableSubmitCmd && cmdBeginSubmitSent && cmdJobId && cmdLeaseEpoch != null) {
+                  await callBridgeJobEndpoint('/jobs/submit-result', {
+                    job_id: cmdJobId,
+                    lease_epoch: cmdLeaseEpoch,
+                    outcome: cmdErrCode === 'ACCOUNT_HELD' ? 'PROVIDER_HOLD' : 'UNKNOWN',
+                    error_code: cmdErrCode,
+                    error_message: cmdErrMsg,
+                    actor: profileId
+                  }, settings);
+                }
+              } else {
+                cmdStatus = 'FAILED';
+                cmdErrCode = (subRes && subRes.code) || null;
+                cmdErrMsg = (subRes && subRes.error) || 'submit_job failed';
+              }
             }
           }
         }
@@ -2128,7 +2434,21 @@ async function pullFromBridge(manual) {
         const ft = findExactProjectTab(tabs, reqProj);
         const files = (cmd.args && Array.isArray(cmd.args.files)) ? cmd.args.files : [];
         if (ft && files.length) {
-          // V3.1 (RT-13): Serialize preupload_assets under withUiLock so it NEVER races submit/set_mode!
+          const preAccountId = String(
+            cmd.target_account_id ||
+              (cmd.args && (cmd.args.account_id || cmd.args.accountId)) ||
+              settings.accountLabel ||
+              'default'
+          ).trim() || 'default';
+          const preProviderProjectId = extractFlowProjectIdFromUrl(ft.url) || reqProj || null;
+          const preOpts = {
+            assetsMeta: (cmd.args && Array.isArray(cmd.args.assets)) ? cmd.args.assets : [],
+            expectedMetaByFile: (cmd.args && cmd.args.expectedMetaByFile) || undefined,
+            accountId: preAccountId,
+            providerProjectId: preProviderProjectId,
+            commandId: cmd.id
+          };
+          // V3.1 (RT-13 / F04): Serialize preupload_assets under withUiLock and emit structured uploadedAssets receipts!
           const preRes = await withUiLock(async () => {
             if (ft.windowId) await chrome.windows.update(ft.windowId, { focused: true }).catch(() => {});
             await chrome.tabs.update(ft.id, { active: true }).catch(() => {});
@@ -2136,11 +2456,24 @@ async function pullFromBridge(manual) {
             await dbgAttach(ft.id);
             try {
               await sleep(900);
-              return await preuploadAssetsBatch(ft.id, files);
+              return await preuploadAssetsBatch(ft.id, files, preOpts);
             } finally {
               await dbgDetach(ft.id);
             }
           });
+          // F04: Proactively push verified upload receipts to bridge (idempotent with /command-result ingestion)
+          if (preRes && Array.isArray(preRes.uploadedAssets) && preRes.uploadedAssets.length > 0) {
+            await fetch(`${base}/assets/upload-receipt`, {
+              method: 'POST',
+              headers: authJsonHeaders,
+              body: JSON.stringify({
+                receipts: preRes.uploadedAssets,
+                account_id: preAccountId,
+                provider_project_id: preProviderProjectId,
+                profile_id: profileId
+              })
+            }).catch(() => {});
+          }
           lastInspect = { action: 'preupload_assets', commandId: cmd.id, tabUrl: ft.url, result: preRes };
           cmdResult = preRes;
           if (!preRes || !preRes.ok) {
@@ -2426,6 +2759,8 @@ async function pullFromBridge(manual) {
 
   // V3.1 (F05 / CRIT-03): Persist projectId, providerProjectId (normalized), jobIds, requiredAssetsByShot, accountId, idempotencyKey & batchId on queue!
   const queue = await withLock(() => replaceQueue(batch.prompts, batch.delaySeconds, {
+    fromBridge: true,
+    durableMode: true,
     mode: batch.mode,
     aspectRatio: batch.aspectRatio,
     labelPrefix: batch.labelPrefix,
@@ -2544,13 +2879,23 @@ const handlers = {
       const queue = await getQueue();
       if (!queue || !queue.items.length) throw new Error('Chưa có hàng đợi. Sinh hoặc dán prompt trước.');
       if (queue.running) throw new Error('Hàng đợi đang chạy rồi.');
-      if (!queue.items.some(i => i.status === 'pending')) {
+      if (!queue.items.some(i => i.status === 'pending' || i.status === 'paused')) {
         throw new Error('Không còn cảnh nào chờ gửi. Bấm 🔁 Thử lại lỗi hoặc 🗑 Xóa để tạo đợt mới.');
       }
+      // Resume pre-click paused items (e.g. after temporary BRIDGE_UNREACHABLE) — NEVER touch 'unknown'!
+      queue.items.forEach(i => {
+        if (i.status === 'paused') {
+          i.status = 'pending';
+          delete i.lastErrorCode;
+          delete i.error;
+        }
+      });
       if (!queue.batchId) queue.batchId = 'q' + queue.epoch;
       await chrome.alarms.clear(ALARM_NEXT);
       await chrome.alarms.create(ALARM_WATCHDOG, { periodInMinutes: 1 });
       queue.running = true;
+      queue.status = 'running';
+      delete queue.pauseReason;
       queue.epoch = Date.now();
       await setQueue(queue);
       return {
@@ -2657,8 +3002,9 @@ const handlers = {
           orphans.push({ label: i.label, prompt: i.prompt });
           i.status = 'unknown';
           i.error = 'SUBMISSION_UNKNOWN: Cần đối soát trước khi quyết định gửi lại.';
-        } else if (i.status === 'error') {
+        } else if (i.status === 'error' || i.status === 'paused') {
           i.status = 'pending';
+          delete i.lastErrorCode;
           delete i.error;
         }
       });

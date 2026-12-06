@@ -41,6 +41,41 @@ function isSyntheticTestFixtureFile(relPath) {
   );
 }
 
+export function isResouresDirGitignored(root) {
+  try {
+    execFileSync('git', ['check-ignore', '--no-index', '-q', 'RESOURES/probe.json'], {
+      cwd: root,
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    return true;
+  } catch (err) {
+    // Exit status 1 means git ran cleanly inside a worktree and confirmed the path is NOT ignored.
+    if (err && err.status === 1) {
+      return false;
+    }
+    // Fallback when git check-ignore cannot execute (e.g., outside a git worktree).
+    const gitignorePath = path.join(root, '.gitignore');
+    if (!fs.existsSync(gitignorePath)) return false;
+    try {
+      const lines = fs.readFileSync(gitignorePath, 'utf8').split(/\r?\n/);
+      let ignored = false;
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        if (/^!\/?RESOURES(?:\/|\/\*|\/\*\*)?$/.test(line)) {
+          ignored = false;
+        } else if (/^\/?RESOURES(?:\/|\/\*|\/\*\*)?$/.test(line)) {
+          ignored = true;
+        }
+      }
+      return ignored;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export function scanRepositorySecurity({ studioRoot = DEFAULT_STUDIO_ROOT } = {}) {
   const root = path.resolve(studioRoot);
   const trackedRaw = execFileSync('git', ['ls-files'], {
@@ -95,18 +130,12 @@ export function scanRepositorySecurity({ studioRoot = DEFAULT_STUDIO_ROOT } = {}
 
   const resouresDir = path.join(root, 'RESOURES');
   let localCookieFilesCount = 0;
-  let resouresIgnored = false;
   if (fs.existsSync(resouresDir)) {
     try {
       localCookieFilesCount = fs.readdirSync(resouresDir).filter((n) => /cookie|storageState/i.test(n)).length;
     } catch { /* ignore */ }
-    try {
-      execFileSync('git', ['check-ignore', '-q', 'RESOURES/'], { cwd: root, windowsHide: true });
-      resouresIgnored = true;
-    } catch {
-      resouresIgnored = false;
-    }
   }
+  const resouresIgnored = isResouresDirGitignored(root);
 
   const criticalFindings = findings.filter((f) => f.severity === 'CRITICAL');
   const highFindings = findings.filter((f) => f.severity === 'HIGH');

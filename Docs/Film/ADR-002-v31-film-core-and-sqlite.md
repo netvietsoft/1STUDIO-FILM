@@ -1,10 +1,10 @@
 # ADR-002: Kiến Trúc `TOOLS/film-core/`, Chiến Lược SQLite Driver, Profile `FILM` (`U01`) & Kiểm Toán Diff `F01–F15` (`3c82add` → `67e1ce7`)
 
 - **ADR ID:** `ADR-002`
-- **Trạng thái:** **`PROPOSED / IMPLEMENTED & OFFLINE_VERIFIED (U01–U18 implemented; Round 2 remediation closing MAJ-01/MIN-01; U19 live pilot = SPEC_ONLY / NOT_RUN; root governance edits gated on Human Pin)`**
-- **Ngày lập:** `2026-12-06` (`Asia/Ho_Chi_Minh`)
-- **Nhánh làm việc:** `feat/sop-v3-filmos-runtime`
-- **Baseline đối chiếu:** `3c82add7bc109f3fe34e94d6eaf3e8986c5a63fd` (`2026-12-05`) → **HEAD hiện hành:** `67e1ce7` (`2026-12-06`)
+- **Trạng thái:** **`PROPOSED / IMPLEMENTED & OFFLINE_VERIFIED (V3.1 U01–U18 + V3.1.1 Integration Hardening F01–F14, Clean-Checkout Portability & Offline CI; U19 live pilot & SHOT_005 paid retake = NOT_RUN; macos_support = NOT_TESTED; nle_import_status = XML_GENERATED_UNVERIFIED; root governance edits gated on Human Pin)`**
+- **Ngày lập:** `2026-12-06` (`Asia/Ho_Chi_Minh`) · **Cập nhật V3.1.1:** `2026-12-06`
+- **Nhánh làm việc:** `feat/v31-hardening-integration-f01-f14` (kế thừa từ `feat/sop-v3-filmos-runtime` / `7b54ab8`)
+- **Baseline đối chiếu:** `3c82add7bc109f3fe34e94d6eaf3e8986c5a63fd` (`2026-12-05`) → `67e1ce7` → `7b54ab8` (`2026-12-06`) → **`V3.1.1 Hardening`**
 - **Tác giả:** Agent 1 (V3.1 Architect & Contract Owner)
 - **Kế thừa & liên kết:** [ADR-001](../Decisions/ADR-001-film-production-profile.md) · [FILM_RUNTIME.md](../Architecture/FILM_RUNTIME.md) · [FILM_PRODUCTION_SOP.md](../Workflows/FILM_PRODUCTION_SOP.md)
 
@@ -31,12 +31,12 @@ Theo **Mục 8.3** của đặc tả V3.1, mọi phát hiện `F01–F15` **ph�
 - **Quyết định:** Tạo không gian lõi **`TOOLS/film-core/`** chạy cùng tiến trình trên một host (zero external npm packages, pure Node.js v20 ESM `.mjs` / CJS `.cjs` + Python 3 `sqlite3` bridge khi cần), gồm 7 phân hệ module:
   - `TOOLS/film-core/contracts/` — **`OFFLINE_VERIFIED`** (8 JSON Schema Draft-07 + `index.mjs` validator, canonical SHA-256, verdict aggregator `FAIL > BLOCKED > REVIEW > PASS`, exit codes `0/2/3/4/1`, 14 core `RUNTIME_ERROR_CODES` + 8 extended operational codes = 22 `ALL_RUNTIME_ERROR_CODES` khớp `runtime.schema.json`).
   - `TOOLS/film-core/migrations/` — **`OFFLINE_VERIFIED`** (`001_runtime.sql` là Single Source of Truth gồm đủ 22 bảng, toàn bộ cột runtime/finance/series/QA bản địa — 0 cột vá ngầm side-band, FK, CHECK constraints, indexes, `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, `PRAGMA foreign_keys = ON`).
-  - `TOOLS/film-core/runtime/` — **`IMPLEMENTED`** *(chờ xác nhận Round 2 sau vá `CRIT-03`/`MAJ-01`/`MAJ-04`)* (Owner: Agent 2 — `U04..U08`, `U13`, `U15`).
-  - `TOOLS/film-core/quality/` — **`IMPLEMENTED`** *(chờ xác nhận Round 2 sau vá `CRIT-01`/`CRIT-02`/`CRIT-04`/`MAJ-02`)* (Owner: Agent 3 / Film QA — `U03`, `U09..U11`).
-  - `TOOLS/film-core/postprod/` — **`IMPLEMENTED`** *(chờ xác nhận Round 2; `nle_import_status: XML_GENERATED_UNVERIFIED`)* (Owner: Agent 3 — `U03`, `U12`, `U13`).
-  - `TOOLS/film-core/series/` — **`IMPLEMENTED`** *(chờ xác nhận Round 2)* (Owner: Agent 3 — `U14`, `U18`).
-  - `TOOLS/film-core/finance/` — **`IMPLEMENTED`** *(chờ xác nhận Round 2)* (Owner: Agent 2 — `U15`).
-  - `U19` (3-episode live pilot) — **`SPEC_ONLY` / `NOT_RUN`**; `macos_support: NOT_TESTED`; `nle_import_status: XML_GENERATED_UNVERIFIED`.
+  - `TOOLS/film-core/runtime/` — **`OFFLINE_VERIFIED` (V3.1 + V3.1.1 Hardening `F04–F08`)** (Owner: Agent 2 — `U04..U08`, `U13`, `U15`).
+  - `TOOLS/film-core/quality/` — **`OFFLINE_VERIFIED` (V3.1 + V3.1.1 Hardening `F01–F03`)** (Owner: Agent 3 / Film QA — `U03`, `U09..U11`).
+  - `TOOLS/film-core/postprod/` — **`OFFLINE_VERIFIED` (V3.1 + V3.1.1 Hardening `F10–F12`, `F14`; `nle_import_status: XML_GENERATED_UNVERIFIED`)** (Owner: Agent 3 — `U03`, `U12`, `U13`).
+  - `TOOLS/film-core/series/` — **`OFFLINE_VERIFIED` (V3.1 + V3.1.1 Hardening `F13`)** (Owner: Agent 3 — `U14`, `U18`).
+  - `TOOLS/film-core/finance/` — **`OFFLINE_VERIFIED` (V3.1 + V3.1.1 Hardening `F09`)** (Owner: Agent 2 — `U15`).
+  - `U19` (3-episode live pilot) & `SHOT_005` paid retake — **`SPEC_ONLY` / `NOT_RUN`**; `macos_support: NOT_TESTED`; `nle_import_status: XML_GENERATED_UNVERIFIED`; Ubuntu CI workflow đã sẵn sàng trong `.github/workflows/film-core-ci.yml` (chờ chạy remote khi push).
 - **Tương thích 100% với FilmOS V3.0:** `TOOLS/film-core/contracts/` tương thích ngược hoàn toàn với `TOOLS/FilmOS/Docs/Contracts/v3/contracts-v3.schema.json`:
   - Cùng 4 trạng thái verdict bất biến: `PASS | FAIL | REVIEW | BLOCKED` (`STALE` là metadata độ mới evidence, không bao giờ là verdict thứ 5).
   - Cùng hàm canonical JSON sorted-keys (`canonicalizeJson` + `computeCanonicalSha256` tạo ra SHA-256 khớp từng bit với `computeSha256Json` của V3.0).
@@ -118,8 +118,37 @@ Theo **Mục 8.3** của đặc tả V3.1, mọi phát hiện `F01–F15` **ph�
 
 ## 5. Rollback & Kiểm Chứng Bắt Buộc
 
-- **Kiểm chứng ADR-002 / U01–U02:**
-  1. `node --check TOOLS/film-core/contracts/index.mjs` và `node --check scripts/verify.mjs`.
+- **Kiểm chứng ADR-002 / U01–U02 & V3.1.1 Hardening:**
+  1. `node --check TOOLS/film-core/contracts/index.mjs`, `node --check scripts/verify.mjs`, `node --check scripts/audit-local-media.mjs`.
   2. Nạp `TOOLS/film-core/migrations/001_runtime.sql` bằng Python `sqlite3` trên DB tạm (WAL + FK ON + nạp lặp 2 lần kiểm tính idempotent + `conn.backup()` kiểm restore + `PRAGMA integrity_check`).
-  3. Chạy `node scripts/verify.mjs --profile film` đạt `PASS` (không fail vì thiếu `ao`/`adb`) và giữ nguyên hành vi mặc định `node scripts/verify.mjs`.
-- **Rollback:** Toàn bộ thay đổi nằm trên nhánh `feat/sop-v3-filmos-runtime` trong thư mục mới `TOOLS/film-core/`, `Docs/Film/`, và nhánh `--profile film` cô lập trong `scripts/verify.mjs`; có thể `git revert` sạch sẽ không ảnh hưởng `TOOLS/FilmOS/` hay quy trình phần mềm mặc định.
+  3. Chạy `node scripts/verify.mjs --profile film`, `node TOOLS/FilmOS/runtime/gates/repo-security-scan.mjs`, `node scripts/audit-local-media.mjs`, và bộ test offline (`tests/film-core/*.test.mjs`, `TOOLS/FilmOS/tests/*.test.mjs`).
+- **Rollback:** Toàn bộ thay đổi nằm trên nhánh phát triển (`feat/v31-hardening-integration-f01-f14`) trong `TOOLS/film-core/`, `.github/workflows/film-core-ci.yml`, `scripts/audit-local-media.mjs`, `Docs/Film/`, và nhánh `--profile film` cô lập trong `scripts/verify.mjs`; có thể `git revert` sạch sẽ không ảnh hưởng quy trình phần mềm mặc định.
+
+---
+
+## 6. Phụ Lục V3.1.1 — Ma Trận Toolchain Hỗ Trợ (Đợt C #7), Đóng 14 Lỗi Tích Hợp (`F01–F14` hậu `7b54ab8`) & Tính Tái Lập Git Sạch
+
+> **Phân biệt phạm vi rõ ràng:** Mục 3 ở trên lưu trữ kiểm toán lịch sử `F01–F15` giữa `3c82add` → `67e1ce7`. Mục 6 dưới đây ghi nhận đợt siết tích hợp **V3.1.1** đóng 14 phát hiện tích hợp (`F01–F14`) và 7 ca tái lập Git sạch nêu trong báo cáo kiểm tra độc lập tại commit `7b54ab878b270b5a1ba5bc2799340acf2cd3a999` (`2026-12-06`).
+
+### 6.1. Ma Trận Toolchain Hỗ Trợ Chính Thức (Đợt C #7)
+
+| Thành phần | Yêu cầu tối thiểu | Môi trường Windows đã đo trực tiếp | Mục tiêu Linux CI (`.github/workflows/film-core-ci.yml`) | Ghi chú tương thích & portable |
+| :--- | :---: | :--- | :--- | :--- |
+| **Node.js** | **`>=20.x`** | `v20.20.2` (x64, zero external npm packages) | `ubuntu-latest` matrix **`20`**, **`24`** | Thuần ESM/CJS chuẩn Node (`node:test`, `node:crypto`, `node:http`); không phụ thuộc native addon. |
+| **Python 3 + `sqlite3`** | **`>=3.12`** (`sqlite3 >=3.35`) | Python `3.13.17` (`SQLite 3.50.4`) | Python **`3.12`** (`sqlite3 >=3.35`; kiểm thử độc lập đã xác nhận `3.12.16` / SQLite `3.53.1`) | Yêu cầu `WAL`, `PRAGMA synchronous = FULL`, `PRAGMA foreign_keys = ON`, `BEGIN IMMEDIATE`, `conn.backup()`. |
+| **FFmpeg / FFprobe** | **`>=7.x`** | FFmpeg `N-129410` (`libx264`, `aac`, `xfade`, `acrossfade`, `loudnorm`) | `apt-get install -y ffmpeg` (xác minh `ffmpeg -version`, `ffprobe -version`) | Mọi fixture BT.709 tổng hợp bắt buộc gắn rõ `setparams` / `x264-params` (`colorprim=bt709:transfer=bt709:colormatrix=bt709`) để `ffprobe` đọc đủ `color_primaries`/`color_trc`/`color_space` mà không nới lỏng `technical.py`. |
+
+### 6.2. Tóm Tắt Đóng 14 Nhóm Lỗi Tích Hợp V3.1.1 (`F01–F14` hậu `7b54ab8`)
+
+| Nhóm | Phạm vi module | Quyết định kiến trúc & cơ chế đóng kín V3.1.1 |
+| :---: | :--- | :--- |
+| **`F01–F03`** | `quality/cli.mjs`, `quality/release-gate.mjs`, `quality/checks/semantic.mjs` | **Khóa policy & provenance bất biến:** CLI `--policy` là nguồn tin cậy duy nhất (cấm JSON đầu vào ghi đè `payload.policy`); mọi QA check bắt buộc khớp `episode_id`, `take_id`, `subject_hash`, `policy_hash`, giải quyết artifact tồn tại thật trên đĩa kèm hash thực, thiếu bằng chứng freshness trả `BLOCKED`, tuyệt đối không mượn approval master làm approval từng take (`F02`); duyệt nghe thoại (`voice listening review`) yêu cầu phiên xác thực tin cậy gắn `audio/master hash` & revision (`F03`), giữ `REVIEW` nếu chỉ có trường tự khai. |
+| **`F04–F09`** | `bridge/flow-bridge.js`, `extension/background.js`, `runtime/{job-service,account-policy}.cjs`, `finance/cost-ledger.mjs` | **Đóng kín chuỗi upload → admission → submit → ngân sách:** Pre-upload ghi receipt xác minh (`POST /assets/upload-receipt` & `/command-result`) cập nhật SQLite và chuyển `WAIT_ASSETS -> READY` (`F04`); extension bắt buộc pause fail-closed khi `BRIDGE_UNREACHABLE`, cấm fallback gửi job không có lease/grant/journal (`F05`); tạo batch và toàn bộ jobs trong một transaction nguyên tử duy nhất, không public batch dở (`F06`); tính byte-fingerprint SHA-256/revision của `referenceImages` trước bước idempotency để phát hiện `IDEMPOTENCY_CONFLICT` khi nội dung file đổi cùng đường dẫn (`F07`); `max_concurrency` định nghĩa rõ trên toàn bộ operation đang chạy hoặc chưa đối soát (`LEASED`, `SUBMITTING`, `SUBMITTED`, `GENERATING`, `UNKNOWN`) (`F08`); `ACTUAL` chỉ có credits (`actual_amount=null`) bảo toàn monetary exposure cho tới khi xác minh số tiền thực/zero-charge/release, và nối nguyên tử `CostLedgerService` reservation vào `requestSubmitGrant` (`F09`). |
+| **`F10–F14`** | `postprod/{render,nle-export,media-validator}.mjs`, `series/index.mjs` | **Đồng nhất hậu kỳ, CAS DB & giải mã pixel thực:** Render master thực thi trực tiếp `xfade` / `acrossfade` từ EDL và xuất trường `bus_provenance` trung thực cho các audio stems (`F10`); hỗ trợ tường minh `nleSourceMode: 'conformed' \| 'original'` với trim & SHA-256 đồng bộ chính xác từng tệp giao (`F11`); tổng hợp verdict hậu kỳ fail-closed, lỗi xuất NLE không bao giờ trả `PASS` (`F12`); `SeriesManager` thực hiện compare-and-swap (CAS) revision ngay trong SQLite `BEGIN IMMEDIATE` chống ghi đè đa instance (`F13`); `media-validator.mjs` giải mã pixel thực cho WebP/JPEG, chặn mọi tệp chỉ có header VP8X rỗng bitstream (`F14`). |
+
+### 6.3. Tách Bạch Clean-Checkout CI, `SEC01` & Ranh Giới Trung Thực
+
+- **Sửa `SEC01` trên clean checkout:** `TOOLS/FilmOS/runtime/gates/repo-security-scan.mjs` luôn chạy `git check-ignore --no-index -q RESOURES/probe.json` (kèm fallback đọc `.gitignore` khi ngoài git worktree) độc lập với sự tồn tại của thư mục `RESOURES/` trên đĩa.
+- **Tách audit media cục bộ ngoài Git:** `scripts/audit-local-media.mjs` gom riêng 3 tập dữ liệu untracked (`PROJECTS/flow-pilot-ep01/clips/*.mp4`, `PROJECTS/bruno-ep01-full-3min/v2_master/clips/*.mp4`, `TOOLS/FilmOS/Docs/superpowers/research/corpus/corpus.jsonl`), báo trung thực `local_media_mode` (`POPULATED_LOCAL_DISK | CLEAN_GIT_CHECKOUT`), thoát `0` khi sạch/đạt kỳ vọng và thoát `4` (`BLOCKED`) nếu truyền `--require-local-media` trên checkout sạch.
+- **Workflow CI offline thực tế:** `.github/workflows/film-core-ci.yml` (`ubuntu-latest`, Node `20`/`24`, Python `3.12`, FFmpeg, `permissions: contents: read`, `FLOW_ENFORCE_MONEY_GATE: '1'`, không secret/API trả phí).
+- **Ranh giới công bố trung thực (Scope Lock bất biến):** `OFFLINE_VERIFIED` trên Windows host + mô phỏng clean checkout; CI Ubuntu đã cấu hình sẵn tại `.github/workflows/film-core-ci.yml` (chưa tuyên bố đã chạy remote trên GitHub trước khi push); **`macos_support: NOT_TESTED`**; **`nle_import_status: XML_GENERATED_UNVERIFIED`**; **`U19` pilot 3 tập live & `SHOT_005` paid retake vẫn là `NOT_RUN`**.

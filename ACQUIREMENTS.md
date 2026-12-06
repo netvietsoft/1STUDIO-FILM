@@ -40,6 +40,7 @@
 | ACQ-20261205-032 | STANDARD | PERFORMANCE | ai-film/v3-turbo-sop-flowkit | 1STUDIO V2.5 Turbo + SOP V3.0 & FlowKit/Creator Standard (`AF-ERR-96..101 / ENG-ERR-97..102`): `3.02×` faster post-prod (`h264_qsv`/`nvenc` + 3 workers + `-c copy` Hard Cuts + Premiere FCP7 `.xml` & 3 WAV stems), Dual-Profile Turbo (`batchesByProject` + `preupload_assets` multi-file CDP + `delay 45s` + `3600s` Account Circuit Breaker), SOP V3.0 Fail-Closed Gates (`UNCERTAIN -> REVIEW`, `selected_take_id`, 2-strike Retake Ladder `L1-L7`, `T01-T25`, `Cost_per_approved_minute`) & 3D Clay Pre-Vis / Shorts 4-Pillar SFX Sync | 2026-12-05 | ceo-1company |
 | ACQ-20261205-033 | STANDARD | ARCHITECTURE | filmos/sop-v3-runtime-scale-s0 | `1STUDIO FilmOS SOP V3.0` Scale Gate S0 Foundation: 12 zero-dep runtime engines, 24 JSON Schema v3 contracts, 9 fail-closed gates (`GATE_A..I`), CrashSafe WAL + Idempotency + MoneyGate, 5-layer QC (19 `FC_*`, 100-pt Rubric, 2-strike `L1–L7`), Knowledge Factory SQLite WAL FTS5 + 3-mirror SHA-256 sync & 43/43 independent Red-Team verified offline suite (`T01–T25` + `K01–K06` + `H01–H03` + `RT01–RT07`) | 2026-12-05 | ceo-1company |
 | ACQ-20261206-034 | STANDARD | ARCHITECTURE | film-core/v31-sqlite-qa-nle-series | `1STUDIO-FILM V3.1` Unified Single-Host `TOOLS/film-core/` (`OFFLINE_VERIFIED`, `121/121 PASS`): SQLite `3.50.4` WAL `PRAGMA synchronous=FULL` (22 bảng, `BEGIN IMMEDIATE`, `conn.backup()` hot backup/restore), 8 JSON Schema Draft-07 + `validateV31Contract`, Lease/SubmitGrant/`UNKNOWN` Reconcile/Account Hold xuyên HTTP+MCP+`mcpb`, Atomic Cost Ledger Hard-Cap (`null` unknown, tách currency/credit), Out-of-Band HMAC Anti-Spoof Release Gate, Real PNG CRC32+zlib & Full-Decode Media Validator, Rational-FPS EDL + `<transitionitem>` NLE XML (`0`-frame drift), Unified `technical.py` Detector, `SHOT_005` 6-Pips Regression Fixture, Versioned Series/WorldState & `verify.mjs --profile film` | 2026-12-06 | ceo-1company |
+| ACQ-20261206-035 | STANDARD | ARCHITECTURE | film-core/v311-hardening-clean-ci | `1STUDIO-FILM V3.1.1` Cross-Module Integration Hardening & Clean-Checkout CI (`OFFLINE_VERIFIED`, `141/141 PASS` Workspace + Clean Git Checkout): Immutable CLI `--policy`, Strict Master/Shot QA & Per-Take Approval Provenance, Out-of-Band Voice Listening Auth, Verified `preupload -> WAIT_ASSETS -> READY` Receipts, Offline Bridge `BRIDGE_UNREACHABLE` Pause, Single-Tx Atomic Batch+Jobs & Byte-Fingerprinted Idempotency, `SUBMITTED`/`UNKNOWN` Concurrency Slots, Synchronous CJS/ESM `CostLedgerService` Hard-Cap Wired into `requestSubmitGrant` (Preserving Credits-Only Money Exposure), Real FFmpeg `xfade`/`acrossfade` Render + Rebased Conformed/Original NLE XML, Atomic SQLite `SeriesManager` CAS, Fail-Closed WebP/JPEG FFmpeg Pixel Decode & `.github/workflows/film-core-ci.yml` (`Node 20/24`) | 2026-12-06 | ceo-1company |
 
 ---
 
@@ -1807,3 +1808,45 @@ Không tuyên bố `PILOT_ACCEPTED`, `LIVE_VERIFIED`, `NLE_VERIFIED` hoặc `mac
 ### Links
 - Related ERR-ID: `ERR-20261206-032`
 - Files: `TOOLS/film-core/cli.mjs`, `TOOLS/film-core/migrations/001_runtime.sql`, `TOOLS/film-core/contracts/index.mjs`, `Docs/Film/ADR-002-v31-film-core-and-sqlite.md`, `Docs/Film/V31_BACKLOG_AND_MIGRATION_RUNBOOK.md`, `Docs/Film/FILM_PROFILE_OPERATIONS.md`, `PHAN-BIEN/PHAN_BIEN_V31_OFFLINE_VERIFIED.md`, `tests/film-core/runtime.test.mjs`, `tests/film-core/quality.test.mjs`, `tests/film-core/postprod_series_cost_ops.test.mjs`
+
+
+---
+
+## ACQ-20261206-035 — Chuẩn Khép Kín Ranh Giới Tích Hợp `1STUDIO-FILM V3.1.1` (`F01–F14` Hardening, Clean-Checkout Portability & GitHub Actions Offline CI)
+
+- Status: STANDARD
+- Category: ARCHITECTURE
+- Component/Module: `TOOLS/film-core/`, `TOOLS/ExtentionVideo/{bridge,extension}`, `TOOLS/FilmOS/runtime/gates/repo-security-scan.mjs`, `.github/workflows/film-core-ci.yml`, `scripts/audit-local-media.mjs`, `tests/film-core/`
+- Created at: 2026-12-06
+- Updated at: 2026-12-06
+- Owner/Agent: `ceo-1company`
+- Tags: `film-core`, `v3.1.1`, `f01-f14`, `clean-checkout`, `github-actions-ci`, `sqlite-cas`, `xfade`, `nle-relink`, `budget-admission`, `anti-spoof`
+- Supersedes: None
+- Superseded by: None
+
+### Distilled knowledge
+1. **Ràng Buộc Đầu-Cuối Cổng Phát Hành & Kiểm Định (`F01–F03` + `CRIT-01/02`, `MAJ-03`):**
+   - CLI `release-check` chỉ tin bộ luật nạp từ `--policy` đã chốt (cấm override từ `--input` JSON -> `POLICY_OVERRIDE_FORBIDDEN`).
+   - Mọi QA check cấp master (`technical.*`, `continuity.*`) bắt buộc khớp `masterSha` bất kể payload có gài `shot_id`/`take_id`; mọi selected take bắt buộc có bản ghi `takeApproval` thật khớp `(take_id, shot_id, subject_hash)` không trùng `approval_event_id`; master approval bắt buộc khóa đủ `(policy_hash, policy_version, episode_id)`; và duyệt nghe thoại (`semantic.mjs`) bắt buộc đi qua cùng xác thực `trustedAuthContext` + hash/revision âm thanh thật.
+2. **Khép Vòng Trạng Thái Runtime, Bridge, Extension & Ngân Sách (`F04–F09` + `MAJ-01/02`):**
+   - `preupload_assets` chỉ chuyển `asset_uploads` sang `READY` & nâng job `WAIT_ASSETS -> READY` (`refreshJobsWaitingForAssets`) khi có bằng chứng xác minh thật từ extension (`provider_asset_id`/`evidence_locator`/`tabUrl`/`evidence_ref`, cấm server tự bịa locator); mọi durable job & lệnh `submit_job` tạm dừng fail-closed (`BRIDGE_UNREACHABLE`, `0` click) nếu bridge mất kết nối.
+   - Tạo batch + toàn bộ jobs + đăng ký assets chạy trong **1 transaction SQLite `BEGIN IMMEDIATE`** sau khi hash bytes từng ref theo đúng thứ tự (`409 IDEMPOTENCY_CONFLICT` khi đổi 1 byte hoặc đảo thứ tự); `ACTIVE_CONCURRENCY_STATES` tính đủ `LEASED`, `SUBMITTING`, `SUBMITTED`, `GENERATING`, `UNKNOWN`.
+   - `CostLedgerService` (`cost-ledger-core.cjs` + ESM re-export `cost-ledger.mjs`) giữ nguyên exposure tiền khi `ACTUAL` chỉ có credits (`actual_amount: null`), đồng thời gắn nguyên tử vào `requestSubmitGrant` (chặn `409 BUDGET_CURRENCY_POLICY_MISMATCH`, cấm tái sử dụng reservation `job_id: null` hoặc đã đóng `ACTUAL`).
+3. **Đồng Nhất Hậu Kỳ FFmpeg/NLE, SQLite CAS & Clean-Checkout CI (`F10–F14` + `MAJ-04` + Đợt C):**
+   - `render.mjs` thực thi FFmpeg `xfade`/`acrossfade` thật theo `edl.transitions` (fail-closed `UNSUPPORTED_EDL_TRANSITION`), minh bạch `bus_provenance`, tách rõ `nleSourceMode: 'conformed' | 'original'` khớp 100% `in/out/total_frames/SHA-256`, và tổng hợp non-PASS khi NLE export lỗi.
+   - `SeriesManager` dùng SQLite `BEGIN IMMEDIATE` CAS (`assert_sql` + `run_assert_changes`) chống ghi đè giữa 2 instance/2 tiến trình OS; `media-validator.mjs` decode pixel WebP/JPEG bằng FFmpeg và fail-closed `BLOCKED / TOOL_MISSING` khi thiếu FFmpeg.
+   - Tách riêng `scripts/audit-local-media.mjs`, sửa `repo-security-scan.mjs` (`git check-ignore --no-index`), chuẩn hóa BT.709 `setparams`/`x264-params` trong test fixtures, và vận hành `.github/workflows/film-core-ci.yml` (`ubuntu-latest`, `Node 20/24`, `Python 3.12`, `FFmpeg`, `FLOW_ENFORCE_MONEY_GATE=1`).
+
+### When to use
+Mọi lần phát triển, kiểm thử CI, migration đa tập và chuẩn bị pilot live của `1STUDIO-FILM`.
+
+### When not to use
+Không thay thế cho pilot live 3 tập (`U19`), kiểm mở XML trong Premiere/Resolve thật (`XML_GENERATED_UNVERIFIED`), hoặc kiểm thử trên macOS thật (`NOT_TESTED`).
+
+### Evidence / Verification
+- **Agent 13 độc lập ký Round 2: `VERIFIED_OFFLINE_ACCEPTED`** (`0 CRITICAL`, `0 MAJOR`, `0` technical `MINOR`) tại `PHAN-BIEN/PHAN_BIEN_V311_HARDENING.md` và `AGENT-BAO-CAO/Agent_13-V311_REVIEWER_bao-cao.md`.
+- **`141 / 141 PASS` (`0 FAIL`, `0 SKIP`, `FLOW_ENFORCE_MONEY_GATE=1`)** trên CẢ workspace (`8/8` cổng CI PASS) LẪN mô phỏng **100% Clean Git Checkout** (`497` tệp, `0` `.mp4`, `0` `corpus.jsonl`, `0` `RESOURES/`, `0` `.sqlite*`, `9/9` cổng CI PASS).
+
+### Links
+- Related ERR-ID: `ERR-20261206-033`
+- Files: `.github/workflows/film-core-ci.yml`, `scripts/audit-local-media.mjs`, `TOOLS/film-core/finance/cost-ledger-core.cjs`, `TOOLS/film-core/quality/release-gate.mjs`, `TOOLS/film-core/postprod/render.mjs`, `TOOLS/film-core/series/index.mjs`, `PHAN-BIEN/PHAN_BIEN_V311_HARDENING.md`, `AGENT-BAO-CAO/Agent_13-V311_REVIEWER_bao-cao.md`

@@ -202,6 +202,227 @@ class AssetService {
     );
   }
 
+  /**
+   * Look up a registered asset strictly by content hash (sha256) and/or asset_id/revision.
+   * Never resolves by filename alone without a matching sha256 (preserves RT-09 content addressing).
+   */
+  findRegisteredAsset({ asset_id = null, asset_revision = null, sha256 = null, project_id = null } = {}) {
+    const cleanId = asset_id ? String(asset_id).trim() : null;
+    const cleanSha = sha256 ? String(sha256).trim().toLowerCase() : null;
+    const cleanProj = project_id ? String(project_id).trim() : null;
+
+    if (cleanId && asset_revision != null) {
+      const row = this.getAssetVersion(cleanId, asset_revision);
+      if (row && (!cleanSha || row.sha256 === cleanSha)) return row;
+      return null;
+    }
+    if (cleanId && cleanSha) {
+      return this.db.queryOne(
+        'SELECT * FROM assets WHERE asset_id = ? AND sha256 = ? ORDER BY asset_revision DESC LIMIT 1',
+        [cleanId, cleanSha]
+      );
+    }
+    if (cleanSha && cleanProj) {
+      const row = this.db.queryOne(
+        'SELECT * FROM assets WHERE sha256 = ? AND project_id = ? ORDER BY asset_revision DESC LIMIT 1',
+        [cleanSha, cleanProj]
+      );
+      if (row) return row;
+    }
+    if (cleanSha) {
+      return this.db.queryOne(
+        'SELECT * FROM assets WHERE sha256 = ? ORDER BY created_at DESC, asset_revision DESC LIMIT 1',
+        [cleanSha]
+      );
+    }
+    if (cleanId) {
+      return this.getAssetVersion(cleanId, null);
+    }
+    return null;
+  }
+
+  /**
+   * Read-only byte-fingerprint + SQLite op builder for atomic batch admission (F06/F07).
+   * Computes real SHA-256 on disk and determines asset_revision WITHOUT mutating SQLite yet,
+   * returning the exact INSERT + audit event ops to include inside the caller's atomic transaction.
+   */
+  prepareAssetVersionOps({
+    asset_id = null,
+    project_id,
+    entity_id = null,
+    purpose = 'reference',
+    filePath = null,
+    local_path = null,
+    relativePath = null,
+    filename = null,
+    media_type = null,
+    approval_id = null,
+    sha256 = null,
+    byte_size = null,
+    metadata = {},
+    actor = 'system',
+    now = null,
+    pendingByAssetId = null,
+  }) {
+    if (!project_id || !String(project_id).trim()) {
+      return { ok: false, status: 400, code: 'INVALID_PROJECT_ID', message: 'project_id is required' };
+    }
+    const projId = String(project_id).trim();
+    const effectiveFilePath = filePath || local_path || null;
+
+    let computedSha = sha256 ? String(sha256).trim().toLowerCase() : null;
+    let computedBytes = byte_size != null ? Number(byte_size) : null;
+    let resolvedFileName = filename ? String(filename).trim() : null;
+    let resolvedRelPath = relativePath ? String(relativePath).trim() : '';
+
+    if (effectiveFilePath) {
+      const absPath = path.resolve(String(effectiveFilePath));
+      if (!fs.existsSync(absPath)) {
+        return {
+          ok: false,
+          status: 404,
+          code: 'ASSET_FILE_NOT_FOUND',
+          message: `Asset file not found: ${absPath}`,
+        };
+      }
+      const hashed = hashFileSync(absPath);
+      computedSha = hashed.sha256;
+      computedBytes = hashed.byte_size;
+      if (!resolvedFileName) resolvedFileName = path.basename(absPath);
+      if (!resolvedRelPath) resolvedRelPath = resolvedFileName;
+    }
+
+    if (!computedSha || !/^[a-f0-9]{64}$/.test(computedSha)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_SHA256',
+        message: 'Valid 64-char hex sha256 (or readable filePath) is required',
+      };
+    }
+
+    if (!resolvedFileName) {
+      resolvedFileName = resolvedRelPath ? path.basename(resolvedRelPath) : `${asset_id || 'asset'}.bin`;
+    }
+
+    const resolvedAssetId = (asset_id && String(asset_id).trim()) || `${projId}:${resolvedFileName}`;
+    const resolvedMediaType = media_type || inferMediaType(resolvedFileName);
+    const nowIso = toIso(now);
+
+    if (pendingByAssetId && pendingByAssetId.has(resolvedAssetId)) {
+      const staged = pendingByAssetId.get(resolvedAssetId);
+      if (staged.sha256 === computedSha) {
+        return {
+          ok: true,
+          idempotent: true,
+          revision_incremented: false,
+          asset: staged,
+          ops: [],
+        };
+      }
+    }
+
+    const latest =
+      (pendingByAssetId && pendingByAssetId.get(resolvedAssetId)) ||
+      this.db.queryOne(
+        'SELECT * FROM assets WHERE asset_id = ? ORDER BY asset_revision DESC LIMIT 1',
+        [resolvedAssetId]
+      );
+
+    if (latest && latest.sha256 === computedSha) {
+      return {
+        ok: true,
+        idempotent: true,
+        revision_incremented: false,
+        asset: latest,
+        ops: [],
+      };
+    }
+
+    const nextRevision = latest ? Number(latest.asset_revision) + 1 : 1;
+    const assetVersionId = `${resolvedAssetId}@r${nextRevision}`;
+    const supersedesId = latest ? `${latest.asset_id}@r${latest.asset_revision}` : null;
+
+    const ev = this.db.buildLogEventOp({
+      event_type: latest ? 'ASSET_REVISION_INCREMENTED' : 'ASSET_VERSION_REGISTERED',
+      entity_type: 'asset',
+      entity_id: assetVersionId,
+      from_state: latest ? `${latest.asset_id}@r${latest.asset_revision}:${latest.sha256.slice(0, 12)}` : null,
+      to_state: `${resolvedAssetId}@r${nextRevision}:${computedSha.slice(0, 12)}`,
+      actor,
+      reason: latest ? 'content_sha256_changed_new_revision' : 'initial_asset_registration',
+      revision: nextRevision,
+      payload: {
+        asset_id: resolvedAssetId,
+        asset_revision: nextRevision,
+        filename: resolvedFileName,
+        sha256: computedSha,
+        byte_size: Number(computedBytes || 0),
+        supersedes_asset_id: supersedesId,
+      },
+      now: nowIso,
+    });
+
+    const assetRecord = {
+      asset_id: resolvedAssetId,
+      asset_revision: nextRevision,
+      project_id: projId,
+      entity_id: entity_id ? String(entity_id) : null,
+      purpose: String(purpose || 'reference'),
+      filename: resolvedFileName,
+      relative_path: resolvedRelPath,
+      sha256: computedSha,
+      byte_size: Number(computedBytes || 0),
+      media_type: resolvedMediaType,
+      approval_id: approval_id ? String(approval_id) : null,
+      supersedes_asset_id: supersedesId,
+      asset_version_id: assetVersionId,
+      created_at: nowIso,
+    };
+
+    if (pendingByAssetId) {
+      pendingByAssetId.set(resolvedAssetId, assetRecord);
+    }
+
+    return {
+      ok: true,
+      idempotent: false,
+      revision_incremented: !!latest,
+      previous_asset_version_id: supersedesId,
+      asset: assetRecord,
+      event_id: ev.event_id,
+      ops: [
+        {
+          mode: 'run',
+          sql: `
+            INSERT INTO assets (
+              asset_id, asset_revision, project_id, entity_id,
+              purpose, filename, relative_path, sha256, byte_size, media_type,
+              approval_id, supersedes_asset_id, metadata_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `,
+          params: [
+            resolvedAssetId,
+            nextRevision,
+            projId,
+            entity_id ? String(entity_id) : null,
+            String(purpose || 'reference'),
+            resolvedFileName,
+            resolvedRelPath,
+            computedSha,
+            Number(computedBytes || 0),
+            resolvedMediaType,
+            approval_id ? String(approval_id) : null,
+            supersedesId,
+            JSON.stringify(metadata || {}),
+            nowIso,
+          ],
+        },
+        ev.op,
+      ],
+    };
+  }
+
   recordUploadState({
     asset_id,
     asset_revision,
@@ -245,7 +466,23 @@ class AssetService {
     }
 
     const shaClean = String(sha256).trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(shaClean)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_SHA256',
+        message: 'Valid 64-char hex sha256 is required',
+      };
+    }
     const revNum = Number(asset_revision);
+    if (!Number.isInteger(revNum) || revNum < 1) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_ASSET_IDENTITY',
+        message: 'asset_revision must be a positive integer >= 1',
+      };
+    }
     const prov = String(provider || 'google-flow');
     const acctId = String(account_id).trim();
     const provProjId = String(provider_project_id).trim();
@@ -279,11 +516,11 @@ class AssetService {
       };
     }
 
+    // Match the exact UNIQUE(sha256, provider, account_id, provider_project_id) constraint
     const existing = this.db.queryOne(
       `SELECT * FROM asset_uploads
-       WHERE asset_id = ? AND asset_revision = ? AND sha256 = ?
-         AND provider = ? AND account_id = ? AND provider_project_id = ?`,
-      [String(asset_id), revNum, shaClean, prov, acctId, provProjId]
+       WHERE sha256 = ? AND provider = ? AND account_id = ? AND provider_project_id = ?`,
+      [shaClean, prov, acctId, provProjId]
     );
 
     const uploadId = existing ? existing.upload_id : `upl_${crypto.randomUUID()}`;
@@ -358,9 +595,8 @@ class AssetService {
       {
         mode: 'one',
         sql: `SELECT * FROM asset_uploads
-              WHERE asset_id = ? AND asset_revision = ? AND sha256 = ?
-                AND provider = ? AND account_id = ? AND provider_project_id = ?`,
-        params: [String(asset_id), revNum, shaClean, prov, acctId, provProjId],
+              WHERE sha256 = ? AND provider = ? AND account_id = ? AND provider_project_id = ?`,
+        params: [shaClean, prov, acctId, provProjId],
       },
     ]);
 
@@ -369,12 +605,18 @@ class AssetService {
   }
 
   verifyBatchReadiness({
-    requiredAssets = [],
+    requiredAssets = null,
+    required_assets = null,
     provider = 'google-flow',
     account_id,
     provider_project_id,
   }) {
-    if (!Array.isArray(requiredAssets) || requiredAssets.length === 0) {
+    const reqList = Array.isArray(requiredAssets)
+      ? requiredAssets
+      : Array.isArray(required_assets)
+        ? required_assets
+        : [];
+    if (reqList.length === 0) {
       return { ok: true, code: 'READY', ready: [], failed: [], unknown: [], missing: [] };
     }
     const prov = String(provider || 'google-flow');
@@ -386,7 +628,7 @@ class AssetService {
     const unknown = [];
     const missing = [];
 
-    for (const req of requiredAssets) {
+    for (const req of reqList) {
       const assetId = String(req.asset_id || '');
       let rev = req.asset_revision != null ? Number(req.asset_revision) : null;
       let sha = req.sha256 ? String(req.sha256).trim().toLowerCase() : null;
@@ -463,7 +705,7 @@ class AssetService {
     }
 
     const allReady =
-      ready.length === requiredAssets.length &&
+      ready.length === reqList.length &&
       failed.length === 0 &&
       unknown.length === 0 &&
       missing.length === 0;
@@ -477,7 +719,7 @@ class AssetService {
         failed,
         unknown,
         missing,
-        message: `Assets not ready: ${ready.length}/${requiredAssets.length} READY (${failed.length} failed, ${unknown.length} unknown/in-progress, ${missing.length} missing/stale)`,
+        message: `Assets not ready: ${ready.length}/${reqList.length} READY (${failed.length} failed, ${unknown.length} unknown/in-progress, ${missing.length} missing/stale)`,
       };
     }
 

@@ -48,8 +48,9 @@ const {
   toIso,
 } = require(path.join(TOOLS_ROOT, 'film-core', 'runtime', 'db.cjs'));
 const { AccountPolicyService } = require(path.join(TOOLS_ROOT, 'film-core', 'runtime', 'account-policy.cjs'));
-const { AssetService } = require(path.join(TOOLS_ROOT, 'film-core', 'runtime', 'asset-service.cjs'));
+const { AssetService, hashFileSync } = require(path.join(TOOLS_ROOT, 'film-core', 'runtime', 'asset-service.cjs'));
 const { CommandService } = require(path.join(TOOLS_ROOT, 'film-core', 'runtime', 'command-service.cjs'));
+const { CostLedgerService } = require(path.join(TOOLS_ROOT, 'film-core', 'finance', 'cost-ledger-core.cjs'));
 const { JobService } = require(path.join(TOOLS_ROOT, 'film-core', 'runtime', 'job-service.cjs'));
 const { ReconcileService } = require(path.join(TOOLS_ROOT, 'film-core', 'runtime', 'reconcile.cjs'));
 
@@ -88,9 +89,10 @@ function getRuntime() {
   const accountPolicy = new AccountPolicyService(db);
   const assetService = new AssetService(db);
   const commandService = new CommandService(db);
-  const jobService = new JobService(db, accountPolicy, assetService);
+  const costLedger = new CostLedgerService(db);
+  const jobService = new JobService(db, { accountPolicy, assetService, costLedger });
   const reconcileService = new ReconcileService(db, jobService);
-  _runtime = { db, accountPolicy, assetService, commandService, jobService, reconcileService };
+  _runtime = { db, accountPolicy, assetService, commandService, costLedger, jobService, reconcileService };
   return _runtime;
 }
 
@@ -189,6 +191,9 @@ const PROTECTED_BRIDGE_PATHS = new Set([
   '/jobs/begin-submit',
   '/jobs/submit-result',
   '/jobs/reconcile',
+  '/assets/upload-receipt',
+  '/budget/policy',
+  '/budget/report',
 ]);
 
 function isOriginAllowed(origin) {
@@ -332,7 +337,196 @@ function validateAndPrepareBatch(input) {
   };
 }
 
-function submitScenesBatch(input, { actor = 'api' } = {}) {
+function inferAssetMediaType(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  return undefined;
+}
+
+function tryResolveLocalProjectFile(rawPath) {
+  if (!rawPath || typeof rawPath !== 'string') return null;
+  try {
+    const resolved = path.resolve(rawPath);
+    const rel = path.relative(ALLOWED_PROJECTS_ROOT, resolved);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
+    if (!fs.existsSync(resolved)) return null;
+    const relNorm = rel.replace(/\\/g, '/');
+    return { absPath: resolved, relNorm, filename: path.basename(resolved) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * F04 — Record one or more asset upload receipts into SQLite `asset_uploads` and immediately
+ * refresh all matching `WAIT_ASSETS` jobs to `READY` when 100% of their required assets are READY.
+ */
+function recordAssetUploadReceiptsAndRefresh(rawReceipts, defaults = {}) {
+  const { assetService, jobService } = getRuntime();
+  const list = Array.isArray(rawReceipts) ? rawReceipts : rawReceipts ? [rawReceipts] : [];
+  const commandAssets = Array.isArray(defaults.commandAssets) ? defaults.commandAssets : [];
+  const recorded = [];
+  const errors = [];
+  const readyScopes = new Map();
+
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const filePath = raw.filePath || raw.local_path || raw.path || null;
+    const filename =
+      (raw.filename && String(raw.filename).trim()) ||
+      (filePath ? path.basename(String(filePath)) : null);
+
+    // Match against command payload metadata if extension omitted hash/id
+    let cmdMeta = null;
+    if (commandAssets.length > 0) {
+      cmdMeta =
+        commandAssets.find(
+          (a) =>
+            a &&
+            ((raw.sha256 && a.sha256 && String(a.sha256).toLowerCase() === String(raw.sha256).toLowerCase()) ||
+              (raw.asset_id && a.asset_id && String(a.asset_id) === String(raw.asset_id)) ||
+              (filePath && (a.filePath === filePath || a.local_path === filePath)) ||
+              (filename && a.filename && String(a.filename).toLowerCase() === filename.toLowerCase()))
+        ) || null;
+    }
+
+    let assetId = raw.asset_id || raw.assetId || (cmdMeta && cmdMeta.asset_id) || null;
+    let assetRevision =
+      raw.asset_revision ?? raw.assetRevision ?? (cmdMeta ? cmdMeta.asset_revision : null);
+    let sha = raw.sha256 || (cmdMeta && cmdMeta.sha256) || null;
+
+    // Hash local file inside ALLOWED_PROJECTS_ROOT if sha256 not supplied in receipt
+    if ((!sha || !assetId) && filePath) {
+      const localInfo = tryResolveLocalProjectFile(filePath);
+      if (localInfo) {
+        try {
+          if (!sha) sha = hashFileSync(localInfo.absPath).sha256;
+          if (!assetId) assetId = `ref_${sha256Hex(localInfo.relNorm).slice(0, 16)}`;
+        } catch {
+          // ignore read error; validation below will report clearly
+        }
+      }
+    }
+
+    // Resolve registered asset identity from SQLite `assets` by sha256 or asset_id
+    if (!assetId || assetRevision == null || !sha) {
+      const reg = assetService.findRegisteredAsset({
+        asset_id: assetId,
+        asset_revision: assetRevision,
+        sha256: sha,
+        project_id: raw.project_id || raw.projectId || defaults.project_id || null,
+      });
+      if (reg) {
+        if (!assetId) assetId = reg.asset_id;
+        if (assetRevision == null) assetRevision = Number(reg.asset_revision);
+        if (!sha) sha = reg.sha256;
+      }
+    }
+
+    const accountId =
+      String(
+        raw.account_id ||
+          raw.accountId ||
+          (cmdMeta && cmdMeta.account_id) ||
+          defaults.account_id ||
+          DEFAULT_ACCOUNT_ID
+      ).trim() || DEFAULT_ACCOUNT_ID;
+    const providerProjectId =
+      raw.provider_project_id ||
+      raw.providerProjectId ||
+      raw.projectId ||
+      (cmdMeta && cmdMeta.provider_project_id) ||
+      defaults.provider_project_id ||
+      defaults.project_id ||
+      null;
+    const provider = String(raw.provider || defaults.provider || 'google-flow').trim() || 'google-flow';
+    const status = String(raw.status || 'READY').toUpperCase();
+    const providerAssetId = raw.provider_asset_id || raw.providerAssetId || null;
+    const evidenceLocator = raw.evidence_locator || raw.evidenceLocator || null;
+    const verificationLevel = raw.verification_level || raw.verificationLevel || null;
+
+    const rec = assetService.recordUploadState({
+      asset_id: assetId,
+      asset_revision: assetRevision,
+      sha256: sha,
+      provider,
+      account_id: accountId,
+      provider_project_id: providerProjectId,
+      status,
+      provider_asset_id: providerAssetId,
+      verification_level: verificationLevel,
+      evidence_locator: evidenceLocator,
+      error_code: raw.error_code || raw.errorCode || null,
+      error_message: raw.error_message || raw.errorMessage || null,
+      actor: raw.actor || defaults.actor || 'extension',
+      now: raw.now || defaults.now || null,
+    });
+
+    if (!rec.ok) {
+      errors.push({
+        asset_id: assetId,
+        asset_revision: assetRevision,
+        sha256: sha,
+        filename,
+        status: rec.status || 400,
+        code: rec.code || 'UPLOAD_RECEIPT_INVALID',
+        message: rec.message || 'Failed to record upload state',
+      });
+      continue;
+    }
+
+    recorded.push(rec.upload);
+    if (rec.upload && rec.upload.status === 'READY') {
+      const scopeKey = `${provider}::${accountId}::${String(providerProjectId)}`;
+      if (!readyScopes.has(scopeKey)) {
+        readyScopes.set(scopeKey, {
+          provider,
+          account_id: accountId,
+          provider_project_id: String(providerProjectId),
+          sha256s: new Set(),
+        });
+      }
+      readyScopes.get(scopeKey).sha256s.add(rec.upload.sha256);
+    }
+  }
+
+  let checkedCount = 0;
+  const transitionedSet = new Set();
+  const stillWaitingSet = new Set();
+
+  for (const scope of readyScopes.values()) {
+    const refRes = jobService.refreshJobsWaitingForAssets({
+      account_id: scope.account_id,
+      provider_project_id: scope.provider_project_id,
+      provider: scope.provider,
+      sha256s: [...scope.sha256s],
+      actor: defaults.actor || 'system',
+      now: defaults.now || null,
+    });
+    if (refRes && refRes.ok) {
+      checkedCount += Number(refRes.checked_count || 0);
+      for (const jid of refRes.transitioned_job_ids || []) transitionedSet.add(jid);
+      for (const jid of refRes.still_waiting_job_ids || []) stillWaitingSet.add(jid);
+    }
+  }
+
+  for (const jid of transitionedSet) stillWaitingSet.delete(jid);
+
+  return {
+    recorded,
+    errors,
+    refresh: {
+      ok: true,
+      checked_count: checkedCount,
+      transitioned_job_ids: [...transitionedSet],
+      still_waiting_job_ids: [...stillWaitingSet],
+    },
+  };
+}
+
+function submitScenesBatch(input, { actor = 'api', simulateMidBatchErrorAt = null } = {}) {
   const prepared = validateAndPrepareBatch(input);
   const { db, accountPolicy, assetService, jobService } = getRuntime();
 
@@ -348,54 +542,14 @@ function submitScenesBatch(input, { actor = 'api' } = {}) {
   }
 
   const nowIso = toIso();
-  const payloadHash = sha256Hex(
-    canonicalJson({
-      mode: prepared.mode,
-      aspectRatio: prepared.aspectRatio,
-      projectId: prepared.projectId,
-      providerProjectId: prepared.providerProjectId,
-      accountId: prepared.accountId,
-      model: prepared.model,
-      duration: prepared.duration,
-      preset: prepared.preset,
-      prompts: prepared.prompts,
-      labels: prepared.labels || null,
-      referenceImages: prepared.referenceImages || null,
-    })
-  );
 
-  // RT-04: Batch idempotency check
-  if (prepared.idempotencyKey) {
-    const existingBatch = db.queryOne('SELECT * FROM batches WHERE idempotency_key = ?', [String(prepared.idempotencyKey)]);
-    if (existingBatch) {
-      if (existingBatch.payload_hash === payloadHash) {
-        const storedPayload = existingBatch.payload_json ? JSON.parse(existingBatch.payload_json) : {};
-        return {
-          ok: true,
-          idempotent: true,
-          id: existingBatch.batch_id,
-          batch_id: existingBatch.batch_id,
-          mode: existingBatch.mode || prepared.mode,
-          projectId: existingBatch.provider_project_id || null,
-          internalProjectId: existingBatch.project_id,
-          providerProjectId: existingBatch.provider_project_id || null,
-          accountId: existingBatch.account_id,
-          jobIds: storedPayload.jobIds || [],
-          requiredAssetsByShot: storedPayload.requiredAssetsByShot || [],
-          batch: storedPayload,
-        };
-      }
-      throw new BridgeAppError(
-        409,
-        ERROR_CODES.IDEMPOTENCY_CONFLICT,
-        `Batch idempotencyKey "${prepared.idempotencyKey}" already exists with a different payload`,
-        { existing_batch_id: existingBatch.batch_id, retryable: false }
-      );
-    }
-  }
-
-  // R2-CRIT-01: Register all referenceImages fail-closed BEFORE inserting batch/jobs so required_assets are never silently dropped!
+  // F07: Read-only byte-fingerprint ALL referenceImages in exact shot & attachment order
+  // BEFORE computing batchPayloadHash and BEFORE batch idempotency lookup!
+  // Zero DB writes occur if idempotency check subsequently rejects with 409 IDEMPOTENCY_CONFLICT.
   const requiredAssetsByShot = [];
+  const assetInsertOps = [];
+  const pendingByAssetId = new Map();
+
   for (let i = 0; i < prepared.prompts.length; i += 1) {
     const shotRefPaths =
       Array.isArray(prepared.referenceImages) && Array.isArray(prepared.referenceImages[i])
@@ -405,37 +559,32 @@ function submitScenesBatch(input, { actor = 'api' } = {}) {
     for (const refPath of shotRefPaths) {
       const relNorm = path.relative(ALLOWED_PROJECTS_ROOT, refPath).replace(/\\/g, '/');
       const assetId = `ref_${sha256Hex(relNorm).slice(0, 16)}`;
-      const ext = path.extname(refPath).toLowerCase();
-      const mediaType =
-        ext === '.png'
-          ? 'image/png'
-          : ext === '.webp'
-            ? 'image/webp'
-            : ext === '.jpg' || ext === '.jpeg'
-              ? 'image/jpeg'
-              : undefined;
-      const reg = assetService.registerAssetVersion({
+      const prepAsset = assetService.prepareAssetVersionOps({
         asset_id: assetId,
         project_id: prepared.projectId,
         purpose: 'reference',
         filePath: refPath,
         relativePath: relNorm,
         filename: path.basename(refPath),
-        media_type: mediaType,
+        media_type: inferAssetMediaType(refPath),
         actor,
         now: nowIso,
+        pendingByAssetId,
       });
-      if (!reg || !reg.ok || !reg.asset) {
+      if (!prepAsset || !prepAsset.ok || !prepAsset.asset) {
         throw new BridgeAppError(
-          (reg && reg.status) || 400,
-          (reg && reg.code) || 'ASSET_REGISTRATION_FAILED',
-          `Không thể đăng ký ảnh tham chiếu "${path.basename(refPath)}": ${(reg && reg.message) || 'unknown asset registration error'}`
+          (prepAsset && prepAsset.status) || 400,
+          (prepAsset && prepAsset.code) || 'ASSET_REGISTRATION_FAILED',
+          `Không thể đăng ký ảnh tham chiếu "${path.basename(refPath)}": ${(prepAsset && prepAsset.message) || 'unknown asset registration error'}`
         );
       }
+      if (Array.isArray(prepAsset.ops) && prepAsset.ops.length > 0) {
+        assetInsertOps.push(...prepAsset.ops);
+      }
       requiredAssets.push({
-        asset_id: reg.asset.asset_id,
-        asset_revision: Number(reg.asset.asset_revision),
-        sha256: reg.asset.sha256,
+        asset_id: prepAsset.asset.asset_id,
+        asset_revision: Number(prepAsset.asset.asset_revision),
+        sha256: prepAsset.asset.sha256,
         filename: path.basename(refPath),
         local_path: refPath,
       });
@@ -443,7 +592,145 @@ function submitScenesBatch(input, { actor = 'api' } = {}) {
     requiredAssetsByShot.push(requiredAssets);
   }
 
+  const canonicalRefFingerprintsByShot = requiredAssetsByShot.map((list) =>
+    list.map((a) => ({
+      asset_id: a.asset_id,
+      asset_revision: Number(a.asset_revision),
+      sha256: a.sha256,
+    }))
+  );
+
+  const payloadHash = sha256Hex(
+    canonicalJson({
+      mode: prepared.mode,
+      aspectRatio: prepared.aspectRatio,
+      projectId: prepared.projectId,
+      providerProjectId: prepared.providerProjectId,
+      accountId: prepared.accountId,
+      episodeId: prepared.episodeId || null,
+      model: prepared.model,
+      duration: prepared.duration,
+      preset: prepared.preset,
+      prompts: prepared.prompts,
+      labels: prepared.labels || null,
+      referenceImages: prepared.referenceImages || null,
+      requiredAssetsByShot: canonicalRefFingerprintsByShot,
+    })
+  );
+
+  const resolveExistingBatchIdempotency = (existingBatch) => {
+    if (existingBatch.payload_hash !== payloadHash) {
+      throw new BridgeAppError(
+        409,
+        ERROR_CODES.IDEMPOTENCY_CONFLICT,
+        `Batch idempotencyKey "${prepared.idempotencyKey}" already exists with a different payload or modified reference image bytes`,
+        { existing_batch_id: existingBatch.batch_id, retryable: false }
+      );
+    }
+    const storedPayload = existingBatch.payload_json ? JSON.parse(existingBatch.payload_json) : {};
+    const storedJobIds = Array.isArray(storedPayload.jobIds) ? storedPayload.jobIds.filter(Boolean) : [];
+    const dbJobsRow = db.queryOne('SELECT COUNT(*) AS cnt FROM generation_jobs WHERE batch_id = ?', [
+      existingBatch.batch_id,
+    ]);
+    const dbJobCount = dbJobsRow ? Number(dbJobsRow.cnt) : 0;
+    const expectedCount = prepared.prompts.length;
+
+    // F06 / MIN-03: Fail closed if an existing batch row is incomplete or stuck in PREPARING / CREATED!
+    if (
+      existingBatch.status === 'PREPARING' ||
+      existingBatch.status === 'CREATED' ||
+      storedJobIds.length !== expectedCount ||
+      dbJobCount !== expectedCount
+    ) {
+      throw new BridgeAppError(
+        409,
+        'BATCH_INCOMPLETE_RECOVERY_REQUIRED',
+        `Batch "${existingBatch.batch_id}" for idempotencyKey "${prepared.idempotencyKey}" is incomplete (status=${existingBatch.status}, storedJobs=${storedJobIds.length}, dbJobs=${dbJobCount}, expected=${expectedCount}); recovery required`,
+        {
+          existing_batch_id: existingBatch.batch_id,
+          batch_status: existingBatch.status,
+          stored_job_ids_count: storedJobIds.length,
+          db_jobs_count: dbJobCount,
+          expected_jobs_count: expectedCount,
+          retryable: false,
+        }
+      );
+    }
+
+    return {
+      ok: true,
+      idempotent: true,
+      id: existingBatch.batch_id,
+      batch_id: existingBatch.batch_id,
+      mode: existingBatch.mode || prepared.mode,
+      projectId: existingBatch.provider_project_id || null,
+      internalProjectId: existingBatch.project_id,
+      providerProjectId: existingBatch.provider_project_id || null,
+      accountId: existingBatch.account_id,
+      jobIds: storedJobIds,
+      requiredAssetsByShot: storedPayload.requiredAssetsByShot || [],
+      batch: storedPayload,
+    };
+  };
+
+  // RT-04 + F06 + F07: Batch idempotency check AFTER real byte-fingerprinting!
+  if (prepared.idempotencyKey) {
+    const existingBatch = db.queryOne('SELECT * FROM batches WHERE idempotency_key = ?', [String(prepared.idempotencyKey)]);
+    if (existingBatch) {
+      return resolveExistingBatchIdempotency(existingBatch);
+    }
+  }
+
   const batchId = 'b' + Date.now() + '_' + crypto.randomUUID().slice(0, 6);
+
+  // F06: Prepare ALL generation_jobs ops BEFORE executing SQLite transaction so batch + EVERY job +
+  // audit events + new asset versions commit together in ONE SINGLE ATOMIC BEGIN IMMEDIATE transaction!
+  const jobIds = [];
+  const allJobOps = [];
+  for (let i = 0; i < prepared.prompts.length; i += 1) {
+    const shotLabel =
+      prepared.labels && prepared.labels[i]
+        ? String(prepared.labels[i]).trim()
+        : `${prepared.labelPrefix}_${String(i + 1).padStart(3, '0')}`;
+    const shotIdem = prepared.idempotencyKey ? `${prepared.idempotencyKey}:${i}` : `${batchId}:${shotLabel}`;
+    const requiredAssets = requiredAssetsByShot[i] || [];
+
+    const prepJob = jobService.prepareCreateJobOps(
+      {
+        batch_id: batchId,
+        project_id: prepared.projectId,
+        provider_project_id: prepared.providerProjectId,
+        episode_id: prepared.episodeId,
+        shot_id: shotLabel,
+        take_id: `${shotLabel}_TK01`,
+        account_id: prepared.accountId,
+        mode: prepared.mode,
+        model: prepared.model,
+        aspect_ratio: prepared.aspectRatio,
+        duration: prepared.duration,
+        preset: prepared.preset,
+        label: shotLabel,
+        prompt: prepared.prompts[i],
+        required_assets: requiredAssets,
+        idempotency_key: shotIdem,
+        actor,
+        now: nowIso,
+      },
+      { includeEnsureOps: false }
+    );
+    if (!prepJob || !prepJob.ok) {
+      throw new BridgeAppError(
+        (prepJob && prepJob.status) || 500,
+        (prepJob && prepJob.code) || 'JOB_CREATION_FAILED',
+        `Không thể chuẩn bị generation_job cho ${shotLabel}: ${(prepJob && prepJob.message) || 'unknown error'}`
+      );
+    }
+    jobIds.push(prepJob.job_id);
+    if (Array.isArray(prepJob.ops) && prepJob.ops.length > 0) {
+      allJobOps.push(...prepJob.ops);
+    }
+  }
+
   const batchPayload = {
     id: batchId,
     batchId,
@@ -462,12 +749,11 @@ function submitScenesBatch(input, { actor = 'api' } = {}) {
     autoStart: prepared.autoStart,
     idempotencyKey: prepared.idempotencyKey,
     createdAt: nowIso,
-    jobIds: [],
+    jobIds,
     requiredAssetsByShot,
   };
 
-  // Persist batch atomically in SQLite BEFORE creating jobs (RT-07)
-  const batchTx = db.tx([
+  const atomicOps = [
     db.buildEnsureAccountOp(prepared.accountId, nowIso),
     db.buildEnsureProjectOp(prepared.projectId, prepared.providerProjectId, prepared.accountId, prepared.episodeId, nowIso),
     {
@@ -510,61 +796,29 @@ function submitScenesBatch(input, { actor = 'api' } = {}) {
         provider_project_id: prepared.providerProjectId,
         account_id: prepared.accountId,
         count: prepared.prompts.length,
+        job_ids: jobIds,
         mode: prepared.mode,
       },
       now: nowIso,
     }).op,
-  ]);
+    ...allJobOps,
+    ...assetInsertOps,
+  ];
+
+  const batchTx = db.tx(atomicOps, {
+    simulateMidTxErrorAt: simulateMidBatchErrorAt != null ? simulateMidBatchErrorAt : null,
+  });
   if (!batchTx.ok) {
+    if (batchTx.code === 'UNIQUE_CONSTRAINT_VIOLATION' && prepared.idempotencyKey) {
+      const racedBatch = db.queryOne('SELECT * FROM batches WHERE idempotency_key = ?', [
+        String(prepared.idempotencyKey),
+      ]);
+      if (racedBatch) {
+        return resolveExistingBatchIdempotency(racedBatch);
+      }
+    }
     throw new BridgeAppError(batchTx.status || 500, batchTx.code || ERROR_CODES.STORAGE_UNAVAILABLE, batchTx.message);
   }
-
-  // Create durable generation_jobs rows bound to this batch (with fail-closed required_assets -> WAIT_ASSETS gating)
-  const jobIds = [];
-  for (let i = 0; i < prepared.prompts.length; i += 1) {
-    const shotLabel =
-      prepared.labels && prepared.labels[i]
-        ? String(prepared.labels[i]).trim()
-        : `${prepared.labelPrefix}_${String(i + 1).padStart(3, '0')}`;
-    const shotIdem = prepared.idempotencyKey ? `${prepared.idempotencyKey}:${i}` : `${batchId}:${shotLabel}`;
-    const requiredAssets = requiredAssetsByShot[i] || [];
-
-    const createdJob = jobService.createJob({
-      batch_id: batchId,
-      project_id: prepared.projectId,
-      provider_project_id: prepared.providerProjectId,
-      episode_id: prepared.episodeId,
-      shot_id: shotLabel,
-      take_id: `${shotLabel}_TK01`,
-      account_id: prepared.accountId,
-      mode: prepared.mode,
-      model: prepared.model,
-      aspect_ratio: prepared.aspectRatio,
-      duration: prepared.duration,
-      preset: prepared.preset,
-      label: shotLabel,
-      prompt: prepared.prompts[i],
-      required_assets: requiredAssets,
-      idempotency_key: shotIdem,
-      actor,
-      now: nowIso,
-    });
-    if (!createdJob || !createdJob.ok || !createdJob.job) {
-      throw new BridgeAppError(
-        (createdJob && createdJob.status) || 500,
-        (createdJob && createdJob.code) || 'JOB_CREATION_FAILED',
-        `Không thể tạo generation_job cho ${shotLabel}: ${(createdJob && createdJob.message) || 'unknown error'}`
-      );
-    }
-    jobIds.push(createdJob.job.job_id);
-  }
-  batchPayload.jobIds = jobIds;
-  batchPayload.requiredAssetsByShot = requiredAssetsByShot;
-  db.run('UPDATE batches SET payload_json = ?, updated_at = ? WHERE batch_id = ?', [
-    JSON.stringify(batchPayload),
-    nowIso,
-    batchId,
-  ]);
 
   console.error(
     `[flow-bridge] submitScenesBatch [${prepared.mode}] [acct:${prepared.accountId}]${prepared.providerProjectId ? ` [proj:${prepared.providerProjectId.slice(0, 8)}]` : ''}: ${prepared.prompts.length} mục (id ${batchId})`
@@ -586,13 +840,14 @@ function submitScenesBatch(input, { actor = 'api' } = {}) {
 }
 
 function dispatchBridgeControl(input, { actor = 'api' } = {}) {
-  const { accountPolicy, commandService, jobService } = getRuntime();
+  const { accountPolicy, assetService, commandService, jobService } = getRuntime();
   const action = String((input && input.action) || '').trim();
   if (!VALID_COMMANDS.has(action)) {
     throw new BridgeAppError(400, 'INVALID_COMMAND_ACTION', 'action phải thuộc: ' + [...VALID_COMMANDS].join(' | '));
   }
 
-  const args = (input && (input.args || input.payload)) || {};
+  const rawArgs = (input && (input.args || input.payload)) || {};
+  const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
   let targetAccountId =
     (input && (input.targetAccountId || input.target_account_id || input.accountId)) ||
     (args && (args.accountId || args.account_id)) ||
@@ -608,8 +863,63 @@ function dispatchBridgeControl(input, { actor = 'api' } = {}) {
   const targetProfileId = (input && (input.targetProfileId || input.target_profile_id || input.profileId)) || null;
   const targetProjectId =
     (input && (input.targetProjectId || input.target_project_id || input.projectId)) ||
-    (args && (args.projectId || args.providerProjectId || args.provider_project_id)) ||
+    (args && (args.providerProjectId || args.provider_project_id || args.projectId)) ||
     null;
+
+  // F04: Enrich preupload_assets command payload with authoritative asset metadata
+  // (asset_id, asset_revision, sha256, account_id, provider_project_id, filePath) when available.
+  if (action === 'preupload_assets' && Array.isArray(args.files) && args.files.length > 0) {
+    const existingAssets = Array.isArray(args.assets) ? args.assets : [];
+    const enrichedAssets = [];
+    for (const fp of args.files) {
+      const fileStr = String(fp || '');
+      const fname = path.basename(fileStr);
+      const provided =
+        existingAssets.find(
+          (a) =>
+            a &&
+            (a.filePath === fileStr ||
+              a.local_path === fileStr ||
+              (a.filename && String(a.filename).toLowerCase() === fname.toLowerCase()))
+        ) || null;
+      let assetId = (provided && provided.asset_id) || null;
+      let assetRevision = provided && provided.asset_revision != null ? Number(provided.asset_revision) : null;
+      let sha = (provided && provided.sha256) || null;
+
+      if (!sha || !assetId || assetRevision == null) {
+        const localInfo = tryResolveLocalProjectFile(fileStr);
+        if (localInfo) {
+          try {
+            if (!sha) sha = hashFileSync(localInfo.absPath).sha256;
+            if (!assetId) assetId = `ref_${sha256Hex(localInfo.relNorm).slice(0, 16)}`;
+          } catch {
+            // keep best-effort metadata
+          }
+        }
+        const reg = assetService.findRegisteredAsset({
+          asset_id: assetId,
+          asset_revision: assetRevision,
+          sha256: sha,
+          project_id: args.internalProjectId || args.project_id || args.projectId || null,
+        });
+        if (reg) {
+          assetId = reg.asset_id;
+          assetRevision = Number(reg.asset_revision);
+          sha = reg.sha256;
+        }
+      }
+      enrichedAssets.push({
+        filePath: fileStr,
+        filename: fname,
+        asset_id: assetId,
+        asset_revision: assetRevision,
+        sha256: sha,
+        account_id: (provided && provided.account_id) || targetAccountId,
+        provider_project_id: (provided && provided.provider_project_id) || targetProjectId,
+      });
+    }
+    args.assets = enrichedAssets;
+  }
 
   // RT-02 / CRIT-03: Generation-triggering commands MUST respect shared account hold across HTTP & MCP!
   const HOLD_BLOCKED_ACTIONS = new Set(['start', 'retry_errors', 'submit_job']);
@@ -912,6 +1222,32 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // GET /budget/report (F09 — token-protected)
+    if (req.method === 'GET' && reqPathname === '/budget/report') {
+      const { costLedger } = getRuntime();
+      const projectId = parsedUrl.searchParams.get('projectId') || parsedUrl.searchParams.get('project_id') || '';
+      if (!projectId.trim()) {
+        throw new BridgeAppError(400, 'INVALID_PROJECT_ID', 'projectId query parameter is required');
+      }
+      const episodeId = parsedUrl.searchParams.get('episodeId') || parsedUrl.searchParams.get('episode_id') || null;
+      const approvedSec = Number(
+        parsedUrl.searchParams.get('approvedMasterSeconds') ||
+          parsedUrl.searchParams.get('approved_master_seconds') ||
+          '0'
+      );
+      const report = costLedger.getEpisodeCostReport({
+        project_id: projectId.trim(),
+        episode_id: episodeId ? episodeId.trim() : null,
+        approved_master_seconds: Number.isFinite(approvedSec) ? approvedSec : 0,
+      });
+      const policies = costLedger.getActivePolicies({
+        project_id: projectId.trim(),
+        episode_id: episodeId ? episodeId.trim() : null,
+      });
+      res.end(JSON.stringify({ ...report, active_policies: policies }));
+      return;
+    }
+
     // GET /state
     if (req.method === 'GET' && reqPathname === '/state') {
       const { commandService } = getRuntime();
@@ -1087,6 +1423,143 @@ const server = http.createServer(async (req, res) => {
           error_code: data.error_code || data.errorCode || null,
           error_message: data.error_message || data.errorMessage || null,
           evidence_ref: data.evidence_ref || data.evidenceRef || null,
+        });
+        if (!result.ok) throw new BridgeAppError(result.status || 400, result.code, result.message, result);
+
+        // F04: Wire preupload_assets results directly into asset_uploads -> refreshJobsWaitingForAssets!
+        const cmd = result.command;
+        if (cmd && cmd.action === 'preupload_assets') {
+          const resObj = data.result && typeof data.result === 'object' ? data.result : {};
+          const cmdPayload = cmd.payload && typeof cmd.payload === 'object' ? cmd.payload : {};
+          const defaultAccountId =
+            cmd.target_account_id ||
+            cmdPayload.account_id ||
+            cmdPayload.accountId ||
+            DEFAULT_ACCOUNT_ID;
+          const defaultProvProjId =
+            cmd.target_project_id ||
+            cmdPayload.provider_project_id ||
+            cmdPayload.providerProjectId ||
+            cmdPayload.projectId ||
+            null;
+          const defaultInternalProjId =
+            cmdPayload.internalProjectId || cmdPayload.project_id || cmdPayload.projectId || null;
+
+          let receiptsToRecord = [];
+          if (Array.isArray(resObj.uploadedAssets) && resObj.uploadedAssets.length > 0) {
+            receiptsToRecord = resObj.uploadedAssets;
+          } else if (Array.isArray(resObj.receipts) && resObj.receipts.length > 0) {
+            receiptsToRecord = resObj.receipts;
+          } else if (Array.isArray(resObj.ready) && resObj.ready.length > 0) {
+            // MAJ-02: NEVER fabricate server-side evidence_locator! Pass ONLY real extension-supplied
+            // evidence (per-item evidence_locator/provider_asset_id or command evidence_ref/tabUrl);
+            // if absent, assetService.recordUploadState rejects VERIFICATION_EVIDENCE_REQUIRED and
+            // waiting jobs remain strictly in WAIT_ASSETS.
+            const topEvidence = data.evidence_ref || data.evidenceRef || resObj.tabUrl || null;
+            receiptsToRecord = resObj.ready.map((fp) => {
+              const isObj = fp && typeof fp === 'object';
+              const itemFilePath = typeof fp === 'string' ? fp : isObj ? (fp.filePath || fp.local_path || null) : null;
+              const fn = (isObj && fp.filename) || path.basename(String(itemFilePath || ''));
+              const itemProviderAssetId = isObj ? (fp.provider_asset_id || fp.providerAssetId || null) : null;
+              const itemEvidenceLocator =
+                (isObj && (fp.evidence_locator || fp.evidenceLocator)) ||
+                topEvidence ||
+                null;
+              return {
+                filePath: itemFilePath,
+                filename: fn,
+                asset_id: isObj ? (fp.asset_id || fp.assetId || null) : null,
+                asset_revision: isObj ? (fp.asset_revision ?? fp.assetRevision ?? null) : null,
+                sha256: isObj ? (fp.sha256 || null) : null,
+                provider: 'google-flow',
+                account_id: defaultAccountId,
+                provider_project_id: defaultProvProjId || defaultInternalProjId,
+                provider_asset_id: itemProviderAssetId,
+                verification_level: (isObj && (fp.verification_level || fp.verificationLevel)) || null,
+                evidence_locator: itemEvidenceLocator,
+                status: 'READY',
+              };
+            });
+          }
+
+          if (receiptsToRecord.length > 0) {
+            const syncRes = recordAssetUploadReceiptsAndRefresh(receiptsToRecord, {
+              account_id: defaultAccountId,
+              provider_project_id: defaultProvProjId || defaultInternalProjId,
+              project_id: defaultInternalProjId,
+              provider: 'google-flow',
+              actor: data.profile_id || data.profileId || 'extension',
+              commandAssets: Array.isArray(cmdPayload.assets) ? cmdPayload.assets : [],
+            });
+            res.end(
+              JSON.stringify({
+                ...result,
+                asset_uploads_recorded: syncRes.recorded,
+                asset_upload_errors: syncRes.errors,
+                refresh: syncRes.refresh,
+              })
+            );
+            return;
+          }
+        }
+
+        res.end(JSON.stringify(result));
+        return;
+      }
+
+      // POST /assets/upload-receipt (F04 — token-protected single or batch upload receipt ingestion)
+      if (reqPathname === '/assets/upload-receipt') {
+        const rawList = Array.isArray(data.receipts)
+          ? data.receipts
+          : Array.isArray(data.uploadedAssets)
+            ? data.uploadedAssets
+            : [data];
+        const syncRes = recordAssetUploadReceiptsAndRefresh(rawList, {
+          account_id: data.account_id || data.accountId || DEFAULT_ACCOUNT_ID,
+          provider_project_id:
+            data.provider_project_id || data.providerProjectId || data.projectId || null,
+          project_id: data.internalProjectId || data.project_id || data.projectId || null,
+          provider: data.provider || 'google-flow',
+          actor: data.actor || data.profile_id || data.profileId || 'extension',
+          now: data.now || null,
+        });
+        if (syncRes.recorded.length === 0 && syncRes.errors.length > 0) {
+          const firstErr = syncRes.errors[0];
+          throw new BridgeAppError(
+            firstErr.status || 400,
+            firstErr.code || 'UPLOAD_RECEIPT_INVALID',
+            firstErr.message || 'No valid upload receipts recorded',
+            { errors: syncRes.errors }
+          );
+        }
+        res.end(
+          JSON.stringify({
+            ok: true,
+            recorded: syncRes.recorded,
+            errors: syncRes.errors,
+            refresh: syncRes.refresh,
+          })
+        );
+        return;
+      }
+
+      // POST /budget/policy (F09 — token-protected budget policy configuration)
+      if (reqPathname === '/budget/policy') {
+        const { costLedger } = getRuntime();
+        const result = costLedger.setBudgetPolicy({
+          policy_id: data.policy_id || data.policyId || null,
+          project_id: data.project_id || data.projectId,
+          episode_id: data.episode_id !== undefined ? data.episode_id : (data.episodeId ?? null),
+          currency: data.currency || 'USD',
+          hard_cap_amount: data.hard_cap_amount !== undefined ? data.hard_cap_amount : data.hardCapAmount,
+          unknown_exposure_estimate:
+            data.unknown_exposure_estimate !== undefined
+              ? data.unknown_exposure_estimate
+              : (data.unknownExposureEstimate ?? 1.0),
+          allocation_method: data.allocation_method || data.allocationMethod || 'direct_v1',
+          policy_version: data.policy_version || data.policyVersion || 'v3.1',
+          actor: data.actor || 'http',
+          now: data.now || null,
         });
         if (!result.ok) throw new BridgeAppError(result.status || 400, result.code, result.message, result);
         res.end(JSON.stringify(result));
@@ -1380,6 +1853,7 @@ module.exports = {
   VALID_COMMANDS,
   getRuntime,
   submitScenesBatch,
+  recordAssetUploadReceiptsAndRefresh,
   dispatchBridgeControl,
   getBridgeStatus,
   handleToolCall,

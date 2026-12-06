@@ -63,29 +63,69 @@ let shortPolicyPath;
 let shortPolicyObj;
 let pilotPolicyLoaded;
 
-function makeFullPassQaChecks(policy) {
+function makeFullPassQaChecks(policy, opts = {}) {
+  const policyHash = opts.policyHash || computeCanonicalSha256(policy);
+  const policyVersion = policy.policy_version || policy.policy_id || 'pilot-1080p-v1';
+  const episodeId = opts.episodeId || 'BRUNO_EP01';
+  const masterSha = opts.masterSha || sha256Hex('default-master-sha');
+  const runId = opts.runId || 'run_qa_v311_001';
+  const detectorVersion = opts.detectorVersion || 'film-core-qa/3.1.1';
   return policy.required_checks
     .filter((id) => id !== 'approval.pilot_human_master_review')
     .map((checkId) => ({
       check_id: checkId,
+      episode_id: episodeId,
+      policy_version: policyVersion,
+      policy_hash: policyHash,
+      subject_hash: masterSha,
+      run_id: runId,
+      detector_version: detectorVersion,
       execution_status: 'COMPLETED',
       verdict: 'PASS',
       reason_codes: [],
+      evidence: [{ artifact_id: 'art_master_evidence', sha256: masterSha }],
     }));
 }
 
-function makeHumanApproval(masterSha, policyVersion) {
+function makeHumanApproval(masterSha, policyVersion, opts = {}) {
   return {
-    approval_id: 'apr_human_master_001',
+    approval_id: opts.approvalId || 'apr_human_master_001',
     scope: 'master',
     actor_type: 'human',
     actor_id: 'tony_pham',
     auth_source: 'authenticated_human_session',
-    session_id: 'sess_verified_human_20261206',
-    caller_identity: { type: 'human_session', session_id: 'sess_verified_human_20261206' },
+    session_id: opts.sessionId || 'sess_verified_human_20261206',
+    caller_identity: { type: 'human_session', session_id: opts.sessionId || 'sess_verified_human_20261206' },
     decision: 'APPROVED',
     subject_hash: masterSha,
+    episode_id: opts.episodeId || 'BRUNO_EP01',
     policy_version: policyVersion,
+    policy_hash: opts.policyHash || pilotPolicyLoaded.policy_hash,
+    expires_at: '2030-01-01T00:00:00Z',
+  };
+}
+
+function makeTakeApproval({
+  approvalId,
+  shotId,
+  takeId,
+  takeSha,
+  episodeId = 'BRUNO_EP01',
+  policyVersion = pilotPolicyLoaded.policy_version,
+  policyHash = pilotPolicyLoaded.policy_hash,
+}) {
+  return {
+    approval_id: approvalId,
+    scope: 'take',
+    shot_id: shotId,
+    take_id: takeId,
+    actor_type: 'service',
+    actor_id: 'qa_take_approver',
+    decision: 'APPROVED',
+    subject_hash: takeSha,
+    episode_id: episodeId,
+    policy_version: policyVersion,
+    policy_hash: policyHash,
     expires_at: '2030-01-01T00:00:00Z',
   };
 }
@@ -96,6 +136,7 @@ before(() => {
   assert.equal(pilotPolicyLoaded.ok, true);
 
   // Synthetic valid 1080p/24fps CFR yuv420p bt709 stereo 48kHz clip (~-14 LUFS, 2.0s)
+  // Portable BT.709 signaling via setparams + container tags + x264-params (Windows FFmpeg 8 & Linux FFmpeg 7.1.5)
   validClipPath = path.join(tmpDir, 'valid_1080p_24fps_2s.mp4');
   execFileSync(
     'ffmpeg',
@@ -103,9 +144,11 @@ before(() => {
       '-y', '-v', 'error',
       '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=24:duration=2',
       '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=2,aformat=channel_layouts=stereo,volume=+7dB',
+      '-vf', 'setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709',
       '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23',
       '-pix_fmt', 'yuv420p',
       '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+      '-x264-params', 'colorprim=bt709:transfer=bt709:colormatrix=bt709',
       '-r', '24', '-fps_mode', 'cfr',
       '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
       '-movflags', '+faststart',
@@ -214,12 +257,33 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
     assert.equal(counters.shots_approved, 0);
 
     // Real CLI subprocess exit codes: 0 (PASS), 2 (FAIL), 3 (REVIEW), 4 (BLOCKED), 1 (unknown cmd)
-    const masterSha = sha256Hex('qa01-master');
+    const qa01MasterFile = path.join(tmpDir, 'qa01_master_artifact.mp4');
+    fs.writeFileSync(qa01MasterFile, Buffer.from('QA01_REAL_ON_DISK_MASTER_BYTES_V311'));
+    const masterSha = sha256File(qa01MasterFile);
+    const masterArtifactObj = {
+      artifact_id: 'm1',
+      sha256: masterSha,
+      byte_size: fs.statSync(qa01MasterFile).size,
+      local_path: qa01MasterFile,
+    };
     const baseEpisode = {
       series_id: 'S1',
       episode_id: 'EP01',
-      shots: [{ shot_id: 'SHOT_001', selected_take_id: 'TK1', artifact_sha256: sha256Hex('tk1'), approval_status: 'APPROVED' }],
+      shots: [
+        {
+          shot_id: 'SHOT_001',
+          selected_take_id: 'TK1',
+          artifact_sha256: sha256Hex('tk1'),
+          approval_status: 'APPROVED',
+          approval_event_id: 'apr_take_qa01_001',
+        },
+      ],
     };
+    const qa01FullChecks = makeFullPassQaChecks(pilotPolicyLoaded.policy, {
+      episodeId: 'EP01',
+      masterSha,
+      policyHash: pilotPolicyLoaded.policy_hash,
+    });
     const cliAuthSecret = 'qa01_out_of_band_hmac_secret_2026';
     const makeOutOfBandProof = (sessionId, secret = cliAuthSecret) =>
       `${sessionId}.${crypto.createHmac('sha256', secret).update(`human_session:${sessionId}`, 'utf8').digest('hex')}`;
@@ -240,14 +304,27 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
       });
     };
 
-    const humanApr = makeHumanApproval(masterSha, pilotPolicyLoaded.policy_version);
+    const humanApr = makeHumanApproval(masterSha, pilotPolicyLoaded.policy_version, {
+      episodeId: 'EP01',
+      policyHash: pilotPolicyLoaded.policy_hash,
+    });
+    const qa01TakeApprovals = [
+      makeTakeApproval({
+        approvalId: 'apr_take_qa01_001',
+        shotId: 'SHOT_001',
+        takeId: 'TK1',
+        takeSha: sha256Hex('tk1'),
+        episodeId: 'EP01',
+      }),
+    ];
     const rPass = runCliPayload(
       'pass',
       {
         episodeManifest: baseEpisode,
-        masterArtifact: { artifact_id: 'm1', sha256: masterSha },
-        qaChecks: makeFullPassQaChecks(pilotPolicyLoaded.policy),
+        masterArtifact: masterArtifactObj,
+        qaChecks: qa01FullChecks,
         approvals: [humanApr],
+        takeApprovals: qa01TakeApprovals,
       },
       { sessionId: humanApr.session_id }
     );
@@ -257,12 +334,24 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
       'fail',
       {
         episodeManifest: baseEpisode,
-        masterArtifact: { artifact_id: 'm1', sha256: masterSha },
+        masterArtifact: masterArtifactObj,
         qaChecks: [
-          ...makeFullPassQaChecks(pilotPolicyLoaded.policy).filter((c) => c.check_id !== 'semantic.character_count'),
-          { check_id: 'semantic.character_count', execution_status: 'COMPLETED', verdict: 'FAIL', reason_codes: ['CHARACTER_COUNT_EXCEEDED'] },
+          ...qa01FullChecks.filter((c) => c.check_id !== 'semantic.character_count'),
+          {
+            check_id: 'semantic.character_count',
+            episode_id: 'EP01',
+            policy_version: pilotPolicyLoaded.policy_version,
+            policy_hash: pilotPolicyLoaded.policy_hash,
+            subject_hash: masterSha,
+            run_id: 'run_qa_v311_001',
+            detector_version: 'film-core-qa/3.1.1',
+            execution_status: 'COMPLETED',
+            verdict: 'FAIL',
+            reason_codes: ['CHARACTER_COUNT_EXCEEDED'],
+          },
         ],
         approvals: [humanApr],
+        takeApprovals: qa01TakeApprovals,
       },
       { sessionId: humanApr.session_id }
     );
@@ -270,15 +359,16 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
 
     const rReview = runCliPayload('review', {
       episodeManifest: baseEpisode,
-      masterArtifact: { artifact_id: 'm1', sha256: masterSha },
-      qaChecks: makeFullPassQaChecks(pilotPolicyLoaded.policy),
+      masterArtifact: masterArtifactObj,
+      qaChecks: qa01FullChecks,
       approvals: [],
+      takeApprovals: qa01TakeApprovals,
     });
     assert.equal(rReview.status, 3);
 
     const rBlocked = runCliPayload('blocked', {
       episodeManifest: baseEpisode,
-      masterArtifact: { artifact_id: 'm1', sha256: masterSha },
+      masterArtifact: masterArtifactObj,
       qaChecks: [],
       approvals: [],
     });
@@ -679,8 +769,8 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
     });
     assert.equal(transcriptOnly.verdict, 'REVIEW');
 
-    // Authenticated human listening review -> PASS
-    const humanListened = evaluateDialogueAndVoice({
+    // Self-asserted inline humanListeningReview WITHOUT verified trustedAuthContext/audio hash stays REVIEW (F03)
+    const selfAssertedHuman = evaluateDialogueAndVoice({
       shotManifest: manifest,
       asrTranscript: 'Do not touch the golden apple!',
       asrConfidence: 0.97,
@@ -693,7 +783,44 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
         auth_source: 'authenticated_human_session',
       },
     });
+    assert.equal(selfAssertedHuman.verdict, 'REVIEW');
+    assert.equal(selfAssertedHuman.exit_code, 3);
+    assert.equal(selfAssertedHuman.observed.human_listening_verified, false);
+
+    // Verified out-of-band human session + real on-disk audio file & matching audio_sha256 -> PASS
+    const qa09AudioPath = path.join(tmpDir, 'qa09_verified_dialogue.wav');
+    fs.writeFileSync(qa09AudioPath, Buffer.from('RIFF_SYNTH_QA09_VERIFIED_AUDIO_PAYLOAD_V311'));
+    const qa09AudioSha = sha256File(qa09AudioPath);
+    const qa09SessionId = 'sess_qa09_verified_human_2026';
+
+    const humanListened = evaluateDialogueAndVoice({
+      shotManifest: { ...manifest, episode_id: 'BRUNO_EP01' },
+      asrTranscript: 'Do not touch the golden apple!',
+      asrConfidence: 0.97,
+      speakerDetected: 'bruno',
+      audioPath: qa09AudioPath,
+      audioSha256: qa09AudioSha,
+      policyHash: pilotPolicyLoaded.policy_hash,
+      policyVersion: pilotPolicyLoaded.policy_version,
+      trustedAuthContext: { type: 'human_session', verified: true, session_id: qa09SessionId },
+      verifiedSessionIds: [qa09SessionId],
+      humanListeningReview: {
+        approval_id: 'apr_qa09_listen_001',
+        listened: true,
+        transcript_only: false,
+        verdict: 'PASS',
+        actor_type: 'human',
+        actor_id: 'tony_pham',
+        auth_source: 'authenticated_human_session',
+        session_id: qa09SessionId,
+        caller_identity: { type: 'human_session', session_id: qa09SessionId },
+        audio_sha256: qa09AudioSha,
+        policy_version: pilotPolicyLoaded.policy_version,
+        expires_at: '2030-01-01T00:00:00Z',
+      },
+    });
     assert.equal(humanListened.verdict, 'PASS');
+    assert.equal(humanListened.observed.human_listening_verified, true);
   });
 
   test('QA-10: Evidence provenance invalidation — changing 1 byte of master hash marks prior QA STALE -> release gate BLOCKED (exit 4)', () => {
@@ -907,18 +1034,44 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
   });
 
   test('QA-15: Pilot master review gate requires authenticated human master approval (REVIEW, exit 3 when missing — live human review is MANUAL_NOT_RUN)', () => {
-    const masterSha = sha256Hex('master_qa15');
+    const qa15MasterFile = path.join(tmpDir, 'qa15_master.mp4');
+    fs.writeFileSync(qa15MasterFile, Buffer.from('QA15_REAL_MASTER_BYTES_V311'));
+    const masterSha = sha256File(qa15MasterFile);
     const res = evaluateReleaseGate({
       episodeManifest: {
         series_id: 'BRUNO_SERIES',
         episode_id: 'BRUNO_EP01',
         shots: [
-          { shot_id: 'SHOT_001', selected_take_id: 'TK01', artifact_sha256: sha256Hex('s1'), approval_status: 'APPROVED' },
+          {
+            shot_id: 'SHOT_001',
+            selected_take_id: 'TK01',
+            artifact_sha256: sha256Hex('s1'),
+            approval_status: 'APPROVED',
+            approval_event_id: 'apr_take_qa15_001',
+          },
         ],
       },
-      masterArtifact: { artifact_id: 'master_ep01', sha256: masterSha, byte_size: 123456 },
-      qaChecks: makeFullPassQaChecks(pilotPolicyLoaded.policy),
+      masterArtifact: {
+        artifact_id: 'master_ep01',
+        sha256: masterSha,
+        byte_size: fs.statSync(qa15MasterFile).size,
+        local_path: qa15MasterFile,
+      },
+      qaChecks: makeFullPassQaChecks(pilotPolicyLoaded.policy, {
+        episodeId: 'BRUNO_EP01',
+        masterSha,
+        policyHash: pilotPolicyLoaded.policy_hash,
+      }),
       approvals: [], // Missing human master approval
+      takeApprovals: [
+        makeTakeApproval({
+          approvalId: 'apr_take_qa15_001',
+          shotId: 'SHOT_001',
+          takeId: 'TK01',
+          takeSha: sha256Hex('s1'),
+          episodeId: 'BRUNO_EP01',
+        }),
+      ],
       policy: pilotPolicyLoaded.policy,
     });
 
@@ -930,7 +1083,9 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
   });
 
   test('QA-16: Full release gate PASS + FRESH + authenticated human approval emits immutable ReleaseManifest (exit 0) valid under validateV31Contract("release-manifest", ...)', () => {
-    const masterSha = sha256Hex('master_qa16_final');
+    const qa16MasterFile = path.join(tmpDir, 'qa16_master_final.mp4');
+    fs.writeFileSync(qa16MasterFile, Buffer.from('QA16_REAL_ON_DISK_MASTER_BYTES_V311'));
+    const masterSha = sha256File(qa16MasterFile);
     const takeSha = sha256Hex('take_shot001_approved');
     const edlHash = sha256Hex('edl_ep01_v31');
 
@@ -954,12 +1109,31 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
       masterArtifact: {
         artifact_id: 'art_master_ep01',
         sha256: masterSha,
-        byte_size: 987654,
+        byte_size: fs.statSync(qa16MasterFile).size,
+        local_path: qa16MasterFile,
         logical_uri: 'artifact://episodes/BRUNO_EP01/master/final.mp4',
       },
       edl: { mode: 'release', edl_hash: edlHash },
-      qaChecks: makeFullPassQaChecks(pilotPolicyLoaded.policy),
-      approvals: [makeHumanApproval(masterSha, pilotPolicyLoaded.policy_version)],
+      qaChecks: makeFullPassQaChecks(pilotPolicyLoaded.policy, {
+        episodeId: 'BRUNO_EP01',
+        masterSha,
+        policyHash: pilotPolicyLoaded.policy_hash,
+      }),
+      approvals: [
+        makeHumanApproval(masterSha, pilotPolicyLoaded.policy_version, {
+          episodeId: 'BRUNO_EP01',
+          policyHash: pilotPolicyLoaded.policy_hash,
+        }),
+      ],
+      takeApprovals: [
+        makeTakeApproval({
+          approvalId: 'apr_take_shot001',
+          shotId: 'SHOT_001',
+          takeId: 'TK01',
+          takeSha,
+          episodeId: 'BRUNO_EP01',
+        }),
+      ],
       priorQaRun: { master_sha256: masterSha, edl_hash: edlHash, policy_hash: pilotPolicyLoaded.policy_hash },
       currentProvenance: { master_sha256: masterSha, edl_hash: edlHash, policy_hash: pilotPolicyLoaded.policy_hash },
       policy: pilotPolicyLoaded.policy,
@@ -1312,6 +1486,948 @@ describe('V3.1 Red-Team Regression Locks — Quality, Release Gate & Anti-Spoof 
         }
       );
       assertForgedRejected(`${cliName} (bad HMAC proof)`, badHmacRes);
+    }
+  });
+});
+
+describe('V3.1.1 Hardening Locks — Quality & Anti-Spoof (F01–F03)', () => {
+  test('V311-F01: Untrusted --input JSON attempting to override --policy pilot-1080p-v1.json MUST fail closed with POLICY_OVERRIDE_FORBIDDEN & release_manifest=null on BOTH quality/cli.mjs & cli.mjs', () => {
+    const fakeMasterSha = sha256Hex('f01_nonexistent_master');
+    const f01Payload = {
+      policy: {
+        policy_id: 'attacker-custom-policy',
+        policy_version: 'attacker-custom-policy',
+        required_checks: ['custom'],
+        pilot_rules: {
+          require_human_master_approval: false,
+          require_approved_selected_takes: false,
+        },
+      },
+      episodeManifest: {
+        series_id: 'S_F01',
+        episode_id: 'EP_F01',
+        shots: [
+          {
+            shot_id: 'SHOT_001',
+            selected_take_id: 'TK01',
+            artifact_sha256: sha256Hex('f01_tk1'),
+            approval_status: 'APPROVED',
+            approval_event_id: 'apr_take_f01_001',
+          },
+        ],
+      },
+      masterArtifact: {
+        artifact_id: 'art_f01_nonexistent',
+        sha256: fakeMasterSha,
+        logical_uri: 'artifact://episodes/EP_F01/master/nonexistent_master.mp4',
+      },
+      qaChecks: [
+        {
+          check_id: 'custom',
+          episode_id: 'EP_F01',
+          execution_status: 'COMPLETED',
+          verdict: 'PASS',
+          reason_codes: [],
+        },
+      ],
+      approvals: [
+        {
+          approval_id: 'apr_f01_service',
+          scope: 'master',
+          actor_type: 'service',
+          actor_id: 'svc_bypass_attempt',
+          decision: 'APPROVED',
+          subject_hash: fakeMasterSha,
+          policy_version: 'attacker-custom-policy',
+        },
+      ],
+    };
+
+    const f01InputPath = path.join(tmpDir, 'v311_f01_override.json');
+    fs.writeFileSync(f01InputPath, JSON.stringify(f01Payload, null, 2), 'utf8');
+
+    for (const [cliName, cliPath] of [['quality/cli.mjs', QUALITY_CLI], ['cli.mjs', FILM_CORE_CLI]]) {
+      const res = spawnSync(
+        process.execPath,
+        [cliPath, 'release-check', '--input', f01InputPath, '--policy', POLICY_PATH],
+        { encoding: 'utf8', windowsHide: true }
+      );
+      assert.ok(
+        res.status === 2 || res.status === 4,
+        `${cliName}: expected exit 2 or 4 on F01 policy override, got ${res.status}: ${res.stdout} ${res.stderr}`
+      );
+      const parsed = JSON.parse(res.stdout);
+      assert.notEqual(parsed.verdict, 'PASS', `${cliName}: F01 override MUST NEVER PASS`);
+      assert.equal(parsed.release_manifest, null, `${cliName}: F01 override MUST return release_manifest: null`);
+      assert.ok(
+        parsed.code === 'POLICY_OVERRIDE_FORBIDDEN' ||
+          (Array.isArray(parsed.reason_codes) && parsed.reason_codes.includes('POLICY_OVERRIDE_FORBIDDEN')),
+        `${cliName}: expected POLICY_OVERRIDE_FORBIDDEN, got ${JSON.stringify(parsed)}`
+      );
+    }
+
+    // Policy hash mismatch in input payload MUST also fail closed
+    const f01BadHashPath = path.join(tmpDir, 'v311_f01_bad_policy_hash.json');
+    fs.writeFileSync(
+      f01BadHashPath,
+      JSON.stringify({
+        policy_hash: '0'.repeat(64),
+        episodeManifest: f01Payload.episodeManifest,
+        masterArtifact: f01Payload.masterArtifact,
+        qaChecks: f01Payload.qaChecks,
+        approvals: f01Payload.approvals,
+      }),
+      'utf8'
+    );
+    const badHashRes = spawnSync(
+      process.execPath,
+      [QUALITY_CLI, 'release-check', '--input', f01BadHashPath, '--policy', POLICY_PATH],
+      { encoding: 'utf8', windowsHide: true }
+    );
+    assert.equal(badHashRes.status, 2);
+    const badHashParsed = JSON.parse(badHashRes.stdout);
+    assert.equal(badHashParsed.release_manifest, null);
+    assert.ok(badHashParsed.reason_codes.includes('POLICY_HASH_MISMATCH'));
+  });
+
+  test('V311-F02: QA checks with wrong episode/take/subject_hash/policy_hash, missing freshness provenance, nonexistent master URI, missing or borrowed take approval_event_id ALL fail closed', () => {
+    const f02MasterFile = path.join(tmpDir, 'v311_f02_real_master.mp4');
+    fs.writeFileSync(f02MasterFile, Buffer.from('V311_F02_REAL_MASTER_ON_DISK_BYTES'));
+    const masterSha = sha256File(f02MasterFile);
+    const takeSha = sha256Hex('v311_f02_take_01');
+    const policyHash = pilotPolicyLoaded.policy_hash;
+    const policyVersion = pilotPolicyLoaded.policy_version;
+    const hmacSecret = 'v311_f02_hmac_secret_test_only_2026';
+    const sessionId = 'sess_f02_verified_human';
+    const authProof = `${sessionId}.${crypto.createHmac('sha256', hmacSecret).update(`human_session:${sessionId}`, 'utf8').digest('hex')}`;
+
+    const masterApproval = {
+      approval_id: 'apr_f02_master_001',
+      scope: 'master',
+      actor_type: 'human',
+      actor_id: 'tony_pham',
+      auth_source: 'authenticated_human_session',
+      session_id: sessionId,
+      caller_identity: { type: 'human_session', session_id: sessionId },
+      decision: 'APPROVED',
+      subject_hash: masterSha,
+      policy_version: policyVersion,
+      policy_hash: policyHash,
+      episode_id: 'EP_F02',
+      expires_at: '2030-01-01T00:00:00Z',
+    };
+
+    const makeValidChecks = () =>
+      makeFullPassQaChecks(pilotPolicyLoaded.policy, {
+        episodeId: 'EP_F02',
+        masterSha,
+        policyHash,
+        runId: 'run_f02_valid_001',
+        detectorVersion: 'film-core-qa/3.1.1',
+      }).map((chk) =>
+        chk.check_id === 'semantic.character_count'
+          ? {
+              ...chk,
+              shot_id: 'SHOT_001',
+              take_id: 'TK_F02_01',
+              subject_hash: takeSha,
+              evidence: [{ artifact_id: 'art_f02_tk01', sha256: takeSha }],
+            }
+          : chk
+      );
+
+    const makeValidPayload = () => ({
+      episodeManifest: {
+        series_id: 'SERIES_F02',
+        episode_id: 'EP_F02',
+        manifest_revision: 1,
+        shots: [
+          {
+            shot_id: 'SHOT_001',
+            selected_take_id: 'TK_F02_01',
+            artifact_id: 'art_f02_tk01',
+            artifact_sha256: takeSha,
+            approval_status: 'APPROVED',
+            approval_event_id: 'apr_f02_take_001',
+          },
+        ],
+      },
+      masterArtifact: {
+        artifact_id: 'art_f02_master',
+        sha256: masterSha,
+        byte_size: fs.statSync(f02MasterFile).size,
+        local_path: f02MasterFile,
+      },
+      qaChecks: makeValidChecks(),
+      approvals: [masterApproval],
+      takeApprovals: [
+        makeTakeApproval({
+          approvalId: 'apr_f02_take_001',
+          shotId: 'SHOT_001',
+          takeId: 'TK_F02_01',
+          takeSha,
+          episodeId: 'EP_F02',
+          policyVersion,
+          policyHash,
+        }),
+      ],
+    });
+
+    const runF02Cli = (name, payload) => {
+      const p = path.join(tmpDir, `v311_f02_${name}.json`);
+      fs.writeFileSync(p, JSON.stringify(payload, null, 2), 'utf8');
+      const res = spawnSync(
+        process.execPath,
+        [QUALITY_CLI, 'release-check', '--input', p, '--policy', POLICY_PATH, '--auth-session-proof', authProof],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          env: { ...process.env, FILM_HUMAN_AUTH_HMAC_SECRET: hmacSecret },
+        }
+      );
+      return { status: res.status, json: JSON.parse(res.stdout) };
+    };
+
+    // Positive control passes cleanly via CLI with real on-disk master + matching provenance + distinct take approval
+    const pos = runF02Cli('positive', makeValidPayload());
+    assert.equal(pos.status, 0, `F02 positive control failed: ${JSON.stringify(pos.json)}`);
+    assert.equal(pos.json.verdict, 'PASS');
+    assert.ok(pos.json.release_manifest);
+
+    // Case 1: Wrong episode_id in QA check -> BLOCKED (QA_EPISODE_MISMATCH)
+    const wrongEp = makeValidPayload();
+    wrongEp.qaChecks[0].episode_id = 'OTHER_EP_99';
+    const rWrongEp = runF02Cli('wrong_episode', wrongEp);
+    assert.equal(rWrongEp.status, 4);
+    assert.equal(rWrongEp.json.verdict, 'BLOCKED');
+    assert.equal(rWrongEp.json.release_manifest, null);
+    assert.ok(rWrongEp.json.reason_codes.includes('QA_EPISODE_MISMATCH'));
+
+    // Case 2: Wrong take_id in shot-level QA check -> BLOCKED (QA_TAKE_MISMATCH)
+    const wrongTake = makeValidPayload();
+    const semIdx = wrongTake.qaChecks.findIndex((c) => c.check_id === 'semantic.character_count');
+    wrongTake.qaChecks[semIdx].take_id = 'TK_WRONG_999';
+    const rWrongTake = runF02Cli('wrong_take', wrongTake);
+    assert.equal(rWrongTake.status, 4);
+    assert.equal(rWrongTake.json.verdict, 'BLOCKED');
+    assert.equal(rWrongTake.json.release_manifest, null);
+    assert.ok(rWrongTake.json.reason_codes.includes('QA_TAKE_MISMATCH'));
+
+    // Case 3: Wrong subject_hash in master-level QA check -> BLOCKED (QA_SUBJECT_HASH_MISMATCH)
+    const wrongSubj = makeValidPayload();
+    wrongSubj.qaChecks[0].subject_hash = sha256Hex('completely_different_master');
+    wrongSubj.qaChecks[0].evidence = [{ artifact_id: 'art_other', sha256: sha256Hex('completely_different_master') }];
+    const rWrongSubj = runF02Cli('wrong_subject_hash', wrongSubj);
+    assert.equal(rWrongSubj.status, 4);
+    assert.equal(rWrongSubj.json.verdict, 'BLOCKED');
+    assert.equal(rWrongSubj.json.release_manifest, null);
+    assert.ok(rWrongSubj.json.reason_codes.includes('QA_SUBJECT_HASH_MISMATCH'));
+
+    // Case 4: Wrong policy_hash in QA check -> BLOCKED (QA_POLICY_MISMATCH)
+    const wrongPol = makeValidPayload();
+    wrongPol.qaChecks[0].policy_hash = sha256Hex('other_policy_hash');
+    const rWrongPol = runF02Cli('wrong_policy_hash', wrongPol);
+    assert.equal(rWrongPol.status, 4);
+    assert.equal(rWrongPol.json.verdict, 'BLOCKED');
+    assert.equal(rWrongPol.json.release_manifest, null);
+    assert.ok(rWrongPol.json.reason_codes.includes('QA_POLICY_MISMATCH'));
+
+    // Case 5: Missing freshness provenance (no run_id/detector_version & no priorQaRun/currentProvenance) -> BLOCKED
+    const noFresh = makeValidPayload();
+    delete noFresh.qaChecks[0].run_id;
+    delete noFresh.qaChecks[0].detector_version;
+    const rNoFresh = runF02Cli('missing_freshness', noFresh);
+    assert.equal(rNoFresh.status, 4);
+    assert.equal(rNoFresh.json.verdict, 'BLOCKED');
+    assert.equal(rNoFresh.json.release_manifest, null);
+    assert.ok(
+      rNoFresh.json.reason_codes.includes('MISSING_FRESHNESS_PROVENANCE') ||
+        rNoFresh.json.reason_codes.includes('STALE_QA_EVIDENCE')
+    );
+
+    // Case 6: Nonexistent master URI (metadata-only with no real file on disk) -> BLOCKED (MASTER_ARTIFACT_UNRESOLVED)
+    const noFile = makeValidPayload();
+    noFile.masterArtifact = {
+      artifact_id: 'art_f02_ghost',
+      sha256: masterSha,
+      logical_uri: 'artifact://episodes/EP_F02/master/does_not_exist_anywhere.mp4',
+    };
+    const rNoFile = runF02Cli('nonexistent_master', noFile);
+    assert.equal(rNoFile.status, 4);
+    assert.equal(rNoFile.json.verdict, 'BLOCKED');
+    assert.equal(rNoFile.json.release_manifest, null);
+    assert.ok(rNoFile.json.reason_codes.includes('MASTER_ARTIFACT_UNRESOLVED'));
+
+    // Case 7: Missing per-take approval_event_id -> BLOCKED (MISSING_TAKE_APPROVAL_EVENT_ID)
+    const missingTakeApr = makeValidPayload();
+    delete missingTakeApr.episodeManifest.shots[0].approval_event_id;
+    const rMissingTakeApr = runF02Cli('missing_take_approval', missingTakeApr);
+    assert.equal(rMissingTakeApr.status, 4);
+    assert.equal(rMissingTakeApr.json.verdict, 'BLOCKED');
+    assert.equal(rMissingTakeApr.json.release_manifest, null);
+    assert.ok(rMissingTakeApr.json.reason_codes.includes('MISSING_TAKE_APPROVAL_EVENT_ID'));
+
+    // Case 8: Borrowing master approval_id as take approval_event_id -> BLOCKED (TAKE_APPROVAL_BORROWED_MASTER_ID)
+    const borrowedMasterApr = makeValidPayload();
+    borrowedMasterApr.episodeManifest.shots[0].approval_event_id = masterApproval.approval_id;
+    const rBorrowed = runF02Cli('borrowed_master_approval', borrowedMasterApr);
+    assert.equal(rBorrowed.status, 4);
+    assert.equal(rBorrowed.json.verdict, 'BLOCKED');
+    assert.equal(rBorrowed.json.release_manifest, null);
+    assert.ok(rBorrowed.json.reason_codes.includes('TAKE_APPROVAL_BORROWED_MASTER_ID'));
+  });
+
+  test('V311-F03: evaluateDialogueAndVoice rejects self-asserted human listening review and missing/mismatched audio hash (stays REVIEW exit 3, human_listening_verified=false)', () => {
+    const audioFile = path.join(tmpDir, 'v311_f03_dialogue.wav');
+    fs.writeFileSync(audioFile, Buffer.from('V311_F03_REAL_AUDIO_BYTES_FOR_HASH_CHECK'));
+    const realAudioSha = sha256File(audioFile);
+    const sessionId = 'sess_f03_verified_human';
+
+    const shotManifest = {
+      episode_id: 'EP_F03',
+      shot_id: 'SHOT_008',
+      expected_dialogue: 'Do not wake the sleeping dragon!',
+      expected_speakers: ['bruno'],
+      voice_config: { lock_method: 'prompt_only', voiceCastLocked: true },
+    };
+
+    // 1. Exact audit F03 repro: self-asserted inline human fields without trustedAuthContext -> stays REVIEW (exit 3)
+    const selfAsserted = evaluateDialogueAndVoice({
+      shotManifest,
+      asrTranscript: 'Do not wake the sleeping dragon!',
+      asrConfidence: 0.99,
+      speakerDetected: 'bruno',
+      humanListeningReview: {
+        listened: true,
+        transcript_only: false,
+        verdict: 'PASS',
+        actor_type: 'human',
+        auth_source: 'authenticated_human_session',
+      },
+    });
+    assert.equal(selfAsserted.verdict, 'REVIEW');
+    assert.equal(selfAsserted.exit_code, 3);
+    assert.equal(selfAsserted.observed.human_listening_verified, false);
+    assert.ok(selfAsserted.reason_codes.includes('UNVERIFIED_HUMAN_LISTENING_SESSION'));
+
+    // 2. Verified trustedAuthContext BUT wrong audio_sha256 -> stays REVIEW (exit 3)
+    const wrongAudioHash = evaluateDialogueAndVoice({
+      shotManifest,
+      asrTranscript: 'Do not wake the sleeping dragon!',
+      asrConfidence: 0.99,
+      speakerDetected: 'bruno',
+      audioPath: audioFile,
+      audioSha256: realAudioSha,
+      policyHash: pilotPolicyLoaded.policy_hash,
+      policyVersion: pilotPolicyLoaded.policy_version,
+      trustedAuthContext: { type: 'human_session', verified: true, session_id: sessionId },
+      verifiedSessionIds: [sessionId],
+      humanListeningReview: {
+        approval_id: 'apr_f03_wrong_hash',
+        listened: true,
+        transcript_only: false,
+        verdict: 'PASS',
+        actor_type: 'human',
+        actor_id: 'tony_pham',
+        auth_source: 'authenticated_human_session',
+        session_id: sessionId,
+        caller_identity: { type: 'human_session', session_id: sessionId },
+        audio_sha256: sha256Hex('different_audio_bytes'),
+        policy_version: pilotPolicyLoaded.policy_version,
+        expires_at: '2030-01-01T00:00:00Z',
+      },
+    });
+    assert.equal(wrongAudioHash.verdict, 'REVIEW');
+    assert.equal(wrongAudioHash.exit_code, 3);
+    assert.equal(wrongAudioHash.observed.human_listening_verified, false);
+
+    // 3. Verified trustedAuthContext BUT missing audio file on disk -> stays REVIEW (exit 3)
+    const missingAudioFile = evaluateDialogueAndVoice({
+      shotManifest,
+      asrTranscript: 'Do not wake the sleeping dragon!',
+      asrConfidence: 0.99,
+      speakerDetected: 'bruno',
+      audioPath: path.join(tmpDir, 'nonexistent_f03_audio.wav'),
+      audioSha256: realAudioSha,
+      policyHash: pilotPolicyLoaded.policy_hash,
+      policyVersion: pilotPolicyLoaded.policy_version,
+      trustedAuthContext: { type: 'human_session', verified: true, session_id: sessionId },
+      verifiedSessionIds: [sessionId],
+      humanListeningReview: {
+        approval_id: 'apr_f03_missing_file',
+        listened: true,
+        transcript_only: false,
+        verdict: 'PASS',
+        actor_type: 'human',
+        actor_id: 'tony_pham',
+        auth_source: 'authenticated_human_session',
+        session_id: sessionId,
+        caller_identity: { type: 'human_session', session_id: sessionId },
+        audio_sha256: realAudioSha,
+        policy_version: pilotPolicyLoaded.policy_version,
+        expires_at: '2030-01-01T00:00:00Z',
+      },
+    });
+    assert.equal(missingAudioFile.verdict, 'REVIEW');
+    assert.equal(missingAudioFile.exit_code, 3);
+    assert.equal(missingAudioFile.observed.human_listening_verified, false);
+
+    // 4. Positive control: verified trustedAuthContext + real audio file on disk + matching audio_sha256 -> PASS (exit 0)
+    const verifiedPass = evaluateDialogueAndVoice({
+      shotManifest,
+      asrTranscript: 'Do not wake the sleeping dragon!',
+      asrConfidence: 0.99,
+      speakerDetected: 'bruno',
+      audioPath: audioFile,
+      audioSha256: realAudioSha,
+      policyHash: pilotPolicyLoaded.policy_hash,
+      policyVersion: pilotPolicyLoaded.policy_version,
+      trustedAuthContext: { type: 'human_session', verified: true, session_id: sessionId },
+      verifiedSessionIds: [sessionId],
+      humanListeningReview: {
+        approval_id: 'apr_f03_valid',
+        listened: true,
+        transcript_only: false,
+        verdict: 'PASS',
+        actor_type: 'human',
+        actor_id: 'tony_pham',
+        auth_source: 'authenticated_human_session',
+        session_id: sessionId,
+        caller_identity: { type: 'human_session', session_id: sessionId },
+        audio_sha256: realAudioSha,
+        policy_version: pilotPolicyLoaded.policy_version,
+        expires_at: '2030-01-01T00:00:00Z',
+      },
+    });
+    assert.equal(verifiedPass.verdict, 'PASS');
+    assert.equal(verifiedPass.exit_code, 0);
+    assert.equal(verifiedPass.observed.human_listening_verified, true);
+  });
+});
+
+describe('V3.1.1 Round 2 Red-Team Regression Locks — Quality (CRIT-01, CRIT-02, MAJ-03, MIN-01..02)', () => {
+  test('V311-R1-CRIT01: Attaching shot_id/take_id & omitting subject_hash on master-scoped checks (technical.*/continuity.*) with old/wrong master evidence MUST fail closed BLOCKED (exit 4, release_manifest=null)', () => {
+    const masterFile = path.join(tmpDir, 'r1_crit01_master.mp4');
+    fs.writeFileSync(masterFile, Buffer.from('R1_CRIT01_CURRENT_MASTER_BYTES'));
+    const masterSha = sha256File(masterFile);
+    const oldMasterSha = sha256Hex('r1_crit01_old_stale_master_bytes');
+    const takeSha = sha256Hex('r1_crit01_take_01');
+    const policyHash = pilotPolicyLoaded.policy_hash;
+    const policyVersion = pilotPolicyLoaded.policy_version;
+
+    const baseManifest = {
+      series_id: 'SER_R1_C01',
+      episode_id: 'EP_R1_C01',
+      manifest_revision: 1,
+      shots: [
+        {
+          shot_id: 'SHOT_001',
+          selected_take_id: 'TK_R1_01',
+          artifact_id: 'art_r1_tk01',
+          artifact_sha256: takeSha,
+          approval_status: 'APPROVED',
+          approval_event_id: 'apr_r1_c01_take_01',
+        },
+      ],
+    };
+    const masterArt = {
+      artifact_id: 'art_r1_c01_master',
+      sha256: masterSha,
+      byte_size: fs.statSync(masterFile).size,
+      local_path: masterFile,
+    };
+    const masterApr = makeHumanApproval(masterSha, policyVersion, {
+      approvalId: 'apr_r1_c01_master',
+      episodeId: 'EP_R1_C01',
+      policyHash,
+    });
+    const takeAprs = [
+      makeTakeApproval({
+        approvalId: 'apr_r1_c01_take_01',
+        shotId: 'SHOT_001',
+        takeId: 'TK_R1_01',
+        takeSha,
+        episodeId: 'EP_R1_C01',
+        policyVersion,
+        policyHash,
+      }),
+    ];
+
+    // Positive control passes first
+    const validChecks = makeFullPassQaChecks(pilotPolicyLoaded.policy, {
+      episodeId: 'EP_R1_C01',
+      masterSha,
+      policyHash,
+    });
+    const pos = evaluateReleaseGate({
+      episodeManifest: baseManifest,
+      masterArtifact: masterArt,
+      qaChecks: validChecks,
+      approvals: [masterApr],
+      takeApprovals: takeAprs,
+      policy: pilotPolicyLoaded.policy,
+    });
+    assert.equal(pos.aggregate_verdict, 'PASS');
+    assert.equal(pos.exit_code, 0);
+    assert.ok(pos.release_manifest);
+
+    // Exploit 1: Attach shot_id/take_id + omit subject_hash on master-scoped checks (technical.*, continuity.*) with OLD master evidence
+    const spoofedMasterChecks = validChecks.map((chk) => {
+      if (chk.check_id.startsWith('technical.') || chk.check_id.startsWith('continuity.')) {
+        const clone = {
+          ...chk,
+          shot_id: 'SHOT_001',
+          take_id: 'TK_R1_01',
+          evidence: [{ artifact_id: 'art_old_master', sha256: oldMasterSha }],
+        };
+        delete clone.subject_hash;
+        return clone;
+      }
+      return chk;
+    });
+    const resExploit1 = evaluateReleaseGate({
+      episodeManifest: baseManifest,
+      masterArtifact: masterArt,
+      qaChecks: spoofedMasterChecks,
+      approvals: [masterApr],
+      takeApprovals: takeAprs,
+      policy: pilotPolicyLoaded.policy,
+    });
+    assert.equal(resExploit1.aggregate_verdict, 'BLOCKED');
+    assert.equal(resExploit1.exit_code, 4);
+    assert.equal(resExploit1.release_manifest, null);
+    assert.ok(resExploit1.reason_codes.includes('QA_SUBJECT_HASH_MISMATCH'));
+
+    // Exploit 2: Master-scoped technical.decode carrying takeSha instead of masterSha -> BLOCKED
+    const techWithTakeSha = validChecks.map((chk) =>
+      chk.check_id === 'technical.decode'
+        ? {
+            ...chk,
+            shot_id: 'SHOT_001',
+            take_id: 'TK_R1_01',
+            subject_hash: takeSha,
+            evidence: [{ artifact_id: 'art_r1_tk01', sha256: takeSha }],
+          }
+        : chk
+    );
+    const resExploit2 = evaluateReleaseGate({
+      episodeManifest: baseManifest,
+      masterArtifact: masterArt,
+      qaChecks: techWithTakeSha,
+      approvals: [masterApr],
+      takeApprovals: takeAprs,
+      policy: pilotPolicyLoaded.policy,
+    });
+    assert.equal(resExploit2.aggregate_verdict, 'BLOCKED');
+    assert.equal(resExploit2.exit_code, 4);
+    assert.equal(resExploit2.release_manifest, null);
+
+    // Exploit 3: Shot-scoped semantic.* omitting subject_hash with wrong evidence hash -> BLOCKED
+    const semWrongEvidence = validChecks.map((chk) => {
+      if (chk.check_id === 'semantic.character_count') {
+        const clone = {
+          ...chk,
+          shot_id: 'SHOT_001',
+          take_id: 'TK_R1_01',
+          evidence: [{ artifact_id: 'art_wrong_take', sha256: sha256Hex('wrong_take_bytes') }],
+        };
+        delete clone.subject_hash;
+        return clone;
+      }
+      return chk;
+    });
+    const resExploit3 = evaluateReleaseGate({
+      episodeManifest: baseManifest,
+      masterArtifact: masterArt,
+      qaChecks: semWrongEvidence,
+      approvals: [masterApr],
+      takeApprovals: takeAprs,
+      policy: pilotPolicyLoaded.policy,
+    });
+    assert.equal(resExploit3.aggregate_verdict, 'BLOCKED');
+    assert.equal(resExploit3.exit_code, 4);
+    assert.equal(resExploit3.release_manifest, null);
+  });
+
+  test('V311-R1-CRIT02: Invented approval_event_id with empty takeApprovals, duplicate approval_event_id across 2 shots, and takeApproval omitting take_id reused on Shot 2 with identical bytes ALL fail closed BLOCKED', () => {
+    const masterFile = path.join(tmpDir, 'r1_crit02_master.mp4');
+    fs.writeFileSync(masterFile, Buffer.from('R1_CRIT02_MASTER_BYTES'));
+    const masterSha = sha256File(masterFile);
+    const sharedTakeSha = sha256Hex('r1_crit02_identical_clip_bytes');
+    const policyHash = pilotPolicyLoaded.policy_hash;
+    const policyVersion = pilotPolicyLoaded.policy_version;
+
+    const masterArt = {
+      artifact_id: 'art_r1_c02_master',
+      sha256: masterSha,
+      byte_size: fs.statSync(masterFile).size,
+      local_path: masterFile,
+    };
+    const masterApr = makeHumanApproval(masterSha, policyVersion, {
+      approvalId: 'apr_r1_c02_master',
+      episodeId: 'EP_R1_C02',
+      policyHash,
+    });
+    const qaChecks = makeFullPassQaChecks(pilotPolicyLoaded.policy, {
+      episodeId: 'EP_R1_C02',
+      masterSha,
+      policyHash,
+    });
+
+    // (a) Invented approval_event_id with empty takeApprovals -> BLOCKED (exit 4)
+    const resInvented = evaluateReleaseGate({
+      episodeManifest: {
+        series_id: 'SER_R1_C02',
+        episode_id: 'EP_R1_C02',
+        shots: [
+          {
+            shot_id: 'SHOT_001',
+            selected_take_id: 'TK01',
+            artifact_sha256: sharedTakeSha,
+            approval_status: 'APPROVED',
+            approval_event_id: 'apr_invented_never_issued',
+          },
+        ],
+      },
+      masterArtifact: masterArt,
+      qaChecks,
+      approvals: [masterApr],
+      takeApprovals: [],
+      policy: pilotPolicyLoaded.policy,
+    });
+    assert.equal(resInvented.aggregate_verdict, 'BLOCKED');
+    assert.equal(resInvented.exit_code, 4);
+    assert.equal(resInvented.release_manifest, null);
+    assert.ok(resInvented.reason_codes.includes('TAKE_APPROVAL_BINDING_MISMATCH'));
+
+    // (b) Duplicate approval_event_id across 2 shots -> BLOCKED / DUPLICATE_TAKE_APPROVAL_EVENT_ID
+    const resDup = evaluateReleaseGate({
+      episodeManifest: {
+        series_id: 'SER_R1_C02',
+        episode_id: 'EP_R1_C02',
+        shots: [
+          {
+            shot_id: 'SHOT_001',
+            selected_take_id: 'TK01',
+            artifact_sha256: sharedTakeSha,
+            approval_status: 'APPROVED',
+            approval_event_id: 'apr_dup_take_shared',
+          },
+          {
+            shot_id: 'SHOT_002',
+            selected_take_id: 'TK02',
+            artifact_sha256: sharedTakeSha,
+            approval_status: 'APPROVED',
+            approval_event_id: 'apr_dup_take_shared',
+          },
+        ],
+      },
+      masterArtifact: masterArt,
+      qaChecks,
+      approvals: [masterApr],
+      takeApprovals: [
+        makeTakeApproval({
+          approvalId: 'apr_dup_take_shared',
+          shotId: 'SHOT_001',
+          takeId: 'TK01',
+          takeSha: sharedTakeSha,
+          episodeId: 'EP_R1_C02',
+          policyVersion,
+          policyHash,
+        }),
+      ],
+      policy: pilotPolicyLoaded.policy,
+    });
+    assert.equal(resDup.aggregate_verdict, 'BLOCKED');
+    assert.equal(resDup.exit_code, 4);
+    assert.equal(resDup.release_manifest, null);
+    assert.ok(resDup.reason_codes.includes('DUPLICATE_TAKE_APPROVAL_EVENT_ID'));
+
+    // (c) takeApproval omitting take_id reused on Shot 2 with identical bytes -> BLOCKED
+    const shot1ValidApr = makeTakeApproval({
+      approvalId: 'apr_r1_c02_shot1',
+      shotId: 'SHOT_001',
+      takeId: 'TK01',
+      takeSha: sharedTakeSha,
+      episodeId: 'EP_R1_C02',
+      policyVersion,
+      policyHash,
+    });
+    const shot2MissingTakeIdApr = {
+      approval_id: 'apr_r1_c02_shot2_no_take_id',
+      scope: 'take',
+      shot_id: 'SHOT_002',
+      actor_type: 'service',
+      actor_id: 'qa_take_approver',
+      decision: 'APPROVED',
+      subject_hash: sharedTakeSha,
+      episode_id: 'EP_R1_C02',
+      policy_version: policyVersion,
+      policy_hash: policyHash,
+      expires_at: '2030-01-01T00:00:00Z',
+    };
+    const resOmitTakeId = evaluateReleaseGate({
+      episodeManifest: {
+        series_id: 'SER_R1_C02',
+        episode_id: 'EP_R1_C02',
+        shots: [
+          {
+            shot_id: 'SHOT_001',
+            selected_take_id: 'TK01',
+            artifact_sha256: sharedTakeSha,
+            approval_status: 'APPROVED',
+            approval_event_id: 'apr_r1_c02_shot1',
+          },
+          {
+            shot_id: 'SHOT_002',
+            selected_take_id: 'TK02',
+            artifact_sha256: sharedTakeSha,
+            approval_status: 'APPROVED',
+            approval_event_id: 'apr_r1_c02_shot2_no_take_id',
+          },
+        ],
+      },
+      masterArtifact: masterArt,
+      qaChecks,
+      approvals: [masterApr],
+      takeApprovals: [shot1ValidApr, shot2MissingTakeIdApr],
+      policy: pilotPolicyLoaded.policy,
+    });
+    assert.equal(resOmitTakeId.aggregate_verdict, 'BLOCKED');
+    assert.equal(resOmitTakeId.exit_code, 4);
+    assert.equal(resOmitTakeId.release_manifest, null);
+    assert.ok(resOmitTakeId.reason_codes.includes('TAKE_APPROVAL_BINDING_MISMATCH'));
+  });
+
+  test('V311-R1-MAJ03: Strict master approval binding (missing policy_hash/policy_version/episode_id -> BLOCKED), MIN-01 omitted revision -> REVIEW, MIN-02 cli.mjs --base-dir positive & episodeManifest.policy_version conflict -> FAIL', () => {
+    const policyHash = pilotPolicyLoaded.policy_hash;
+    const policyVersion = pilotPolicyLoaded.policy_version;
+    const takeSha = sha256Hex('r1_maj03_take');
+
+    // Place master file inside a dedicated media directory separate from the input JSON directory (for MIN-02 --base-dir check)
+    const mediaDir = path.join(tmpDir, 'r1_maj03_media_dir');
+    const inputDir = path.join(tmpDir, 'r1_maj03_input_dir');
+    fs.mkdirSync(mediaDir, { recursive: true });
+    fs.mkdirSync(inputDir, { recursive: true });
+    const masterFile = path.join(mediaDir, 'master_r1_maj03.mp4');
+    fs.writeFileSync(masterFile, Buffer.from('R1_MAJ03_MIN02_REAL_MASTER_BYTES'));
+    const masterSha = sha256File(masterFile);
+
+    const baseManifest = {
+      series_id: 'SER_R1_M03',
+      episode_id: 'EP_R1_M03',
+      manifest_revision: 1,
+      shots: [
+        {
+          shot_id: 'SHOT_001',
+          selected_take_id: 'TK01',
+          artifact_sha256: takeSha,
+          approval_status: 'APPROVED',
+          approval_event_id: 'apr_r1_m03_take_01',
+        },
+      ],
+    };
+    const qaChecks = makeFullPassQaChecks(pilotPolicyLoaded.policy, {
+      episodeId: 'EP_R1_M03',
+      masterSha,
+      policyHash,
+    });
+    const takeAprs = [
+      makeTakeApproval({
+        approvalId: 'apr_r1_m03_take_01',
+        shotId: 'SHOT_001',
+        takeId: 'TK01',
+        takeSha,
+        episodeId: 'EP_R1_M03',
+        policyVersion,
+        policyHash,
+      }),
+    ];
+    const fullMasterApr = makeHumanApproval(masterSha, policyVersion, {
+      approvalId: 'apr_r1_m03_master',
+      episodeId: 'EP_R1_M03',
+      policyHash,
+    });
+
+    // 1. MAJ-03: Omitting policy_hash, policy_version, or episode_id on master approval -> BLOCKED (exit 4, release_manifest=null)
+    for (const [omittedField, expectedCode] of [
+      ['policy_hash', 'APPROVAL_MISSING_POLICY_HASH'],
+      ['policy_version', 'APPROVAL_MISSING_POLICY_VERSION'],
+      ['episode_id', 'APPROVAL_MISSING_EPISODE_ID'],
+    ]) {
+      const strippedApr = { ...fullMasterApr };
+      delete strippedApr[omittedField];
+      const res = evaluateReleaseGate({
+        episodeManifest: baseManifest,
+        masterArtifact: { artifact_id: 'art_m03', sha256: masterSha, local_path: masterFile },
+        qaChecks,
+        approvals: [strippedApr],
+        takeApprovals: takeAprs,
+        policy: pilotPolicyLoaded.policy,
+      });
+      assert.equal(res.aggregate_verdict, 'BLOCKED', `Omitting ${omittedField} MUST return BLOCKED`);
+      assert.equal(res.exit_code, 4);
+      assert.equal(res.release_manifest, null);
+      assert.ok(
+        res.reason_codes.includes(expectedCode),
+        `Expected ${expectedCode} when omitting ${omittedField}, got ${JSON.stringify(res.reason_codes)}`
+      );
+    }
+
+    // 2. MIN-01: evaluateDialogueAndVoice omitting revision when expectedRevision=2 -> stays REVIEW (exit 3)
+    const audioPath = path.join(mediaDir, 'r1_min01_audio.wav');
+    fs.writeFileSync(audioPath, Buffer.from('R1_MIN01_AUDIO_BYTES'));
+    const audioSha = sha256File(audioPath);
+    const min01SessionId = 'sess_r1_min01_human';
+    const baseListenReview = {
+      approval_id: 'apr_r1_min01_listen',
+      listened: true,
+      transcript_only: false,
+      verdict: 'PASS',
+      actor_type: 'human',
+      actor_id: 'tony_pham',
+      auth_source: 'authenticated_human_session',
+      session_id: min01SessionId,
+      caller_identity: { type: 'human_session', session_id: min01SessionId },
+      audio_sha256: audioSha,
+      policy_version: policyVersion,
+      expires_at: '2030-01-01T00:00:00Z',
+    };
+    const min01MissingRev = evaluateDialogueAndVoice({
+      shotManifest: {
+        episode_id: 'EP_R1_M03',
+        shot_id: 'SHOT_001',
+        expected_dialogue: 'Do not open the chest!',
+        expected_speakers: ['bruno'],
+        voice_config: { lock_method: 'prompt_only', voiceCastLocked: true },
+      },
+      asrTranscript: 'Do not open the chest!',
+      asrConfidence: 0.99,
+      speakerDetected: 'bruno',
+      audioPath,
+      audioSha256: audioSha,
+      expectedRevision: 2,
+      policyHash,
+      policyVersion,
+      trustedAuthContext: { type: 'human_session', verified: true, session_id: min01SessionId },
+      verifiedSessionIds: [min01SessionId],
+      humanListeningReview: baseListenReview, // revision intentionally omitted!
+    });
+    assert.equal(min01MissingRev.verdict, 'REVIEW');
+    assert.equal(min01MissingRev.exit_code, 3);
+    assert.equal(min01MissingRev.observed.human_listening_verified, false);
+    assert.ok(min01MissingRev.reason_codes.includes('HUMAN_LISTENING_REVISION_MISMATCH'));
+
+    const min01MatchingRev = evaluateDialogueAndVoice({
+      shotManifest: {
+        episode_id: 'EP_R1_M03',
+        shot_id: 'SHOT_001',
+        expected_dialogue: 'Do not open the chest!',
+        expected_speakers: ['bruno'],
+        voice_config: { lock_method: 'prompt_only', voiceCastLocked: true },
+      },
+      asrTranscript: 'Do not open the chest!',
+      asrConfidence: 0.99,
+      speakerDetected: 'bruno',
+      audioPath,
+      audioSha256: audioSha,
+      expectedRevision: 2,
+      policyHash,
+      policyVersion,
+      trustedAuthContext: { type: 'human_session', verified: true, session_id: min01SessionId },
+      verifiedSessionIds: [min01SessionId],
+      humanListeningReview: { ...baseListenReview, revision: 2 },
+    });
+    assert.equal(min01MatchingRev.verdict, 'PASS');
+    assert.equal(min01MatchingRev.exit_code, 0);
+    assert.equal(min01MatchingRev.observed.human_listening_verified, true);
+
+    // 3. MIN-02: TOOLS/film-core/cli.mjs release-check --base-dir positive control + conflicting episodeManifest.policy_version -> FAIL / POLICY_OVERRIDE_FORBIDDEN
+    const hmacSecret = 'v311_r1_min02_hmac_secret_2026';
+    const authProof = `${fullMasterApr.session_id}.${crypto.createHmac('sha256', hmacSecret).update(`human_session:${fullMasterApr.session_id}`, 'utf8').digest('hex')}`;
+
+    const min02PosInput = path.join(inputDir, 'min02_basedir_pos.json');
+    fs.writeFileSync(
+      min02PosInput,
+      JSON.stringify({
+        episodeManifest: baseManifest,
+        masterArtifact: {
+          artifact_id: 'art_m03_rel',
+          sha256: masterSha,
+          byte_size: fs.statSync(masterFile).size,
+          relative_path: 'master_r1_maj03.mp4',
+        },
+        qaChecks,
+        approvals: [fullMasterApr],
+        takeApprovals: takeAprs,
+      }, null, 2),
+      'utf8'
+    );
+    const cliBaseDirRes = spawnSync(
+      process.execPath,
+      [
+        FILM_CORE_CLI,
+        'release-check',
+        '--input', min02PosInput,
+        '--policy', POLICY_PATH,
+        '--base-dir', mediaDir,
+        '--auth-session-proof', authProof,
+      ],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        env: { ...process.env, FILM_HUMAN_AUTH_HMAC_SECRET: hmacSecret },
+      }
+    );
+    assert.equal(cliBaseDirRes.status, 0, `cli.mjs --base-dir positive control failed: ${cliBaseDirRes.stdout} ${cliBaseDirRes.stderr}`);
+    const cliBaseDirJson = JSON.parse(cliBaseDirRes.stdout);
+    assert.equal(cliBaseDirJson.verdict, 'PASS');
+    assert.ok(cliBaseDirJson.release_manifest);
+
+    // Conflicting episodeManifest.policy_version -> FAIL / POLICY_OVERRIDE_FORBIDDEN on BOTH quality/cli.mjs & cli.mjs
+    const min02ConflictInput = path.join(inputDir, 'min02_ep_policy_conflict.json');
+    fs.writeFileSync(
+      min02ConflictInput,
+      JSON.stringify({
+        episodeManifest: { ...baseManifest, policy_version: 'tampered-episode-policy-v99' },
+        masterArtifact: {
+          artifact_id: 'art_m03_rel',
+          sha256: masterSha,
+          byte_size: fs.statSync(masterFile).size,
+          relative_path: 'master_r1_maj03.mp4',
+        },
+        qaChecks,
+        approvals: [fullMasterApr],
+        takeApprovals: takeAprs,
+      }, null, 2),
+      'utf8'
+    );
+    for (const [cliName, cliPath] of [['quality/cli.mjs', QUALITY_CLI], ['cli.mjs', FILM_CORE_CLI]]) {
+      const conflictRes = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          'release-check',
+          '--input', min02ConflictInput,
+          '--policy', POLICY_PATH,
+          '--base-dir', mediaDir,
+          '--auth-session-proof', authProof,
+        ],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          env: { ...process.env, FILM_HUMAN_AUTH_HMAC_SECRET: hmacSecret },
+        }
+      );
+      assert.equal(conflictRes.status, 2, `${cliName}: conflicting episodeManifest.policy_version MUST exit 2, got ${conflictRes.status}: ${conflictRes.stdout}`);
+      const parsed = JSON.parse(conflictRes.stdout);
+      assert.equal(parsed.verdict, 'FAIL');
+      assert.equal(parsed.release_manifest, null);
+      assert.ok(
+        parsed.code === 'POLICY_OVERRIDE_FORBIDDEN' ||
+          (Array.isArray(parsed.reason_codes) && parsed.reason_codes.includes('POLICY_OVERRIDE_FORBIDDEN')),
+        `${cliName}: expected POLICY_OVERRIDE_FORBIDDEN, got ${JSON.stringify(parsed)}`
+      );
     }
   });
 });
