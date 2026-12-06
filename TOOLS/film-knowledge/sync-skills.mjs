@@ -27,9 +27,15 @@ const DEFAULT_STUDIO_ROOT = process.env.STUDIO_ROOT
   : path.resolve(__dirname, '..', '..');
 
 const CANONICAL_KB_PREFIX_RE = /^(?:0[1-9]|[1-9]\d)_.*\.md$/i;
+const TEXT_EXT_RE = /\.(?:md|txt|json|jsonl|ya?ml|mjs|cjs|js|ts|py|sh|ps1|css|html|xml|svg)$/i;
 
 function sha256File(filePath) {
-  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  const raw = fs.readFileSync(filePath);
+  if (TEXT_EXT_RE.test(filePath)) {
+    const normalized = raw.toString('utf8').replace(/\r\n/g, '\n');
+    return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+  }
+  return crypto.createHash('sha256').update(raw).digest('hex');
 }
 
 function listFilesRecursive(baseDir) {
