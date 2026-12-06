@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 1STUDIO Film Control Room V3.3 — Frontend Controller (`studio/public/app.js`)
+ * 1STUDIO Film Control Room V3.4 — Frontend Controller (`studio/public/app.js`)
  * Pure vanilla ES6+ (zero external libraries, zero CDN scripts, zero browser popups).
  */
 
@@ -44,10 +44,10 @@ function formatTimestamp(iso) {
 
 function pillClassForVerdict(verdict) {
   const v = String(verdict || '').toUpperCase();
-  if (['PASS', 'APPROVED', 'ACTIVE', 'ONLINE', 'FRESH', 'OUTPUT_READY', 'RELEASED', 'LOCKED', 'CLEARED'].includes(v)) {
+  if (['PASS', 'APPROVED', 'ACTIVE', 'ONLINE', 'FRESH', 'OUTPUT_READY', 'RELEASED', 'LOCKED', 'CLEARED', 'SUCCEEDED', 'COMPLETED'].includes(v)) {
     return 'pill-pass';
   }
-  if (['REVIEW', 'PENDING_REVIEW', 'PENDING_RECOVERY_CHECK', 'STALE', 'WAIT_ASSETS', 'UNKNOWN', 'REVIEW_REQUIRED', 'RETRYABLE', 'DRAFT', 'IMPORTED_UNVERIFIED', 'PAUSED'].includes(v)) {
+  if (['REVIEW', 'PENDING_REVIEW', 'PENDING_RECOVERY_CHECK', 'STALE', 'WAIT_ASSETS', 'UNKNOWN', 'REVIEW_REQUIRED', 'RETRYABLE', 'DRAFT', 'IMPORTED_UNVERIFIED', 'PAUSED', 'AWAITING_HUMAN_PIN', 'RUNNING'].includes(v)) {
     return 'pill-review';
   }
   if (['FAIL', 'FAILED', 'BLOCKED', 'REJECTED', 'REVOKED', 'HELD', 'OFFLINE', 'ERROR'].includes(v)) {
@@ -74,6 +74,9 @@ class FilmControlRoom {
     this.reviewData = { takes: [], episodes: [], qa_runs: [], approvals: [], policy: null };
     this.seriesData = { series: [], episodes: [], overrides: [], stale_items: [] };
     this.jobsData = { jobs: [], counts_by_state: {} };
+    this.pipelinesData = { runs: [], presets: {} };
+    this.selectedPipelineRunId = null;
+    this.selectedPipelineDetail = null;
     this.selectedReviewItem = null;
     this.activeAudioBus = 'master';
 
@@ -88,6 +91,7 @@ class FilmControlRoom {
     this.bindSeriesControls();
     this.bindAdaptationControls();
     this.bindJobsControls();
+    this.bindPipelineControls();
     this.connectSSE();
 
     await this.loadAuthSession();
@@ -165,6 +169,10 @@ class FilmControlRoom {
     if (viewName === 'review') this.loadReviewQueue();
     if (viewName === 'series') this.loadSeries();
     if (viewName === 'jobs') this.loadJobs();
+    if (viewName === 'pipelines') {
+      this.loadPipelines();
+      this.loadDownloaderStatus();
+    }
   }
 
   bindMobileDrawer() {
@@ -224,6 +232,9 @@ class FilmControlRoom {
       });
       this.sse.addEventListener('series_updated', () => this.loadSeries());
       this.sse.addEventListener('project_updated', () => this.loadDashboard());
+      this.sse.addEventListener('pipeline_updated', () => {
+        this.loadPipelines();
+      });
     } catch {
       setStatus('Offline', 'pill-neutral');
     }
@@ -258,7 +269,27 @@ class FilmControlRoom {
       this.loadReviewQueue(),
       this.loadSeries(),
       this.loadJobs(),
+      this.loadPipelines(),
+      this.loadDownloaderStatus(),
     ]);
+  }
+
+  async loadDownloaderStatus() {
+    const slot = document.getElementById('downloaderStatusSlot');
+    if (!slot) return;
+    try {
+      const { ok, data } = await this.apiFetch('/api/v31/tools/downloader/status');
+      if (ok && data && data.running) {
+        const safeUrl = escapeHtml(data.url || 'http://127.0.0.1:3080');
+        const verLabel = data.version ? `v${data.version}` : 'running';
+        slot.innerHTML = `<a class="pill pill-pass downloader-link" href="${safeUrl}" target="_blank" rel="noopener noreferrer" title="AI Downloader (${escapeHtml(verLabel)})">Online :3080</a>`;
+      } else {
+        const tip = data && data.installed ? 'AI Downloader installed locally but port 3080 is offline' : 'AI Downloader offline';
+        slot.innerHTML = `<span class="pill pill-neutral" title="${escapeHtml(tip)}">Offline</span>`;
+      }
+    } catch {
+      slot.innerHTML = '<span class="pill pill-neutral">Offline</span>';
+    }
   }
 
   // ==========================================
@@ -1147,6 +1178,460 @@ class FilmControlRoom {
         </tr>`
       )
       .join('');
+  }
+
+  // ==========================================
+  // VIEW 6: Pipeline Orchestrator (V3.4)
+  // ==========================================
+  bindPipelineControls() {
+    const presetSel = document.getElementById('pipePresetSelect');
+    const syncPresetFields = () => {
+      const preset = presetSel?.value || 'novel_to_film_offline';
+      const needsNovel = preset === 'novel_to_film_offline' || preset === 'full_film_pipeline';
+      const needsPostprod = preset === 'episode_postprod_qa' || preset === 'full_film_pipeline';
+      const novelBox = document.getElementById('pipeNovelFields');
+      const rightsBox = document.getElementById('pipeRightsField');
+      const postBox = document.getElementById('pipePostprodFields');
+      if (novelBox) novelBox.hidden = !needsNovel;
+      if (rightsBox) rightsBox.hidden = !needsNovel;
+      if (postBox) postBox.hidden = !needsPostprod;
+
+      const stageList = this.pipelinesData.presets?.[preset];
+      const countPill = document.getElementById('pipePresetStageCount');
+      if (countPill && Array.isArray(stageList)) {
+        countPill.textContent = `${stageList.length} stages`;
+      }
+    };
+
+    presetSel?.addEventListener('change', syncPresetFields);
+    syncPresetFields();
+
+    document.getElementById('pipeLoadSampleBtn')?.addEventListener('click', () => {
+      document.getElementById('pipeTitle').value = 'Lantern Harbor';
+      document.getElementById('pipeSourceText').value = [
+        '# Chapter 1: Before Dawn',
+        '',
+        'Minh stood at the wooden pier before dawn while the harbor fog concealed the patrol boat.',
+        'Linh arrived carrying the brass compass her grandfather hid inside the lighthouse ledger.',
+        '',
+        '# Chapter 2: Sunrise at the Docks',
+        '',
+        'At noon, Captain Tran inspected the docks, unaware that the compass had already changed hands at sunrise.',
+      ].join('\n');
+      this.toast('Loaded sample story excerpt into pipeline form.');
+    });
+
+    document.getElementById('pipeRefreshBtn')?.addEventListener('click', () => {
+      this.loadPipelines();
+      this.loadDownloaderStatus();
+    });
+
+    document.getElementById('pipeStatusFilter')?.addEventListener('change', () => this.loadPipelines());
+
+    document.getElementById('pipeRecoverBtn')?.addEventListener('click', async () => {
+      const res = await this.apiFetch('/api/v31/pipelines/recover', {
+        method: 'POST',
+        body: JSON.stringify({ target_status: 'PAUSED' }),
+      });
+      if (res.ok && res.data.ok) {
+        const cnt = Number(res.data.recovered_count || 0);
+        this.showInlineFeedback(
+          'pipeFormFeedback',
+          cnt > 0
+            ? `Recovered ${cnt} interrupted pipeline run(s) back to PAUSED.`
+            : 'No interrupted RUNNING pipelines required crash recovery.',
+          cnt > 0 ? 'review' : 'pass'
+        );
+        this.toast(`Crash recovery sweep complete (${cnt} recovered).`);
+        await this.loadPipelines();
+      } else {
+        this.showInlineFeedback(
+          'pipeFormFeedback',
+          `Recovery rejected (${res.status} ${res.data?.code || res.data?.error || 'ERROR'}): ${res.data?.message || 'Failed'}`,
+          'fail'
+        );
+      }
+    });
+
+    document.getElementById('pipelineStartForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const pipeline_type = document.getElementById('pipePresetSelect').value;
+      const project_id = document.getElementById('pipeProjectId').value.trim();
+      const episode_id = document.getElementById('pipeEpisodeId').value.trim();
+      const idempotency_key = document.getElementById('pipeIdempotencyKey').value.trim() || undefined;
+
+      const input = {};
+      if (pipeline_type === 'novel_to_film_offline' || pipeline_type === 'full_film_pipeline') {
+        const text = document.getElementById('pipeSourceText').value.trim();
+        if (!text) {
+          this.showInlineFeedback('pipeFormFeedback', 'Paste story text or click Load sample story before starting a novel pipeline.', 'review');
+          return;
+        }
+        input.title = document.getElementById('pipeTitle').value.trim() || 'Untitled Adaptation';
+        input.rights_status = document.getElementById('pipeRightsStatus').value;
+        input.fidelity_mode = document.getElementById('pipeFidelity').value;
+        input.target_episodes = Number(document.getElementById('pipeTargetEpisodes').value || 1);
+        input.text = text;
+      }
+      if (pipeline_type === 'episode_postprod_qa' || pipeline_type === 'full_film_pipeline') {
+        const project_dir = document.getElementById('pipeProjectDir').value.trim();
+        const manifest_path = document.getElementById('pipeManifestPath').value.trim();
+        if (project_dir) input.project_dir = project_dir;
+        if (manifest_path) input.manifest_path = manifest_path;
+      }
+
+      const startBtn = document.getElementById('pipeStartBtn');
+      if (startBtn) startBtn.disabled = true;
+      try {
+        const res = await this.apiFetch('/api/v31/pipelines/start', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id,
+            episode_id,
+            pipeline_type,
+            idempotency_key,
+            input,
+            auto_run: true,
+          }),
+        });
+
+        if (!res.ok || !res.data.ok) {
+          this.showInlineFeedback(
+            'pipeFormFeedback',
+            `Start rejected (${res.status} ${res.data?.code || res.data?.error || 'ERROR'}): ${res.data?.message || 'Failed'}`,
+            'fail'
+          );
+          return;
+        }
+
+        const run = res.data.run;
+        this.selectedPipelineRunId = run.run_id;
+        this.selectedPipelineDetail = {
+          run,
+          steps: res.data.steps || [],
+          events: [],
+          context: res.data.context || run.context || {},
+          checkpoint_version: run.checkpoint_version,
+        };
+        this.showInlineFeedback(
+          'pipeFormFeedback',
+          `Pipeline ${run.run_id} stopped at ${run.status} (checkpoint v${run.checkpoint_version}).`,
+          run.status === 'COMPLETED' ? 'pass' : run.status === 'AWAITING_HUMAN_PIN' || run.status === 'PAUSED' ? 'review' : 'fail'
+        );
+        this.toast(`Pipeline ${run.pipeline_type}: ${run.status}`);
+        await this.loadPipelines();
+      } finally {
+        if (startBtn) startBtn.disabled = false;
+      }
+    });
+
+    document.getElementById('pipeBtnRun')?.addEventListener('click', () => this.runPipelineAction('run'));
+    document.getElementById('pipeBtnStep')?.addEventListener('click', () => this.runPipelineAction('step'));
+    document.getElementById('pipeBtnPause')?.addEventListener('click', () => this.runPipelineAction('pause'));
+    document.getElementById('pipeBtnResume')?.addEventListener('click', () => this.runPipelineAction('resume'));
+    document.getElementById('pipeBtnRetry')?.addEventListener('click', () => this.runPipelineAction('retry'));
+    document.getElementById('pipeBtnCancel')?.addEventListener('click', () => this.runPipelineAction('cancel'));
+    document.getElementById('pipeSignAndContinueBtn')?.addEventListener('click', () => this.signHumanPinAndContinue());
+  }
+
+  async loadPipelines() {
+    const status = document.getElementById('pipeStatusFilter')?.value || '';
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    const { ok, data } = await this.apiFetch(`/api/v31/pipelines${qs}`);
+    if (!ok || !data.ok) return;
+    this.pipelinesData = data;
+
+    const preset = document.getElementById('pipePresetSelect')?.value || 'novel_to_film_offline';
+    const stageList = data.presets?.[preset];
+    const countPill = document.getElementById('pipePresetStageCount');
+    if (countPill && Array.isArray(stageList)) {
+      countPill.textContent = `${stageList.length} stages`;
+    }
+
+    this.renderPipelineRunsList();
+
+    const runs = data.runs || [];
+    if (this.selectedPipelineRunId && runs.some((r) => r.run_id === this.selectedPipelineRunId)) {
+      await this.loadPipelineDetail(this.selectedPipelineRunId);
+    } else if (runs.length) {
+      await this.loadPipelineDetail(runs[0].run_id);
+    } else {
+      this.selectedPipelineRunId = null;
+      this.selectedPipelineDetail = null;
+      this.renderPipelineDetail();
+    }
+  }
+
+  renderPipelineRunsList() {
+    const runs = this.pipelinesData.runs || [];
+    const countEl = document.getElementById('pipeRunsCount');
+    if (countEl) countEl.textContent = `${runs.length} runs`;
+
+    const listEl = document.getElementById('pipeRunsList');
+    if (!listEl) return;
+    if (!runs.length) {
+      listEl.innerHTML = '<div class="empty-inline">No pipeline runs match this filter.</div>';
+      return;
+    }
+
+    listEl.innerHTML = runs
+      .map((r) => {
+        const selected = this.selectedPipelineRunId === r.run_id;
+        return `
+          <button type="button" class="queue-item ${selected ? 'selected' : ''}" data-select-pipeline="${escapeHtml(r.run_id)}">
+            <div class="queue-item-head">
+              <span>${escapeHtml(r.pipeline_type)}</span>
+              <span class="pill ${pillClassForVerdict(r.status)}">${escapeHtml(r.status)}</span>
+            </div>
+            <div class="queue-item-sub">${escapeHtml(r.project_id)} / ${escapeHtml(r.episode_id)}</div>
+            <div class="queue-item-sub">${escapeHtml(r.completed_steps ?? 0)}/${escapeHtml(r.total_steps ?? 0)} stages, v${escapeHtml(r.checkpoint_version)}</div>
+          </button>`;
+      })
+      .join('');
+
+    listEl.querySelectorAll('[data-select-pipeline]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.loadPipelineDetail(btn.dataset.selectPipeline);
+      });
+    });
+  }
+
+  async loadPipelineDetail(runId) {
+    if (!runId) return;
+    this.selectedPipelineRunId = runId;
+    document.querySelectorAll('[data-select-pipeline]').forEach((btn) => {
+      btn.classList.toggle('selected', btn.dataset.selectPipeline === runId);
+    });
+
+    const { ok, data } = await this.apiFetch(`/api/v31/pipelines/${encodeURIComponent(runId)}`);
+    if (!ok || !data.ok) return;
+    this.selectedPipelineDetail = data;
+    this.renderPipelineDetail();
+  }
+
+  renderPipelineDetail() {
+    const detail = this.selectedPipelineDetail;
+    const titleEl = document.getElementById('pipeDetailTitle');
+    const metaEl = document.getElementById('pipeDetailMeta');
+    const statusPill = document.getElementById('pipeDetailStatusPill');
+    const cpPill = document.getElementById('pipeCheckpointPill');
+    const stepperEl = document.getElementById('pipeStepperList');
+    const pinBox = document.getElementById('pipeHumanPinBox');
+    const pinSubjectsEl = document.getElementById('pipePinSubjectsList');
+
+    const btnRun = document.getElementById('pipeBtnRun');
+    const btnStep = document.getElementById('pipeBtnStep');
+    const btnPause = document.getElementById('pipeBtnPause');
+    const btnResume = document.getElementById('pipeBtnResume');
+    const btnRetry = document.getElementById('pipeBtnRetry');
+    const btnCancel = document.getElementById('pipeBtnCancel');
+
+    if (!detail || !detail.run) {
+      if (titleEl) titleEl.textContent = 'Select a pipeline run';
+      if (metaEl) metaEl.textContent = 'Run ID and checkpoint version will appear here.';
+      if (statusPill) {
+        statusPill.textContent = 'Idle';
+        statusPill.className = 'pill pill-neutral';
+      }
+      if (cpPill) cpPill.textContent = 'Checkpoint v0';
+      if (stepperEl) stepperEl.innerHTML = '<li class="empty-inline">Select or start a pipeline run to inspect stage checkpoints.</li>';
+      if (pinBox) pinBox.hidden = true;
+      [btnRun, btnStep, btnPause, btnResume, btnRetry, btnCancel].forEach((b) => {
+        if (b) b.disabled = true;
+      });
+      return;
+    }
+
+    const run = detail.run;
+    const steps = detail.steps || [];
+    const isTerminal = run.status === 'COMPLETED' || run.status === 'CANCELLED';
+
+    if (titleEl) titleEl.textContent = `${run.pipeline_type}: ${run.project_id} / ${run.episode_id}`;
+    if (metaEl) metaEl.textContent = `Run ${run.run_id} | stage ${run.current_stage || 'done'} | updated ${formatTimestamp(run.updated_at)}`;
+    if (statusPill) {
+      statusPill.textContent = run.status;
+      statusPill.className = `pill ${pillClassForVerdict(run.status)}`;
+    }
+    if (cpPill) cpPill.textContent = `Checkpoint v${run.checkpoint_version}`;
+
+    if (btnRun) btnRun.disabled = isTerminal || run.status === 'PAUSED' || run.status === 'AWAITING_HUMAN_PIN' || run.status === 'FAILED' || run.status === 'BLOCKED';
+    if (btnStep) btnStep.disabled = isTerminal || run.status === 'PAUSED' || run.status === 'AWAITING_HUMAN_PIN' || run.status === 'FAILED' || run.status === 'BLOCKED';
+    if (btnPause) btnPause.disabled = isTerminal || run.status === 'PAUSED';
+    if (btnResume) btnResume.disabled = !['PAUSED', 'AWAITING_HUMAN_PIN', 'BLOCKED'].includes(run.status);
+    if (btnRetry) btnRetry.disabled = !steps.some((s) => s.status === 'FAILED' || s.status === 'BLOCKED');
+    if (btnCancel) btnCancel.disabled = isTerminal;
+
+    // Prominent Human Pin Gate Sign-Off Panel
+    const pinStep = steps.find((s) => s.stage_name === 'HUMAN_PIN_GATE' && s.status === 'AWAITING_HUMAN_PIN');
+    const awaitingSubjects = Array.isArray(pinStep?.output?.awaiting_subjects) ? pinStep.output.awaiting_subjects : [];
+    if (pinBox && pinSubjectsEl) {
+      if (run.status === 'AWAITING_HUMAN_PIN' && awaitingSubjects.length > 0) {
+        pinBox.hidden = false;
+        pinSubjectsEl.innerHTML = awaitingSubjects
+          .map(
+            (subj) => `
+            <div class="pin-subject-row">
+              <div><strong>${escapeHtml(subj.subject_type || subj.scope || 'subject')}</strong> (${escapeHtml(subj.subject_id || run.episode_id)})</div>
+              <div class="mono-code">SHA-256: ${escapeHtml(subj.subject_hash || 'Missing')}</div>
+              <div class="mono-code">Episode: ${escapeHtml(subj.episode_id || run.episode_id)} | Policy: ${escapeHtml(formatShortHash(subj.policy_hash))}</div>
+            </div>`
+          )
+          .join('');
+      } else {
+        pinBox.hidden = true;
+        pinSubjectsEl.innerHTML = '';
+      }
+    }
+
+    // Visual Stage Stepper
+    if (stepperEl) {
+      stepperEl.innerHTML = steps
+        .map((st) => {
+          const rowTone =
+            st.status === 'SUCCEEDED'
+              ? 'is-succeeded'
+              : st.status === 'AWAITING_HUMAN_PIN'
+                ? 'is-awaiting'
+                : st.status === 'FAILED' || st.status === 'BLOCKED'
+                  ? 'is-failed'
+                  : '';
+          const hashText = st.output_hash ? `Output ${formatShortHash(st.output_hash)}` : 'No output hash yet';
+          const errLine = st.error_code || st.error_message
+            ? `<div class="stepper-error">${escapeHtml(st.error_code || '')}${st.error_code && st.error_message ? ': ' : ''}${escapeHtml(st.error_message || '')}</div>`
+            : '';
+          return `
+            <li class="stepper-row ${rowTone}">
+              <span class="stepper-index tabular">${escapeHtml(Number(st.stage_index) + 1)}</span>
+              <div class="stepper-body">
+                <div class="stepper-title">${escapeHtml(st.stage_name)}</div>
+                <div class="stepper-meta">
+                  <span class="tabular">Attempt ${escapeHtml(st.attempt_count)}/${escapeHtml(st.max_attempts)}</span>
+                  <span class="mono-code">${escapeHtml(hashText)}</span>
+                </div>
+                ${errLine}
+              </div>
+              <div class="stepper-right">
+                <span class="pill ${pillClassForVerdict(st.status)}">${escapeHtml(st.status)}</span>
+                ${st.verdict ? `<span class="mono-sub">Verdict ${escapeHtml(st.verdict)}</span>` : ''}
+              </div>
+            </li>`;
+        })
+        .join('');
+    }
+  }
+
+  async runPipelineAction(action) {
+    const runId = this.selectedPipelineRunId;
+    if (!runId) return;
+
+    const payload = action === 'retry' ? { reset_attempts: false } : {};
+    const res = await this.apiFetch(`/api/v31/pipelines/${encodeURIComponent(runId)}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+
+    if (res.status >= 400) {
+      this.showInlineFeedback(
+        'pipeDetailFeedback',
+        `Action ${action} rejected (${res.status} ${res.data?.code || res.data?.error || 'ERROR'}): ${res.data?.message || 'Failed'}`,
+        'fail'
+      );
+      return;
+    }
+
+    const st = res.data?.run?.status || action;
+    this.showInlineFeedback(
+      'pipeDetailFeedback',
+      `Action ${action} completed: run is now ${st} (checkpoint v${res.data?.checkpoint_version ?? res.data?.run?.checkpoint_version ?? '?'}).`,
+      st === 'COMPLETED' || st === 'QUEUED' ? 'pass' : st === 'AWAITING_HUMAN_PIN' || st === 'PAUSED' ? 'review' : 'fail'
+    );
+    await this.loadPipelines();
+  }
+
+  async signHumanPinAndContinue() {
+    const detail = this.selectedPipelineDetail;
+    if (!detail || !detail.run) return;
+    const run = detail.run;
+    const pinStep = (detail.steps || []).find((s) => s.stage_name === 'HUMAN_PIN_GATE' && s.status === 'AWAITING_HUMAN_PIN');
+    const awaiting = Array.isArray(pinStep?.output?.awaiting_subjects) ? pinStep.output.awaiting_subjects : [];
+    if (!awaiting.length) {
+      this.showInlineFeedback('pipeDetailFeedback', 'No awaiting Human Pin subjects found for this run.', 'review');
+      return;
+    }
+
+    const btn = document.getElementById('pipeSignAndContinueBtn');
+    const reason = document.getElementById('pipePinReason')?.value.trim() || 'Approved via Pipeline Orchestrator Human Pin';
+    if (btn) btn.disabled = true;
+
+    try {
+      // 1. Sign every awaiting subject through hardened POST /api/v31/review/approvals (cookie + X-Studio-CSRF)
+      for (const subj of awaiting) {
+        if (!subj.subject_hash) {
+          this.showInlineFeedback(
+            'pipeDetailFeedback',
+            `Cannot sign ${subj.subject_type || 'subject'} (${subj.subject_id || subj.shot_id || 'unknown'}): missing SHA-256 hash.`,
+            'fail'
+          );
+          return;
+        }
+        const subjectType = subj.subject_type || (subj.scope === 'take' ? 'take' : subj.scope === 'screenplay' ? 'screenplay' : 'master');
+        const approvalRes = await this.apiFetch('/api/v31/review/approvals', {
+          method: 'POST',
+          body: JSON.stringify({
+            actor_type: 'human',
+            actor_id: this.session?.actor_id || 'tony',
+            session_id: this.session?.session_id || undefined,
+            scope: subj.scope || subjectType,
+            subject_type: subjectType,
+            subject_id: subj.subject_id || run.episode_id,
+            take_id: subjectType === 'take' ? subj.subject_id : undefined,
+            shot_id: subj.shot_id || undefined,
+            episode_id: subj.episode_id || run.episode_id,
+            subject_hash: subj.subject_hash,
+            decision: 'APPROVED',
+            reason,
+          }),
+        });
+        if (!approvalRes.ok || !approvalRes.data.ok || !approvalRes.data.hmac_verified) {
+          this.showInlineFeedback(
+            'pipeDetailFeedback',
+            `Human Pin signing rejected (${approvalRes.status} ${approvalRes.data?.error || 'ERROR'}): ${approvalRes.data?.message || approvalRes.data?.reason || 'Failed'}`,
+            'fail'
+          );
+          return;
+        }
+      }
+
+      // 2. Resume paused run via POST /api/v31/pipelines/:runId/resume
+      const resumeRes = await this.apiFetch(`/api/v31/pipelines/${encodeURIComponent(run.run_id)}/resume`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'human_pin_signed' }),
+      });
+      if (!resumeRes.ok || !resumeRes.data.ok) {
+        this.showInlineFeedback(
+          'pipeDetailFeedback',
+          `Resume rejected (${resumeRes.status} ${resumeRes.data?.code || 'ERROR'}): ${resumeRes.data?.message || 'Failed'}`,
+          'fail'
+        );
+        return;
+      }
+
+      // 3. Advance pipeline via POST /api/v31/pipelines/:runId/run
+      const runRes = await this.apiFetch(`/api/v31/pipelines/${encodeURIComponent(run.run_id)}/run`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const finalStatus = runRes.data?.run?.status || 'UNKNOWN';
+      this.showInlineFeedback(
+        'pipeDetailFeedback',
+        `Human Pin verified (${awaiting.length} approval signed) and pipeline continued to ${finalStatus} (checkpoint v${runRes.data?.checkpoint_version ?? '?'}).`,
+        finalStatus === 'COMPLETED' ? 'pass' : finalStatus === 'AWAITING_HUMAN_PIN' ? 'review' : 'fail'
+      );
+      this.toast(`Human Pin signed: pipeline ${finalStatus}`);
+      await Promise.all([this.loadPipelines(), this.loadReviewQueue(), this.loadDashboard()]);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 }
 

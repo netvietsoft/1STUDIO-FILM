@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>1STUDIO Film Control Room: V3.3 Review and Operations</title>
-  <meta name="description" content="1STUDIO V3.3 Film Control Room for operations, financial reconciliation, Human Pin approvals, series canon, novel adaptation, and job recovery.">
+  <title>1STUDIO Film Control Room: V3.4 Review and Operations</title>
+  <meta name="description" content="1STUDIO V3.4 Film Control Room for operations, financial reconciliation, Human Pin approvals, series canon, novel adaptation, durable pipelines, and job recovery.">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -39,7 +39,7 @@
         </div>
         <div class="brand-copy">
           <div class="brand-name">1STUDIO Film Desk</div>
-          <div class="brand-sub">Control Room v3.3</div>
+          <div class="brand-sub">Control Room v3.4</div>
         </div>
       </div>
 
@@ -84,6 +84,18 @@
           </svg>
           <span>Jobs &amp; recovery</span>
         </button>
+
+        <button type="button" class="nav-link" data-view="pipelines">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="5" cy="6" r="3"></circle>
+            <circle cx="19" cy="6" r="3"></circle>
+            <circle cx="12" cy="18" r="3"></circle>
+            <line x1="8" y1="6" x2="16" y2="6"></line>
+            <line x1="6.5" y1="8.6" x2="10.5" y2="15.4"></line>
+            <line x1="17.5" y1="8.6" x2="13.5" y2="15.4"></line>
+          </svg>
+          <span>Pipeline orchestrator</span>
+        </button>
       </nav>
 
       <div class="sidebar-meta">
@@ -98,6 +110,12 @@
         <div class="meta-row">
           <span class="meta-label">Policy</span>
           <span class="mono-code" id="sidebarPolicyVersion">pilot-1080p-v1</span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">Downloader</span>
+          <span id="downloaderStatusSlot">
+            <span class="pill pill-neutral">Offline</span>
+          </span>
         </div>
         <button type="button" class="btn btn-secondary btn-block" id="refreshAllBtn">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -839,6 +857,194 @@
             </table>
           </div>
         </section>
+      </section>
+
+      <!-- ================================================================
+           VIEW 6: Pipeline Orchestrator (#view-pipelines)
+           ================================================================ -->
+      <section id="view-pipelines" class="studio-view" aria-labelledby="heading-pipelines">
+        <header class="view-header">
+          <div class="view-heading-group">
+            <h1 id="heading-pipelines">Pipeline orchestrator</h1>
+            <p class="view-subtitle">Durable SQLite stage checkpoints with crash recovery, step controls, and cryptographic Human Pin gates.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="pipeLoadSampleBtn">Load sample story</button>
+            <button type="button" class="btn btn-secondary" id="pipeRecoverBtn">Recover crashed</button>
+            <button type="button" class="btn btn-secondary" id="pipeRefreshBtn">Refresh runs</button>
+          </div>
+        </header>
+
+        <!-- Start New Pipeline Form -->
+        <section class="surface-block" aria-labelledby="heading-pipe-create">
+          <div class="block-head compact">
+            <div>
+              <h2 id="heading-pipe-create">Start durable pipeline</h2>
+              <p class="block-desc">Select an offline preset and advance automatically until a Human Pin gate or completion.</p>
+            </div>
+            <span class="pill pill-neutral" id="pipePresetStageCount">6 stages</span>
+          </div>
+
+          <form id="pipelineStartForm" class="pipeline-form">
+            <div class="form-grid-4">
+              <label class="field-stack">
+                <span class="field-label">Preset</span>
+                <select id="pipePresetSelect" class="input-control">
+                  <option value="novel_to_film_offline">novel_to_film_offline</option>
+                  <option value="episode_postprod_qa">episode_postprod_qa</option>
+                  <option value="full_film_pipeline">full_film_pipeline</option>
+                </select>
+              </label>
+              <label class="field-stack">
+                <span class="field-label">Project ID</span>
+                <input type="text" id="pipeProjectId" class="input-control" value="proj_v34_pilot" required>
+              </label>
+              <label class="field-stack">
+                <span class="field-label">Episode ID</span>
+                <input type="text" id="pipeEpisodeId" class="input-control" value="EP01" required>
+              </label>
+              <label class="field-stack" id="pipeRightsField">
+                <span class="field-label">Rights status</span>
+                <select id="pipeRightsStatus" class="input-control">
+                  <option value="APPROVED_ORIGINAL">APPROVED_ORIGINAL</option>
+                  <option value="APPROVED_LICENSED">APPROVED_LICENSED</option>
+                  <option value="PUBLIC_DOMAIN">PUBLIC_DOMAIN</option>
+                </select>
+              </label>
+            </div>
+
+            <div id="pipeNovelFields" class="pipeline-subfields">
+              <div class="form-grid-3">
+                <label class="field-stack">
+                  <span class="field-label">Work title</span>
+                  <input type="text" id="pipeTitle" class="input-control" placeholder="Lantern Harbor">
+                </label>
+                <label class="field-stack">
+                  <span class="field-label">Fidelity mode</span>
+                  <select id="pipeFidelity" class="input-control">
+                    <option value="CLOSE">Close: faithful chronology and dialogue</option>
+                    <option value="BALANCED" selected>Balanced: narrative fidelity with visual economy</option>
+                    <option value="FREE">Free: cinematic restructuring</option>
+                  </select>
+                </label>
+                <label class="field-stack">
+                  <span class="field-label">Target episodes</span>
+                  <input type="number" id="pipeTargetEpisodes" class="input-control" value="1" min="1" max="24">
+                </label>
+              </div>
+              <label class="field-stack">
+                <span class="field-label">Story text or chapter excerpt</span>
+                <textarea id="pipeSourceText" class="input-control textarea-story" rows="5" placeholder="Paste chapter text for offline adaptation and screenplay compilation…"></textarea>
+              </label>
+            </div>
+
+            <div id="pipePostprodFields" class="form-grid-2" hidden>
+              <label class="field-stack">
+                <span class="field-label">Project directory (relative)</span>
+                <input type="text" id="pipeProjectDir" class="input-control" placeholder="PROJECTS/demo_episode">
+              </label>
+              <label class="field-stack">
+                <span class="field-label">Manifest path (optional)</span>
+                <input type="text" id="pipeManifestPath" class="input-control" placeholder="PROJECTS/demo_episode/episode_manifest.json">
+              </label>
+            </div>
+
+            <div class="form-row-submit">
+              <label class="field-stack flex-grow">
+                <span class="field-label">Idempotency key (optional)</span>
+                <input type="text" id="pipeIdempotencyKey" class="input-control mono-input" placeholder="Leave blank for automatic run ID">
+              </label>
+              <button type="submit" class="btn btn-primary" id="pipeStartBtn">Start &amp; run until gate</button>
+            </div>
+            <div class="inline-feedback" id="pipeFormFeedback" role="status" hidden></div>
+          </form>
+        </section>
+
+        <!-- Pipeline Runs List + Visual Stage Stepper -->
+        <div class="review-layout">
+          <aside class="surface-block review-queue-pane" aria-label="Durable pipeline runs">
+            <div class="block-head compact">
+              <h2>Pipeline runs</h2>
+              <span class="pill pill-neutral" id="pipeRunsCount">0 runs</span>
+            </div>
+            <label class="field-stack">
+              <span class="field-label">Filter status</span>
+              <select id="pipeStatusFilter" class="input-control">
+                <option value="">All statuses</option>
+                <option value="AWAITING_HUMAN_PIN">Awaiting Human Pin</option>
+                <option value="QUEUED">Queued</option>
+                <option value="RUNNING">Running</option>
+                <option value="PAUSED">Paused</option>
+                <option value="BLOCKED">Blocked</option>
+                <option value="FAILED">Failed</option>
+                <option value="COMPLETED">Completed</option>
+                <option value="CANCELLED">Cancelled</option>
+              </select>
+            </label>
+            <div class="queue-section-label">Recent runs</div>
+            <div class="queue-list" id="pipeRunsList">
+              <div class="empty-inline">No pipeline runs recorded in SQLite yet.</div>
+            </div>
+          </aside>
+
+          <div class="review-stage">
+            <!-- Selected Run Summary & Direct Controls -->
+            <section class="surface-block" aria-labelledby="pipeDetailTitle">
+              <div class="block-head compact">
+                <div>
+                  <h2 id="pipeDetailTitle">Select a pipeline run</h2>
+                  <p class="mono-sub" id="pipeDetailMeta">Run ID and checkpoint version will appear here.</p>
+                </div>
+                <span class="pill pill-neutral" id="pipeDetailStatusPill">Idle</span>
+              </div>
+
+              <div class="toolbar-row" role="group" aria-label="Pipeline run actions">
+                <button type="button" class="btn btn-primary btn-sm" id="pipeBtnRun" disabled>Run</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="pipeBtnStep" disabled>Step +1</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="pipeBtnPause" disabled>Pause</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="pipeBtnResume" disabled>Resume</button>
+                <button type="button" class="btn btn-amber btn-sm" id="pipeBtnRetry" disabled>Retry</button>
+                <button type="button" class="btn btn-crimson btn-sm" id="pipeBtnCancel" disabled>Cancel</button>
+              </div>
+              <div class="inline-feedback" id="pipeDetailFeedback" role="status" hidden></div>
+            </section>
+
+            <!-- Prominent Human Pin Gate Sign-Off Panel (Shown Only at AWAITING_HUMAN_PIN) -->
+            <section class="surface-block pin-gate-banner" id="pipeHumanPinBox" aria-labelledby="heading-pipe-pin" hidden>
+              <div class="block-head compact">
+                <div>
+                  <h2 id="heading-pipe-pin">Human Pin approval required</h2>
+                  <p class="block-desc">Pipeline paused at HUMAN_PIN_GATE. Signing submits an out-of-band HMAC-verified approval via the review endpoint before resuming execution.</p>
+                </div>
+                <span class="pill pill-review">Awaiting Human Pin</span>
+              </div>
+
+              <div class="pin-subject-list" id="pipePinSubjectsList"></div>
+
+              <div class="form-row-submit">
+                <label class="field-stack flex-grow">
+                  <span class="field-label">Director review note</span>
+                  <input type="text" id="pipePinReason" class="input-control" value="Approved via Pipeline Orchestrator Human Pin">
+                </label>
+                <button type="button" class="btn btn-ink" id="pipeSignAndContinueBtn">Sign Human Pin &amp; continue</button>
+              </div>
+            </section>
+
+            <!-- Visual Stage Stepper -->
+            <section class="surface-block" aria-labelledby="heading-pipe-stepper">
+              <div class="block-head compact">
+                <div>
+                  <h2 id="heading-pipe-stepper">Stage checkpoints</h2>
+                  <p class="block-desc">Succeeded checkpoints are immutable in SQLite and never re-executed on resume.</p>
+                </div>
+                <span class="pill pill-neutral" id="pipeCheckpointPill">Checkpoint v0</span>
+              </div>
+              <ol class="stepper-list" id="pipeStepperList">
+                <li class="empty-inline">Select or start a pipeline run to inspect stage checkpoints.</li>
+              </ol>
+            </section>
+          </div>
+        </div>
       </section>
     </main>
   </div>

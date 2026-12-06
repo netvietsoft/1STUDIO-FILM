@@ -638,6 +638,7 @@ textarea:focus-visible,
   font-family: var(--font-sans);
   font-size: 14px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
 }
@@ -797,6 +798,12 @@ textarea:focus-visible,
 .form-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-3);
 }
 
@@ -1201,6 +1208,169 @@ textarea:focus-visible,
   font-weight: 600;
 }
 
+/* V3.4 Pipeline Orchestrator & AI Downloader Indicator */
+.downloader-link {
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.downloader-link:hover {
+  background-color: var(--selection-tint);
+  border-color: var(--color-accent);
+}
+
+.pipeline-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.pipeline-subfields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.pin-gate-banner {
+  background-color: var(--amber-tint);
+  border-color: var(--amber-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.pin-subject-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pin-subject-row {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--amber-border);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-paper);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: 13px;
+}
+
+.stepper-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.stepper-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  align-items: start;
+  padding: var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.stepper-row:last-child {
+  border-bottom: none;
+}
+
+.stepper-row.is-awaiting {
+  margin: var(--space-1) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--amber-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--amber-tint);
+}
+
+.stepper-row.is-failed {
+  margin: var(--space-1) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--crimson-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--crimson-tint);
+}
+
+.stepper-index {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-paper);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.stepper-row.is-succeeded .stepper-index {
+  background-color: var(--emerald-tint);
+  border-color: var(--emerald-border);
+  color: var(--color-accent);
+}
+
+.stepper-row.is-awaiting .stepper-index {
+  background-color: var(--bg-paper);
+  border-color: var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.stepper-row.is-failed .stepper-index {
+  background-color: var(--bg-paper);
+  border-color: var(--crimson-border);
+  color: var(--crimson-ink);
+}
+
+.stepper-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.stepper-title {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.stepper-meta {
+  font-size: 12px;
+  color: var(--ink-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.stepper-error {
+  font-size: 12px;
+  color: var(--crimson-ink);
+  overflow-wrap: anywhere;
+}
+
+.stepper-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
 /* Toast Notification */
 .toast-region {
   position: fixed;
@@ -1246,7 +1416,8 @@ textarea:focus-visible,
   .media-stage-grid,
   .forensic-grid,
   .signoff-fields,
-  .form-grid-3 {
+  .form-grid-3,
+  .form-grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1310,6 +1481,15 @@ textarea:focus-visible,
 
   .manifest-kv {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stepper-row {
+    grid-template-columns: 28px minmax(0, 1fr);
+  }
+
+  .stepper-right {
+    grid-column: 2;
+    align-items: flex-start;
   }
 
   .toast-region {

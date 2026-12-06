@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 1STUDIO Film Core V3.3 — Web Studio Review & Control Room Server (`studio/server/index.js`)
+ * 1STUDIO Film Core V3.4 — Web Studio Review, Control Room & Pipeline Orchestrator Server (`studio/server/index.js`)
  *
  * Pure Node.js v20+ built-ins + real `TOOLS/film-core/` services (ZERO npm packages,
  * ZERO hardcoded `E:\` paths, ZERO wildcard CORS, strict `127.0.0.1` loopback binding).
@@ -82,14 +82,580 @@ async function loadFilmCoreEsm() {
       import(pathToFileURL(path.join(TOOLS_ROOT, 'film-core', 'quality', 'cli.mjs')).href),
       import(pathToFileURL(path.join(TOOLS_ROOT, 'film-core', 'quality', 'evidence', 'provenance.mjs')).href),
       import(pathToFileURL(path.join(TOOLS_ROOT, 'film-core', 'series', 'index.mjs')).href),
-    ]).then(([releaseGateMod, qualityCliMod, provenanceMod, seriesMod]) => ({
+      import(pathToFileURL(path.join(TOOLS_ROOT, 'film-core', 'orchestrator', 'index.mjs')).href),
+    ]).then(([releaseGateMod, qualityCliMod, provenanceMod, seriesMod, orchestratorMod]) => ({
       releaseGateMod,
       qualityCliMod,
       provenanceMod,
       seriesMod,
+      orchestratorMod,
     }));
   }
   return _esmCachePromise;
+}
+
+const PIPELINE_HUMAN_PIN_BYPASS_KEYS = Object.freeze(
+  new Set([
+    'autoApprove',
+    'auto_approve',
+    'skipHumanPin',
+    'skip_human_pin',
+    'bypassHumanPin',
+    'bypass_human_pin',
+    'allowAutoApprove',
+    'allow_auto_approve',
+    'skipApproval',
+    'skip_approval',
+  ])
+);
+
+const PIPELINE_POLICY_OVERRIDE_TRUE_KEYS = Object.freeze(
+  new Set([
+    'skipReleaseGate',
+    'skip_release_gate',
+    'bypassReleaseGate',
+    'bypass_release_gate',
+    'allowInlineHumanSession',
+    'allow_inline_human_session',
+  ])
+);
+
+const PIPELINE_POLICY_OVERRIDE_FALSE_KEYS = Object.freeze(
+  new Set(['verifyArtifacts', 'verify_artifacts'])
+);
+
+const PIPELINE_POLICY_OVERRIDE_OBJECT_KEYS = Object.freeze(
+  new Set(['policy', 'policyOverride', 'policy_override'])
+);
+
+function isTruthyBypassFlag(val) {
+  if (val === true || val === 1) return true;
+  if (typeof val === 'string') {
+    const norm = val.trim().toLowerCase();
+    return norm === 'true' || norm === '1' || norm === 'yes';
+  }
+  return false;
+}
+
+function isFalsyBypassFlag(val) {
+  if (val === false || val === 0) return true;
+  if (typeof val === 'string') {
+    const norm = val.trim().toLowerCase();
+    return norm === 'false' || norm === '0' || norm === 'no';
+  }
+  return false;
+}
+
+function inspectPipelineBypassFlags(value, pathPrefix = '', seen = new Set()) {
+  if (!value || typeof value !== 'object') return null;
+  if (seen.has(value)) return null;
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const hit = inspectPipelineBypassFlags(value[i], `${pathPrefix}[${i}]`, seen);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  for (const [key, val] of Object.entries(value)) {
+    const loc = pathPrefix ? `${pathPrefix}.${key}` : key;
+    if (PIPELINE_HUMAN_PIN_BYPASS_KEYS.has(key) && isTruthyBypassFlag(val)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'HUMAN_PIN_BYPASS_FORBIDDEN',
+        code: 'HUMAN_PIN_BYPASS_FORBIDDEN',
+        verdict: 'FAIL',
+        field: loc,
+        message: `Forbidden Human Pin bypass flag "${loc}" rejected fail-closed`,
+      };
+    }
+    if (PIPELINE_POLICY_OVERRIDE_FALSE_KEYS.has(key) && isFalsyBypassFlag(val)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'POLICY_OVERRIDE_FORBIDDEN',
+        code: 'POLICY_OVERRIDE_FORBIDDEN',
+        verdict: 'FAIL',
+        field: loc,
+        message: `Disabling artifact verification via "${loc}" is forbidden`,
+      };
+    }
+    if (PIPELINE_POLICY_OVERRIDE_TRUE_KEYS.has(key) && isTruthyBypassFlag(val)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'POLICY_OVERRIDE_FORBIDDEN',
+        code: 'POLICY_OVERRIDE_FORBIDDEN',
+        verdict: 'FAIL',
+        field: loc,
+        message: `Forbidden security bypass flag "${loc}" rejected fail-closed`,
+      };
+    }
+    if (PIPELINE_POLICY_OVERRIDE_OBJECT_KEYS.has(key) && val !== undefined && val !== null) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'POLICY_OVERRIDE_FORBIDDEN',
+        code: 'POLICY_OVERRIDE_FORBIDDEN',
+        verdict: 'FAIL',
+        field: loc,
+        message: `Client policy override via "${loc}" is forbidden; trusted server policy is immutable`,
+      };
+    }
+    if (val && typeof val === 'object') {
+      const nested = inspectPipelineBypassFlags(val, loc, seen);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+const SAFE_PIPELINE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const UNSAFE_PIPELINE_ID_PATH_RE = /(?:\.\.|[\\/\0:])/;
+const TRAVERSAL_SEGMENT_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
+const UNC_PATH_RE = /^(?:\\\\|\/\/)/;
+
+const FORBIDDEN_HTTP_OUTPUT_DIR_KEYS = Object.freeze(
+  new Set([
+    'outputDir',
+    'output_dir',
+    'workDir',
+    'work_dir',
+    'workRoot',
+    'work_root',
+    'outDir',
+    'out_dir',
+  ])
+);
+
+const SANDBOXED_PIPELINE_PATH_KEYS = Object.freeze(
+  new Set([
+    'sourceFilePath',
+    'source_file_path',
+    'filePath',
+    'file_path',
+    'projectDir',
+    'project_dir',
+    'manifestPath',
+    'manifest_path',
+    'local_path',
+    'localPath',
+    'relative_path',
+    'relativePath',
+    'path',
+    'file',
+    'videoPath',
+    'video_path',
+    'masterPath',
+    'master_path',
+    'audioPath',
+    'audio_path',
+    'imagePath',
+    'image_path',
+    'contactSheetPath',
+    'contact_sheet_path',
+    'artifact_path',
+    'artifactPath',
+    'uri_or_path',
+    'uriOrPath',
+    'edlPath',
+    'edl_path',
+    'nlePath',
+    'nle_path',
+  ])
+);
+
+const SANDBOXED_PIPELINE_PATH_SUFFIX_RE = /(?:Path|_path|Dir|_dir|File|_file)$/;
+
+const SANDBOXED_PIPELINE_PATH_COLLECTION_KEYS = Object.freeze(
+  new Set([
+    'referenceImages',
+    'reference_images',
+    'selectedTakesMap',
+    'selected_takes_map',
+    'selectedTakes',
+    'selected_takes',
+    'audioStems',
+    'audio_stems',
+    'stems',
+    'shots',
+  ])
+);
+
+function isPathInsideOrEqualDir(rootDir, candidatePath) {
+  const rel = path.relative(rootDir, candidatePath);
+  if (rel === '') return true;
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../')) return false;
+  if (path.isAbsolute(rel)) return false;
+  return true;
+}
+
+function validatePipelineIdentifier(rawValue, fieldName) {
+  if (rawValue === null || rawValue === undefined || rawValue === '') return null;
+  const str = String(rawValue).trim();
+  if (!str) return null;
+  if (UNSAFE_PIPELINE_ID_PATH_RE.test(str)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'PIPELINE_PATH_FORBIDDEN',
+      code: 'PIPELINE_PATH_FORBIDDEN',
+      field: fieldName,
+      message: `Unsafe path characters in "${fieldName}" are forbidden`,
+    };
+  }
+  if (!SAFE_PIPELINE_ID_RE.test(str)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'INVALID_PIPELINE_IDENTIFIER',
+      code: 'INVALID_PIPELINE_IDENTIFIER',
+      field: fieldName,
+      message: `Identifier "${fieldName}" must match /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`,
+    };
+  }
+  return null;
+}
+
+function resolveDeepestExistingRealpath(targetPath) {
+  let probe = targetPath;
+  while (probe && !fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (!probe || !fs.existsSync(probe)) return null;
+  try {
+    const realBase = fs.realpathSync(probe);
+    const suffix = path.relative(probe, targetPath);
+    return suffix ? path.resolve(realBase, suffix) : realBase;
+  } catch {
+    return null;
+  }
+}
+
+function validateSandboxedPipelinePath(rawPath, fieldLoc, allowedRoots, studioRoot) {
+  if (rawPath === null || rawPath === undefined) return { ok: true, resolved: null };
+  if (typeof rawPath !== 'string') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'PIPELINE_PATH_FORBIDDEN',
+      code: 'PIPELINE_PATH_FORBIDDEN',
+      field: fieldLoc,
+      message: `Pipeline path field "${fieldLoc}" must be a sandboxed string path`,
+    };
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed) return { ok: true, resolved: null };
+
+  const colonIdx = trimmed.indexOf(':');
+  const hasStrayColon =
+    colonIdx !== -1 &&
+    !(colonIdx === 1 && /^[A-Za-z]:[\\/]/.test(trimmed) && trimmed.indexOf(':', 2) === -1);
+
+  if (
+    trimmed.includes('\0') ||
+    TRAVERSAL_SEGMENT_RE.test(trimmed) ||
+    WINDOWS_DRIVE_RELATIVE_RE.test(trimmed) ||
+    UNC_PATH_RE.test(trimmed) ||
+    hasStrayColon
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'PIPELINE_PATH_FORBIDDEN',
+      code: 'PIPELINE_PATH_FORBIDDEN',
+      field: fieldLoc,
+      message: `Forbidden path traversal or unsafe path syntax in "${fieldLoc}"`,
+    };
+  }
+
+  const normalizedRoots = [];
+  for (const r of allowedRoots || []) {
+    if (!r) continue;
+    const absRoot = path.resolve(String(r));
+    let realRoot = absRoot;
+    try {
+      if (fs.existsSync(absRoot)) realRoot = fs.realpathSync(absRoot);
+    } catch {
+      realRoot = absRoot;
+    }
+    normalizedRoots.push({ absRoot, realRoot });
+  }
+
+  const verifyCandidateWithinRoots = (candidate) => {
+    for (const { absRoot, realRoot } of normalizedRoots) {
+      if (!isPathInsideOrEqualDir(absRoot, candidate)) continue;
+      if (fs.existsSync(candidate)) {
+        let realTarget;
+        try {
+          realTarget = fs.realpathSync(candidate);
+        } catch {
+          return { ok: false, reason: 'realpath_failed' };
+        }
+        if (!isPathInsideOrEqualDir(realRoot, realTarget)) {
+          return { ok: false, reason: 'symlink_escape' };
+        }
+        return { ok: true, exists: true, resolved: realTarget };
+      }
+      const ancestorReal = resolveDeepestExistingRealpath(candidate);
+      if (ancestorReal && !isPathInsideOrEqualDir(realRoot, ancestorReal)) {
+        return { ok: false, reason: 'ancestor_symlink_escape' };
+      }
+      return { ok: true, exists: false, resolved: candidate };
+    }
+    return { ok: false, reason: 'outside_roots' };
+  };
+
+  if (path.isAbsolute(trimmed)) {
+    const absCandidate = path.resolve(trimmed);
+    const verdict = verifyCandidateWithinRoots(absCandidate);
+    if (!verdict.ok) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'PIPELINE_PATH_FORBIDDEN',
+        code: 'PIPELINE_PATH_FORBIDDEN',
+        field: fieldLoc,
+        message: `Path "${fieldLoc}" escapes configured studio media roots (${verdict.reason})`,
+      };
+    }
+    return { ok: true, resolved: verdict.resolved };
+  }
+
+  // Relative path: NEVER allow implicit resolution against process.cwd() outside mediaRoots.
+  const relativeCandidates = [];
+  if (studioRoot) {
+    const studioCand = path.resolve(studioRoot, trimmed);
+    if (normalizedRoots.some(({ absRoot }) => isPathInsideOrEqualDir(absRoot, studioCand))) {
+      relativeCandidates.push(studioCand);
+    }
+  }
+  for (const { absRoot } of normalizedRoots) {
+    relativeCandidates.push(path.resolve(absRoot, trimmed));
+  }
+
+  let firstSafeNonExisting = null;
+  for (const cand of relativeCandidates) {
+    const verdict = verifyCandidateWithinRoots(cand);
+    if (verdict.ok && verdict.exists) {
+      return { ok: true, resolved: verdict.resolved };
+    }
+    if (!verdict.ok && (verdict.reason === 'symlink_escape' || verdict.reason === 'ancestor_symlink_escape')) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'PIPELINE_PATH_FORBIDDEN',
+        code: 'PIPELINE_PATH_FORBIDDEN',
+        field: fieldLoc,
+        message: `Relative path "${fieldLoc}" escapes studio media roots via symlink/junction`,
+      };
+    }
+    if (verdict.ok && !firstSafeNonExisting) {
+      firstSafeNonExisting = verdict.resolved;
+    }
+  }
+
+  // Fail closed if the relative path resolves to an existing host file outside mediaRoots (e.g. "AGENTS.md" in cwd)
+  const cwdCandidate = path.resolve(trimmed);
+  const cwdInside = normalizedRoots.some(({ absRoot }) => isPathInsideOrEqualDir(absRoot, cwdCandidate));
+  if (!cwdInside && fs.existsSync(cwdCandidate)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'PIPELINE_PATH_FORBIDDEN',
+      code: 'PIPELINE_PATH_FORBIDDEN',
+      field: fieldLoc,
+      message: `Relative path "${fieldLoc}" targets a file outside configured studio media roots`,
+    };
+  }
+
+  if (firstSafeNonExisting) {
+    return { ok: true, resolved: firstSafeNonExisting };
+  }
+
+  return {
+    ok: false,
+    status: 403,
+    error: 'PIPELINE_PATH_FORBIDDEN',
+    code: 'PIPELINE_PATH_FORBIDDEN',
+    field: fieldLoc,
+    message: `Path "${fieldLoc}" is outside configured studio media roots`,
+  };
+}
+
+function inspectAndSanitizePipelinePaths(value, allowedRoots, studioRoot, pathPrefix = '', seen = new Set()) {
+  if (!value || typeof value !== 'object') return null;
+  if (seen.has(value)) return null;
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      if (item && typeof item === 'object') {
+        const hit = inspectAndSanitizePipelinePaths(item, allowedRoots, studioRoot, `${pathPrefix}[${i}]`, seen);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  for (const [key, val] of Object.entries(value)) {
+    const loc = pathPrefix ? `${pathPrefix}.${key}` : key;
+
+    // 1. Forbid client-supplied output/work directory overrides completely over HTTP
+    if (FORBIDDEN_HTTP_OUTPUT_DIR_KEYS.has(key) && val !== undefined && val !== null) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'PIPELINE_PATH_FORBIDDEN',
+        code: 'PIPELINE_PATH_FORBIDDEN',
+        field: loc,
+        message: `Client-supplied output/work directory "${loc}" is forbidden over HTTP`,
+      };
+    }
+
+    // 2. Validate explicit read-path keys & *Path/*Dir/*File fields
+    const isPathKey = SANDBOXED_PIPELINE_PATH_KEYS.has(key) || SANDBOXED_PIPELINE_PATH_SUFFIX_RE.test(key);
+    if (isPathKey && val !== undefined && val !== null) {
+      const check = validateSandboxedPipelinePath(val, loc, allowedRoots, studioRoot);
+      if (!check.ok) return check;
+      if (check.resolved) value[key] = check.resolved;
+      continue;
+    }
+
+    // 3. Validate string entries inside referenceImages, selectedTakesMap, audioStems, shots[*]
+    if (SANDBOXED_PIPELINE_PATH_COLLECTION_KEYS.has(key) && val !== undefined && val !== null) {
+      if (Array.isArray(val)) {
+        for (let i = 0; i < val.length; i += 1) {
+          const item = val[i];
+          const itemLoc = `${loc}[${i}]`;
+          if (typeof item === 'string') {
+            const check = validateSandboxedPipelinePath(item, itemLoc, allowedRoots, studioRoot);
+            if (!check.ok) return check;
+            if (check.resolved) val[i] = check.resolved;
+          } else if (item && typeof item === 'object') {
+            const hit = inspectAndSanitizePipelinePaths(item, allowedRoots, studioRoot, itemLoc, seen);
+            if (hit) return hit;
+          }
+        }
+        continue;
+      }
+      if (typeof val === 'object') {
+        for (const [subKey, subVal] of Object.entries(val)) {
+          const subLoc = `${loc}.${subKey}`;
+          if (typeof subVal === 'string') {
+            const check = validateSandboxedPipelinePath(subVal, subLoc, allowedRoots, studioRoot);
+            if (!check.ok) return check;
+            if (check.resolved) val[subKey] = check.resolved;
+          } else if (subVal && typeof subVal === 'object') {
+            const hit = inspectAndSanitizePipelinePaths(subVal, allowedRoots, studioRoot, subLoc, seen);
+            if (hit) return hit;
+          }
+        }
+        continue;
+      }
+      if (typeof val === 'string') {
+        const check = validateSandboxedPipelinePath(val, loc, allowedRoots, studioRoot);
+        if (!check.ok) return check;
+        if (check.resolved) value[key] = check.resolved;
+        continue;
+      }
+    }
+
+    // 4. Recurse into nested objects/arrays
+    if (val && typeof val === 'object') {
+      const nested = inspectAndSanitizePipelinePaths(val, allowedRoots, studioRoot, loc, seen);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+const AI_DOWNLOADER_DEFAULT_URL = 'http://127.0.0.1:3080';
+
+function probeDownloaderStatus(downloaderUrl = AI_DOWNLOADER_DEFAULT_URL, timeoutMs = 800) {
+  const installed = fs.existsSync(path.join(TOOLS_ROOT, 'AI-downloader', 'WWW', 'server.js'));
+  const base = {
+    ok: true,
+    installed,
+    running: false,
+    url: downloaderUrl,
+    version: null,
+  };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      resolve(payload);
+    };
+
+    let req = null;
+    const hardTimer = setTimeout(() => {
+      try {
+        if (req) req.destroy();
+      } catch {
+        // ignore
+      }
+      finish(base);
+    }, timeoutMs);
+    if (typeof hardTimer.unref === 'function') hardTimer.unref();
+
+    try {
+      const healthUrl = new URL('/api/health', downloaderUrl);
+      req = http.get(
+        {
+          hostname: healthUrl.hostname,
+          port: healthUrl.port || 80,
+          path: healthUrl.pathname,
+          timeout: timeoutMs,
+          headers: { Accept: 'application/json' },
+        },
+        (res) => {
+          let bytes = 0;
+          const chunks = [];
+          res.on('data', (chunk) => {
+            bytes += chunk.length;
+            if (bytes <= 65536) chunks.push(chunk);
+          });
+          res.on('end', () => {
+            if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+              const parsed = safeJsonParse(Buffer.concat(chunks).toString('utf8'), {});
+              finish({
+                ok: true,
+                installed,
+                running: true,
+                url: downloaderUrl,
+                version: parsed && typeof parsed.version === 'string' ? parsed.version : null,
+              });
+            } else {
+              finish(base);
+            }
+          });
+          res.on('error', () => finish(base));
+        }
+      );
+      req.on('timeout', () => {
+        try {
+          req.destroy();
+        } catch {
+          // ignore
+        }
+        finish(base);
+      });
+      req.on('error', () => finish(base));
+    } catch {
+      finish(base);
+    }
+  });
 }
 
 async function tryLoadAdaptationModule() {
@@ -595,6 +1161,63 @@ function createStudioApp({
   const assetService = new AssetService(filmDb);
   const costLedger = new CostLedgerService(filmDb);
   const jobService = new JobService(filmDb, { accountPolicy, assetService, costLedger });
+
+  // V3.4 Durable SQLite Pipeline Orchestrator (shared filmDb + HMAC secret + policy)
+  let orchestratorPromise = null;
+  let startupRecoveryDone = false;
+
+  async function getOrchestrator() {
+    if (!orchestratorPromise) {
+      orchestratorPromise = (async () => {
+        const { orchestratorMod } = await loadFilmCoreEsm();
+        const orch = new orchestratorMod.PipelineOrchestrator({
+          db: filmDb,
+          hmacSecret: resolvedHmacSecret,
+          policyPath,
+          studioRoot: resolvedStudioRoot,
+          allowedRoots: mediaRoots,
+          sandboxPaths: true,
+        });
+        if (!startupRecoveryDone) {
+          startupRecoveryDone = true;
+          try {
+            orch.recoverInterruptedRuns({ actor: 'studio_startup_recovery' });
+          } catch {
+            // Safe fail-open on startup sweep if table is empty or transiently unavailable
+          }
+        }
+        return { orch, orchestratorMod };
+      })().catch((err) => {
+        orchestratorPromise = null;
+        throw err;
+      });
+    }
+    return orchestratorPromise;
+  }
+
+  function resolvePipelineActor(req, body = {}) {
+    const cookies = parseCookies(req && req.headers ? req.headers.cookie : '');
+    const sess = getValidSession(cookies.studio_human_session);
+    if (sess && sess.actor_id) return sess.actor_id;
+    if (body && typeof body.actor === 'string' && body.actor.trim()) return body.actor.trim();
+    return 'studio_operator';
+  }
+
+  function checkProtectedReadAuth(req) {
+    if (!configuredAuthToken) return { ok: true };
+    if (hasValidConfiguredAuthToken(req)) return { ok: true };
+    const cookies = parseCookies(req && req.headers ? req.headers.cookie : '');
+    const cookieSession = getValidSession(cookies.studio_human_session);
+    if (cookieSession && cookieSession.token_authenticated === true) {
+      return { ok: true, cookieSession };
+    }
+    return {
+      ok: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Valid STUDIO_AUTH_TOKEN / FLOW_BRIDGE_TOKEN or token-authenticated studio session required',
+    };
+  }
 
   // Server-managed Human Pin session registry (secret never leaves server process)
   const verifiedSessions = new Map();
@@ -1628,14 +2251,16 @@ function createStudioApp({
         }
 
         const rawScope = String(body.subject_type || body.scope || (body.take_id ? 'take' : 'master')).toLowerCase().trim();
-        const subjectType = ['take', 'master', 'release', 'canon', 'reference_asset'].includes(rawScope)
+        const subjectType = ['take', 'master', 'release', 'screenplay', 'adaptation', 'canon', 'reference_asset'].includes(rawScope)
           ? rawScope
           : 'master';
 
         const takeId = body.take_id ? String(body.take_id).trim() : (subjectType === 'take' && body.subject_id ? String(body.subject_id).trim() : null);
         let shotId = body.shot_id ? String(body.shot_id).trim() : null;
         let episodeId = body.episode_id ? String(body.episode_id).trim() : null;
-        let subjectHash = String(body.subject_hash || body.master_sha256 || body.take_sha256 || '').trim().toLowerCase() || null;
+        let subjectHash = String(
+          body.subject_hash || body.screenplay_sha256 || body.master_sha256 || body.take_sha256 || ''
+        ).trim().toLowerCase() || null;
         let subjectId = String(body.subject_id || (subjectType === 'take' ? takeId : episodeId) || '').trim();
 
         let takeRow = null;
@@ -1661,6 +2286,9 @@ function createStudioApp({
             }
           }
           if (!subjectId) subjectId = episodeId;
+        } else if (subjectType === 'screenplay' || subjectType === 'adaptation') {
+          if (!episodeId && subjectId) episodeId = subjectId;
+          if (!subjectId && episodeId) subjectId = episodeId;
         }
 
         if (!subjectId) {
@@ -1680,11 +2308,17 @@ function createStudioApp({
         const finalReason = retakeRequested
           ? `[RETAKE] ${rawReason || 'Director requested retake'}`
           : rawReason || (dbDecision === 'APPROVED' ? 'Approved via Studio Human Pin' : 'Rejected via Studio Human Pin');
+        const approvalScope =
+          subjectType === 'take'
+            ? 'take'
+            : subjectType === 'screenplay' || subjectType === 'adaptation'
+              ? 'screenplay'
+              : 'master';
 
         const approvalRecord = {
           approval_id: approvalId,
           subject_type: subjectType,
-          scope: subjectType === 'take' ? 'take' : 'master',
+          scope: approvalScope,
           subject_id: subjectId,
           take_id: takeId,
           shot_id: shotId,
@@ -2789,6 +3423,469 @@ function createStudioApp({
       }
 
       // ==========================================
+      // 2b. V3.4 Durable SQLite Pipeline Orchestrator & Tool Status APIs
+      // ==========================================
+
+      // 11. Lightweight AI Downloader status probe (`GET /api/v31/tools/downloader/status`)
+      if (pathname === '/api/v31/tools/downloader/status' && req.method === 'GET') {
+        const readAuth = checkProtectedReadAuth(req);
+        if (!readAuth.ok) {
+          return sendJson(res, readAuth.status, { ok: false, error: readAuth.code, code: readAuth.code, message: readAuth.message }, req);
+        }
+        const status = await probeDownloaderStatus(AI_DOWNLOADER_DEFAULT_URL, 800);
+        return sendJson(res, 200, status, req);
+      }
+
+      // 1. List pipeline runs + presets (`GET /api/v31/pipelines`)
+      if (pathname === '/api/v31/pipelines' && req.method === 'GET') {
+        const readAuth = checkProtectedReadAuth(req);
+        if (!readAuth.ok) {
+          return sendJson(res, readAuth.status, { ok: false, error: readAuth.code, code: readAuth.code, message: readAuth.message }, req);
+        }
+        const { orch, orchestratorMod } = await getOrchestrator();
+        const projectId = (url.searchParams.get('project_id') || '').trim() || null;
+        const episodeId = (url.searchParams.get('episode_id') || '').trim() || null;
+        const status = (url.searchParams.get('status') || '').trim().toUpperCase() || null;
+        const pipelineType = (url.searchParams.get('pipeline_type') || '').trim() || null;
+        const limit = Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit') || '50', 10) || 50));
+
+        const runs = orch.listPipelineRuns({
+          project_id: projectId,
+          episode_id: episodeId,
+          status,
+          pipeline_type: pipelineType,
+          limit,
+        });
+
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            runs,
+            presets: orchestratorMod.PIPELINE_STAGE_PRESETS,
+            pipeline_types: orchestratorMod.PIPELINE_TYPES,
+            version: orchestratorMod.PIPELINE_ORCHESTRATOR_VERSION,
+          },
+          req
+        );
+      }
+
+      // 2. Start / create a durable pipeline run (`POST /api/v31/pipelines/start`)
+      if (pathname === '/api/v31/pipelines/start' && req.method === 'POST') {
+        const body = await parseJsonBody(req);
+        const bypassViolation = inspectPipelineBypassFlags(body, 'body');
+        if (bypassViolation) {
+          return sendJson(res, 403, bypassViolation, req);
+        }
+
+        // V34-CRIT-01: Safe identifier checks (reject .., /, \, \0 with 403 PIPELINE_PATH_FORBIDDEN)
+        for (const [idKey, idVal] of [
+          ['run_id', body.run_id],
+          ['project_id', body.project_id],
+          ['episode_id', body.episode_id],
+        ]) {
+          const idErr = validatePipelineIdentifier(idVal, idKey);
+          if (idErr) {
+            return sendJson(res, idErr.status, idErr, req);
+          }
+        }
+
+        // V34-CRIT-01: Strict HTTP path sandbox & forbid outputDir/workDir overrides
+        const pathErr = inspectAndSanitizePipelinePaths(body, mediaRoots, resolvedStudioRoot, 'body');
+        if (pathErr) {
+          return sendJson(res, pathErr.status || 403, pathErr, req);
+        }
+
+        const { orch } = await getOrchestrator();
+        const actor = resolvePipelineActor(req, body);
+
+        let pipelineInput;
+        if (Object.prototype.hasOwnProperty.call(body, 'input')) {
+          pipelineInput = body.input;
+        } else {
+          pipelineInput = {};
+          const passthroughKeys = [
+            'title',
+            'author',
+            'language',
+            'text',
+            'source_text',
+            'sourceText',
+            'source_file_path',
+            'sourceFilePath',
+            'rights_status',
+            'rightsStatus',
+            'rights_evidence',
+            'rightsEvidence',
+            'fidelity_mode',
+            'fidelityMode',
+            'target_episodes',
+            'targetEpisodes',
+            'project_dir',
+            'projectDir',
+            'manifest_path',
+            'manifestPath',
+          ];
+          for (const key of passthroughKeys) {
+            if (body[key] !== undefined && body[key] !== null && body[key] !== '') {
+              pipelineInput[key] = body[key];
+            }
+          }
+        }
+
+        const created = orch.createPipelineRun({
+          run_id: body.run_id || null,
+          project_id: body.project_id,
+          episode_id: body.episode_id,
+          pipeline_type: body.pipeline_type,
+          idempotency_key: body.idempotency_key ?? null,
+          input: pipelineInput,
+          max_attempts: body.max_attempts ?? 3,
+          actor,
+        });
+
+        if (!created.ok) {
+          return sendJson(res, created.status || 400, created, req);
+        }
+
+        const autoRun = body.auto_run === true;
+        if (autoRun && created.run) {
+          const runRes = await orch.runUntilPause(created.run.run_id, {
+            actor,
+            maxSteps: body.max_steps || body.maxSteps,
+          });
+          if (Number.isInteger(runRes.status) && runRes.status >= 400) {
+            return sendJson(res, runRes.status, runRes, req);
+          }
+          const finalRun = runRes.run || created.run;
+          const finalSteps = runRes.steps || created.steps || [];
+          broadcastSSE('pipeline_updated', {
+            action: 'start_auto_run',
+            run_id: finalRun.run_id,
+            status: finalRun.status,
+            current_stage: finalRun.current_stage,
+            checkpoint_version: finalRun.checkpoint_version,
+          });
+          return sendJson(
+            res,
+            created.created ? 201 : 200,
+            {
+              ok: true,
+              idempotent: Boolean(created.idempotent),
+              created: Boolean(created.created),
+              auto_run: true,
+              stopped_reason: runRes.stopped_reason || finalRun.status,
+              executed_stages: runRes.executed_stages || [],
+              last_step: runRes.last_step || null,
+              run: finalRun,
+              steps: finalSteps,
+              context: finalRun.context || {},
+              checkpoint_version: finalRun.checkpoint_version,
+              event_id: created.event_id || null,
+            },
+            req
+          );
+        }
+
+        broadcastSSE('pipeline_updated', {
+          action: 'start',
+          run_id: created.run.run_id,
+          status: created.run.status,
+          current_stage: created.run.current_stage,
+          checkpoint_version: created.run.checkpoint_version,
+        });
+        return sendJson(
+          res,
+          created.created ? 201 : 200,
+          {
+            ...created,
+            auto_run: false,
+            context: created.run.context || {},
+            checkpoint_version: created.run.checkpoint_version,
+          },
+          req
+        );
+      }
+
+      // 3. Recover interrupted RUNNING pipelines (`POST /api/v31/pipelines/recover`)
+      if (pathname === '/api/v31/pipelines/recover' && req.method === 'POST') {
+        const body = await parseJsonBody(req);
+        const { orch } = await getOrchestrator();
+        const actor = resolvePipelineActor(req, body);
+        const recovered = orch.recoverInterruptedRuns({
+          actor,
+          targetStatus: body.target_status || body.targetStatus || 'PAUSED',
+        });
+        broadcastSSE('pipeline_updated', {
+          action: 'recover',
+          recovered_count: recovered.recovered_count || 0,
+        });
+        return sendJson(res, 200, recovered, req);
+      }
+
+      // 4. Get durable pipeline run detail (`GET /api/v31/pipelines/:runId`)
+      const pipelineDetailMatch = pathname.match(/^\/api\/v31\/pipelines\/([^/]+)$/);
+      if (pipelineDetailMatch && req.method === 'GET') {
+        const readAuth = checkProtectedReadAuth(req);
+        if (!readAuth.ok) {
+          return sendJson(res, readAuth.status, { ok: false, error: readAuth.code, code: readAuth.code, message: readAuth.message }, req);
+        }
+        let runId;
+        try {
+          runId = decodeURIComponent(pipelineDetailMatch[1]);
+        } catch {
+          return sendJson(res, 400, { ok: false, error: 'INVALID_RUN_ID', message: 'Malformed run_id' }, req);
+        }
+        const runIdErr = validatePipelineIdentifier(runId, 'run_id');
+        if (runIdErr) {
+          return sendJson(res, runIdErr.status, runIdErr, req);
+        }
+        const { orch } = await getOrchestrator();
+        const detail = orch.getPipelineRun(runId);
+        if (!detail) {
+          return sendJson(
+            res,
+            404,
+            { ok: false, error: 'PIPELINE_RUN_NOT_FOUND', code: 'PIPELINE_RUN_NOT_FOUND', message: `Pipeline run not found: ${runId}` },
+            req
+          );
+        }
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            run: detail.run,
+            steps: detail.steps,
+            events: detail.events,
+            context: detail.run.context || {},
+            checkpoint_version: detail.run.checkpoint_version,
+          },
+          req
+        );
+      }
+
+      // 5-10. Pipeline lifecycle actions (`POST /api/v31/pipelines/:runId/(step|run|pause|resume|retry|cancel)`)
+      const pipelineActionMatch = pathname.match(/^\/api\/v31\/pipelines\/([^/]+)\/(step|run|pause|resume|retry|cancel)$/);
+      if (pipelineActionMatch && req.method === 'POST') {
+        let runId;
+        try {
+          runId = decodeURIComponent(pipelineActionMatch[1]);
+        } catch {
+          return sendJson(res, 400, { ok: false, error: 'INVALID_RUN_ID', message: 'Malformed run_id' }, req);
+        }
+        const runIdErr = validatePipelineIdentifier(runId, 'run_id');
+        if (runIdErr) {
+          return sendJson(res, runIdErr.status, runIdErr, req);
+        }
+        const action = pipelineActionMatch[2];
+        const body = await parseJsonBody(req);
+
+        const bypassViolation = inspectPipelineBypassFlags(body, 'body');
+        if (bypassViolation) {
+          return sendJson(res, 403, bypassViolation, req);
+        }
+        const pathErr = inspectAndSanitizePipelinePaths(body, mediaRoots, resolvedStudioRoot, 'body');
+        if (pathErr) {
+          return sendJson(res, pathErr.status || 403, pathErr, req);
+        }
+
+        const { orch } = await getOrchestrator();
+        const actor = resolvePipelineActor(req, body);
+
+        if (action === 'step') {
+          const stepRes = await orch.stepPipeline(runId, { actor });
+          if (Number.isInteger(stepRes.status) && stepRes.status >= 400) {
+            return sendJson(res, stepRes.status, stepRes, req);
+          }
+          broadcastSSE('pipeline_updated', {
+            action: 'step',
+            run_id: runId,
+            status: stepRes.run?.status || null,
+            current_stage: stepRes.run?.current_stage || null,
+            checkpoint_version: stepRes.run?.checkpoint_version || null,
+          });
+          return sendJson(
+            res,
+            200,
+            {
+              ...stepRes,
+              context: stepRes.run?.context || {},
+              checkpoint_version: stepRes.run?.checkpoint_version ?? null,
+            },
+            req
+          );
+        }
+
+        if (action === 'run') {
+          const runRes = await orch.runUntilPause(runId, {
+            actor,
+            maxSteps: body.max_steps || body.maxSteps,
+          });
+          if (Number.isInteger(runRes.status) && runRes.status >= 400) {
+            return sendJson(res, runRes.status, runRes, req);
+          }
+          broadcastSSE('pipeline_updated', {
+            action: 'run',
+            run_id: runId,
+            status: runRes.run?.status || null,
+            current_stage: runRes.run?.current_stage || null,
+            checkpoint_version: runRes.run?.checkpoint_version || null,
+          });
+          return sendJson(
+            res,
+            200,
+            {
+              ...runRes,
+              context: runRes.run?.context || {},
+              checkpoint_version: runRes.run?.checkpoint_version ?? null,
+            },
+            req
+          );
+        }
+
+        if (action === 'pause') {
+          const pauseRes = orch.pausePipeline(runId, {
+            actor,
+            reason: body.reason || 'pause_requested',
+          });
+          if (!pauseRes.ok) {
+            return sendJson(res, pauseRes.status || 409, pauseRes, req);
+          }
+          broadcastSSE('pipeline_updated', {
+            action: 'pause',
+            run_id: runId,
+            status: pauseRes.run?.status || null,
+            checkpoint_version: pauseRes.run?.checkpoint_version || null,
+          });
+          return sendJson(
+            res,
+            200,
+            {
+              ...pauseRes,
+              context: pauseRes.run?.context || {},
+              checkpoint_version: pauseRes.run?.checkpoint_version ?? null,
+            },
+            req
+          );
+        }
+
+        if (action === 'resume') {
+          const resumeRes = orch.resumePipeline(runId, {
+            actor,
+            reason: body.reason || 'resumed',
+          });
+          if (!resumeRes.ok) {
+            return sendJson(res, resumeRes.status || 409, resumeRes, req);
+          }
+          if (body.auto_run === true) {
+            const runRes = await orch.runUntilPause(runId, {
+              actor,
+              maxSteps: body.max_steps || body.maxSteps,
+            });
+            if (Number.isInteger(runRes.status) && runRes.status >= 400) {
+              return sendJson(res, runRes.status, runRes, req);
+            }
+            broadcastSSE('pipeline_updated', {
+              action: 'resume_auto_run',
+              run_id: runId,
+              status: runRes.run?.status || null,
+              current_stage: runRes.run?.current_stage || null,
+              checkpoint_version: runRes.run?.checkpoint_version || null,
+            });
+            return sendJson(
+              res,
+              200,
+              {
+                ...runRes,
+                resumed: true,
+                auto_run: true,
+                event_id: resumeRes.event_id,
+                context: runRes.run?.context || {},
+                checkpoint_version: runRes.run?.checkpoint_version ?? null,
+              },
+              req
+            );
+          }
+          broadcastSSE('pipeline_updated', {
+            action: 'resume',
+            run_id: runId,
+            status: resumeRes.run?.status || null,
+            current_stage: resumeRes.run?.current_stage || null,
+            checkpoint_version: resumeRes.run?.checkpoint_version || null,
+          });
+          return sendJson(
+            res,
+            200,
+            {
+              ...resumeRes,
+              resumed: true,
+              auto_run: false,
+              context: resumeRes.run?.context || {},
+              checkpoint_version: resumeRes.run?.checkpoint_version ?? null,
+            },
+            req
+          );
+        }
+
+        if (action === 'retry') {
+          const retryRes = orch.retryFailedStep(runId, {
+            stage_name: body.stage_name || body.stageName || null,
+            actor,
+            reason: body.reason || 'manual_retry',
+            resetAttempts: Boolean(body.reset_attempts ?? body.resetAttempts),
+          });
+          if (!retryRes.ok) {
+            return sendJson(res, retryRes.status || 409, retryRes, req);
+          }
+          broadcastSSE('pipeline_updated', {
+            action: 'retry',
+            run_id: runId,
+            retried_stage: retryRes.retried_stage,
+            status: retryRes.run?.status || null,
+            checkpoint_version: retryRes.run?.checkpoint_version || null,
+          });
+          return sendJson(
+            res,
+            200,
+            {
+              ...retryRes,
+              context: retryRes.run?.context || {},
+              checkpoint_version: retryRes.run?.checkpoint_version ?? null,
+            },
+            req
+          );
+        }
+
+        if (action === 'cancel') {
+          const cancelRes = orch.cancelPipeline(runId, {
+            actor,
+            reason: body.reason || 'cancelled',
+          });
+          if (!cancelRes.ok) {
+            return sendJson(res, cancelRes.status || 409, cancelRes, req);
+          }
+          broadcastSSE('pipeline_updated', {
+            action: 'cancel',
+            run_id: runId,
+            status: cancelRes.run?.status || null,
+            checkpoint_version: cancelRes.run?.checkpoint_version || null,
+          });
+          return sendJson(
+            res,
+            200,
+            {
+              ...cancelRes,
+              context: cancelRes.run?.context || {},
+              checkpoint_version: cancelRes.run?.checkpoint_version ?? null,
+            },
+            req
+          );
+        }
+      }
+
+      // ==========================================
       // 3. Preserved Legacy Studio REST API: Projects & Scenes
       // ==========================================
       if (pathname === '/api/projects' && req.method === 'GET') {
@@ -3244,6 +4341,7 @@ function createStudioApp({
     dbHandle,
     dbPath: filmDb.dbPath,
     services: { accountPolicy, assetService, costLedger, jobService },
+    getOrchestrator,
     hmacSecret: resolvedHmacSecret,
     computeSessionProof,
     mintHumanSession,
@@ -3284,13 +4382,18 @@ function startStudioServer({
 
   return new Promise((resolve, reject) => {
     app.server.once('error', reject);
-    app.server.listen(targetPort, bindHost, () => {
+    app.server.listen(targetPort, bindHost, async () => {
+      try {
+        await app.getOrchestrator();
+      } catch {
+        // Safe fail-open: orchestrator lazy-loads on demand if startup recovery hits a transient error
+      }
       const addr = app.server.address();
       const actualPort = typeof addr === 'object' && addr ? addr.port : targetPort;
       const baseUrl = `http://${bindHost}:${actualPort}`;
       if (!quiet) {
-        console.log(`[1STUDIO V3.3] Film Control Room listening at ${baseUrl}`);
-        console.log(`[1STUDIO V3.3] SQLite WAL store: ${app.dbPath}`);
+        console.log(`[1STUDIO V3.4] Film Control Room listening at ${baseUrl}`);
+        console.log(`[1STUDIO V3.4] SQLite WAL store: ${app.dbPath}`);
       }
       resolve({
         ...app,

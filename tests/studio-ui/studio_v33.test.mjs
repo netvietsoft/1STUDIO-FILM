@@ -1303,3 +1303,425 @@ describe('V3.3 Studio Control Room — Red-Team Round 1 Security Locks', () => {
     assert.equal(otherExtRes.headers['access-control-allow-origin'], undefined);
   });
 });
+
+// ============================================================================
+// 8. V3.4 Durable SQLite Pipeline Orchestrator API & Downloader Status
+// ============================================================================
+describe('V3.4 Studio Control Room — Durable Pipeline Orchestrator API & Downloader Status', () => {
+  const V34_SAMPLE_STORY = [
+    '# Chapter 1: Before Dawn',
+    '',
+    'Minh waited on the wooden pier before dawn while coastal fog concealed the patrol boat.',
+    'Linh arrived carrying the brass compass her grandfather hid inside the lighthouse ledger.',
+    '',
+    '# Chapter 2: Sunrise at the Docks',
+    '',
+    'At noon, Captain Tran inspected the docks, unaware that the compass had already changed hands at sunrise.',
+  ].join('\n');
+
+  async function acquireCsrfHeaders(baseUrl, extraHeaders = {}) {
+    const sessRes = await httpRequest(baseUrl, '/api/v31/auth/session', { headers: extraHeaders });
+    assert.equal(sessRes.status, 200, `Expected 200 from /api/v31/auth/session, got ${sessRes.status}`);
+    const cookieInfo = extractSessionCookie(sessRes.headers['set-cookie']);
+    assert.ok(cookieInfo, 'Expected studio_human_session cookie');
+    assert.ok(sessRes.json?.csrf_token, 'Expected csrf_token');
+    return {
+      headers: {
+        Cookie: cookieInfo.cookiePair,
+        'X-Studio-CSRF': sessRes.json.csrf_token,
+      },
+      session: sessRes.json,
+    };
+  }
+
+  test('V34-PIPE-01: POST /api/v31/pipelines/start auto_run stops at AWAITING_HUMAN_PIN (4 SUCCEEDED), blocks bypass/policy overrides (403) & idempotency mismatch (409), signs screenplay Human Pin (201) -> resume+run reaches COMPLETED with 0 re-runs', async (t) => {
+    const { srv } = await startIsolatedStudio(t, 'studio-v34-pipe01-');
+    const { headers: authHeaders, session } = await acquireCsrfHeaders(srv.url);
+
+    // Verify View #6 (#view-pipelines) is present in served HTML
+    const htmlRes = await httpRequest(srv.url, '/');
+    assert.equal(htmlRes.status, 200);
+    assert.ok(htmlRes.text.includes('id="view-pipelines"'), 'Expected #view-pipelines in served index.html');
+
+    const baseInput = {
+      title: 'Lantern Harbor V34',
+      rights_status: 'APPROVED_ORIGINAL',
+      fidelity_mode: 'BALANCED',
+      text: V34_SAMPLE_STORY,
+    };
+
+    // 1. Start novel_to_film_offline with auto_run: true -> pauses at AWAITING_HUMAN_PIN with 4 SUCCEEDED stages
+    const startRes = await httpRequest(srv.url, '/api/v31/pipelines/start', {
+      method: 'POST',
+      headers: authHeaders,
+      body: {
+        project_id: 'proj_v34_api',
+        episode_id: 'EP_V34_01',
+        pipeline_type: 'novel_to_film_offline',
+        idempotency_key: 'studio_v34_idem_01',
+        input: baseInput,
+        auto_run: true,
+      },
+    });
+    assert.equal(startRes.status, 201, `Expected 201 on pipeline start, got ${startRes.status}: ${startRes.text}`);
+    assert.equal(startRes.json?.ok, true);
+    assert.equal(startRes.json?.run?.status, 'AWAITING_HUMAN_PIN');
+    const succeededBeforePin = (startRes.json?.steps || []).filter((s) => s.status === 'SUCCEEDED');
+    assert.equal(succeededBeforePin.length, 4, 'Expected 4 SUCCEEDED stages before HUMAN_PIN_GATE');
+    const runId = startRes.json.run.run_id;
+
+    // 2. Anti-bypass & policy override attempts MUST fail closed with 403
+    for (const badBody of [
+      { project_id: 'proj_v34_api', episode_id: 'EP_BAD1', pipeline_type: 'novel_to_film_offline', autoApprove: true, input: baseInput },
+      { project_id: 'proj_v34_api', episode_id: 'EP_BAD2', pipeline_type: 'novel_to_film_offline', input: { ...baseInput, skipHumanPin: true } },
+      { project_id: 'proj_v34_api', episode_id: 'EP_BAD3', pipeline_type: 'novel_to_film_offline', input: { ...baseInput, verifyArtifacts: false } },
+      { project_id: 'proj_v34_api', episode_id: 'EP_BAD4', pipeline_type: 'novel_to_film_offline', policy: { required_checks: [] }, input: baseInput },
+    ]) {
+      const badRes = await httpRequest(srv.url, '/api/v31/pipelines/start', {
+        method: 'POST',
+        headers: authHeaders,
+        body: badBody,
+      });
+      assert.equal(badRes.status, 403, `Expected 403 for forbidden override ${JSON.stringify(badBody)}, got ${badRes.status}`);
+    }
+
+    // 3. Same idempotency_key with different input MUST return 409 IDEMPOTENCY_CONFLICT
+    const conflictRes = await httpRequest(srv.url, '/api/v31/pipelines/start', {
+      method: 'POST',
+      headers: authHeaders,
+      body: {
+        project_id: 'proj_v34_api',
+        episode_id: 'EP_V34_01',
+        pipeline_type: 'novel_to_film_offline',
+        idempotency_key: 'studio_v34_idem_01',
+        input: { ...baseInput, title: 'Different Title Conflict' },
+      },
+    });
+    assert.equal(conflictRes.status, 409);
+    assert.equal(conflictRes.json?.code, 'IDEMPOTENCY_CONFLICT');
+
+    // 4. Sign Human Pin for screenplay via hardened POST /api/v31/review/approvals (cookie + X-Studio-CSRF)
+    const pinStep = startRes.json.steps.find((s) => s.stage_name === 'HUMAN_PIN_GATE');
+    const awaitingSubj = pinStep?.output?.awaiting_subjects?.[0];
+    assert.ok(awaitingSubj?.subject_hash, 'Expected awaiting screenplay subject_hash');
+
+    const signRes = await httpRequest(srv.url, '/api/v31/review/approvals', {
+      method: 'POST',
+      headers: authHeaders,
+      body: {
+        actor_type: 'human',
+        actor_id: session.actor_id || 'tony',
+        session_id: session.session_id,
+        scope: 'screenplay',
+        subject_type: 'screenplay',
+        subject_id: awaitingSubj.subject_id || 'EP_V34_01',
+        episode_id: 'EP_V34_01',
+        subject_hash: awaitingSubj.subject_hash,
+        decision: 'APPROVED',
+        reason: 'V34 Studio API Human Pin approval',
+      },
+    });
+    assert.equal(signRes.status, 201, `Expected 201 signing screenplay Human Pin, got ${signRes.status}: ${signRes.text}`);
+    assert.equal(signRes.json?.ok, true);
+    assert.equal(signRes.json?.hmac_verified, true);
+
+    // 5. Resume + Run -> MUST reach COMPLETED with 0 re-runs of the 4 prior steps
+    const resumeRes = await httpRequest(srv.url, `/api/v31/pipelines/${encodeURIComponent(runId)}/resume`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: { reason: 'human_pin_signed' },
+    });
+    assert.equal(resumeRes.status, 200);
+    assert.equal(resumeRes.json?.run?.status, 'QUEUED');
+
+    const finishRes = await httpRequest(srv.url, `/api/v31/pipelines/${encodeURIComponent(runId)}/run`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: {},
+    });
+    assert.equal(finishRes.status, 200, `Expected 200 finishing pipeline, got ${finishRes.status}: ${finishRes.text}`);
+    assert.equal(finishRes.json?.run?.status, 'COMPLETED');
+    assert.deepEqual(finishRes.json?.executed_stages, ['HUMAN_PIN_GATE', 'RELEASE_FINALIZE']);
+    for (const priorStage of ['SOURCE_IMPORT', 'STORY_ANALYZE', 'ADAPTATION_PLAN', 'SCREENPLAY_COMPILE']) {
+      const st = finishRes.json.steps.find((s) => s.stage_name === priorStage);
+      assert.equal(st.status, 'SUCCEEDED');
+      assert.equal(st.attempt_count, 1, `${priorStage} MUST NOT re-execute after Human Pin resume`);
+    }
+  });
+
+  test('V34-PIPE-02: STUDIO_AUTH_TOKEN blocks unauthenticated /api/v31/pipelines/start (401); step/pause/retry/cancel/recover, list/detail & /api/v31/tools/downloader/status (200 ok:true offline-safe) all pass', async (t) => {
+    // 1. Auth token protection on /api/v31/pipelines/start -> 401 without token
+    const authToken = `v34-pipe-token-${crypto.randomBytes(10).toString('hex')}`;
+    const { srv: lockedSrv } = await startIsolatedStudio(t, 'studio-v34-locked-', { authToken });
+    const unauthStart = await httpRequest(lockedSrv.url, '/api/v31/pipelines/start', {
+      method: 'POST',
+      body: {
+        project_id: 'proj_locked',
+        episode_id: 'EP_LOCKED',
+        pipeline_type: 'novel_to_film_offline',
+        input: { title: 'Locked', rights_status: 'APPROVED_ORIGINAL', text: V34_SAMPLE_STORY },
+      },
+    });
+    assert.equal(unauthStart.status, 401);
+    assert.equal(unauthStart.json?.error, 'UNAUTHORIZED');
+
+    // 2. Full operational endpoints on default isolated loopback studio
+    const { srv } = await startIsolatedStudio(t, 'studio-v34-ops-');
+    const { headers: authHeaders } = await acquireCsrfHeaders(srv.url);
+
+    // Start without auto_run (QUEUED) -> step -> pause -> resume -> cancel
+    const sRes = await httpRequest(srv.url, '/api/v31/pipelines/start', {
+      method: 'POST',
+      headers: authHeaders,
+      body: {
+        project_id: 'proj_v34_ops',
+        episode_id: 'EP_OPS_01',
+        pipeline_type: 'novel_to_film_offline',
+        input: { title: 'Ops Lifecycle', rights_status: 'APPROVED_ORIGINAL', text: V34_SAMPLE_STORY },
+        auto_run: false,
+      },
+    });
+    assert.equal(sRes.status, 201);
+    const runId = sRes.json.run.run_id;
+
+    // GET /api/v31/pipelines & GET /api/v31/pipelines/:runId
+    const listRes = await httpRequest(srv.url, '/api/v31/pipelines?project_id=proj_v34_ops');
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.json?.ok, true);
+    assert.ok((listRes.json?.runs || []).some((r) => r.run_id === runId));
+    assert.ok(listRes.json?.presets?.novel_to_film_offline);
+
+    const detailRes = await httpRequest(srv.url, `/api/v31/pipelines/${encodeURIComponent(runId)}`);
+    assert.equal(detailRes.status, 200);
+    assert.equal(detailRes.json?.ok, true);
+    assert.equal(detailRes.json?.run?.run_id, runId);
+    assert.equal(detailRes.json?.steps?.length, 6);
+
+    // Step +1 (SOURCE_IMPORT -> SUCCEEDED)
+    const stepRes = await httpRequest(srv.url, `/api/v31/pipelines/${encodeURIComponent(runId)}/step`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: {},
+    });
+    assert.equal(stepRes.status, 200);
+    assert.equal(stepRes.json?.stage_name, 'SOURCE_IMPORT');
+    assert.equal(stepRes.json?.step_status, 'SUCCEEDED');
+
+    // Pause -> PAUSED
+    const pauseRes = await httpRequest(srv.url, `/api/v31/pipelines/${encodeURIComponent(runId)}/pause`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: { reason: 'api_pause_test' },
+    });
+    assert.equal(pauseRes.status, 200);
+    assert.equal(pauseRes.json?.run?.status, 'PAUSED');
+
+    // Cancel -> CANCELLED
+    const cancelRes = await httpRequest(srv.url, `/api/v31/pipelines/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: { reason: 'api_cancel_test' },
+    });
+    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelRes.json?.run?.status, 'CANCELLED');
+
+    // Blocked run -> POST /retry re-queues blocked step cleanly
+    const blkStart = await httpRequest(srv.url, '/api/v31/pipelines/start', {
+      method: 'POST',
+      headers: authHeaders,
+      body: {
+        project_id: 'proj_v34_ops',
+        episode_id: 'EP_OPS_BLK',
+        pipeline_type: 'novel_to_film_offline',
+        input: { title: 'Blocked Rights', rights_status: 'UNKNOWN', text: V34_SAMPLE_STORY },
+        auto_run: true,
+      },
+    });
+    assert.equal(blkStart.status, 201);
+    assert.equal(blkStart.json?.run?.status, 'BLOCKED');
+    const blkRunId = blkStart.json.run.run_id;
+
+    const retryRes = await httpRequest(srv.url, `/api/v31/pipelines/${encodeURIComponent(blkRunId)}/retry`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: { stage_name: 'SOURCE_IMPORT', reason: 'api_retry_test' },
+    });
+    assert.equal(retryRes.status, 200);
+    assert.equal(retryRes.json?.ok, true);
+    assert.equal(retryRes.json?.retried_stage, 'SOURCE_IMPORT');
+    assert.equal(retryRes.json?.run?.status, 'QUEUED');
+
+    // Simulate crashed RUNNING row directly in SQLite -> POST /api/v31/pipelines/recover recovers it
+    srv.db.run(`UPDATE pipeline_runs SET status = 'RUNNING' WHERE run_id = ?`, [blkRunId]);
+    srv.db.run(`UPDATE pipeline_steps SET status = 'RUNNING' WHERE run_id = ? AND stage_name = 'SOURCE_IMPORT'`, [blkRunId]);
+    const recRes = await httpRequest(srv.url, '/api/v31/pipelines/recover', {
+      method: 'POST',
+      headers: authHeaders,
+      body: { target_status: 'PAUSED' },
+    });
+    assert.equal(recRes.status, 200);
+    assert.equal(recRes.json?.ok, true);
+    assert.equal(recRes.json?.recovered_count, 1);
+
+    // GET /api/v31/tools/downloader/status -> ALWAYS 200 ok: true (offline/CI-safe, never assumes port 3080 open)
+    const dlRes = await httpRequest(srv.url, '/api/v31/tools/downloader/status');
+    assert.equal(dlRes.status, 200);
+    assert.equal(dlRes.json?.ok, true);
+    assert.equal(typeof dlRes.json?.installed, 'boolean');
+    assert.equal(typeof dlRes.json?.running, 'boolean');
+    assert.equal(typeof dlRes.json?.url, 'string');
+  });
+
+  test('V34-REDTEAM-STUDIO: Locks V34-CRIT-01 (HTTP sandbox & ID traversal -> 403 PIPELINE_PATH_FORBIDDEN), V34-MAJ-02 (protected V3.4 GETs -> 401 without token, 200 with Bearer or token_authenticated cookie), and V34-MIN-01 (string bypass flags -> 403)', async (t) => {
+    // 1. V34-CRIT-01 HTTP Sandbox + V34-MIN-01 String Flags on isolated studio server
+    const { srv, outsideDir } = await startIsolatedStudio(t, 'studio-v34-redteam-sb-');
+    const { headers: authHeaders } = await acquireCsrfHeaders(srv.url);
+
+    const outsideSecret = path.join(outsideDir, 'secret_novel.txt');
+    fs.writeFileSync(outsideSecret, '# Secret\nShould never be read via HTTP pipeline sandbox.\n', 'utf8');
+    const escapedOutDir = path.join(outsideDir, 'escaped_out_dir');
+
+    const baseNovelInput = {
+      title: 'Sandbox Probe',
+      rights_status: 'APPROVED_ORIGINAL',
+      text: V34_SAMPLE_STORY,
+    };
+
+    const crit01Payloads = [
+      {
+        label: 'sourceFilePath outside sandbox',
+        body: {
+          project_id: 'proj_rt_sb',
+          episode_id: 'EP_RT_01',
+          pipeline_type: 'novel_to_film_offline',
+          input: { title: 'Escape', rights_status: 'APPROVED_ORIGINAL', sourceFilePath: outsideSecret },
+        },
+      },
+      {
+        label: 'filePath traversal ../../../AGENTS.md',
+        body: {
+          project_id: 'proj_rt_sb',
+          episode_id: 'EP_RT_02',
+          pipeline_type: 'novel_to_film_offline',
+          input: { title: 'Escape', rights_status: 'APPROVED_ORIGINAL', filePath: '../../../AGENTS.md' },
+        },
+      },
+      {
+        label: 'projectDir outside root',
+        body: {
+          project_id: 'proj_rt_sb',
+          episode_id: 'EP_RT_03',
+          pipeline_type: 'episode_postprod_qa',
+          input: { projectDir: outsideDir },
+        },
+      },
+      {
+        label: 'outputDir outside root',
+        body: {
+          project_id: 'proj_rt_sb',
+          episode_id: 'EP_RT_04',
+          pipeline_type: 'novel_to_film_offline',
+          input: { ...baseNovelInput, outputDir: escapedOutDir },
+        },
+      },
+      {
+        label: 'workDir traversal ../../escape',
+        body: {
+          project_id: 'proj_rt_sb',
+          episode_id: 'EP_RT_05',
+          pipeline_type: 'novel_to_film_offline',
+          input: { ...baseNovelInput, workDir: '../../escape' },
+        },
+      },
+      {
+        label: 'run_id traversal ..\\escape',
+        body: {
+          run_id: '..\\escape',
+          project_id: 'proj_rt_sb',
+          episode_id: 'EP_RT_06',
+          pipeline_type: 'novel_to_film_offline',
+          input: baseNovelInput,
+        },
+      },
+    ];
+
+    for (const tc of crit01Payloads) {
+      const res = await httpRequest(srv.url, '/api/v31/pipelines/start', {
+        method: 'POST',
+        headers: authHeaders,
+        body: tc.body,
+      });
+      assert.equal(res.status, 403, `V34-CRIT-01 (${tc.label}) MUST return 403, got ${res.status}: ${res.text}`);
+      assert.equal(
+        res.json?.code || res.json?.error,
+        'PIPELINE_PATH_FORBIDDEN',
+        `V34-CRIT-01 (${tc.label}) expected PIPELINE_PATH_FORBIDDEN, got ${res.text}`
+      );
+    }
+    assert.equal(fs.existsSync(escapedOutDir), false, 'escapedOutDir MUST NOT be created on disk');
+
+    // V34-MIN-01 HTTP String Flags -> 403
+    for (const badInput of [
+      { ...baseNovelInput, autoApprove: 'true' },
+      { ...baseNovelInput, verifyArtifacts: 'false' },
+    ]) {
+      const res = await httpRequest(srv.url, '/api/v31/pipelines/start', {
+        method: 'POST',
+        headers: authHeaders,
+        body: {
+          project_id: 'proj_rt_min01',
+          episode_id: 'EP_MIN01',
+          pipeline_type: 'novel_to_film_offline',
+          input: badInput,
+        },
+      });
+      assert.equal(res.status, 403, `V34-MIN-01 expected 403 for ${JSON.stringify(badInput)}, got ${res.status}`);
+    }
+
+    // 2. V34-MAJ-02 Protected GETs when authToken is enabled
+    const authToken = `v34-maj02-token-${crypto.randomBytes(12).toString('hex')}`;
+    const { srv: lockedSrv } = await startIsolatedStudio(t, 'studio-v34-redteam-maj02-', { authToken });
+    const bearerHeaders = { Authorization: `Bearer ${authToken}` };
+
+    // Mint token_authenticated cookie + CSRF and create one real run so :runId exists
+    const { headers: tokenCookieCsrf } = await acquireCsrfHeaders(lockedSrv.url, bearerHeaders);
+    const createdRun = await httpRequest(lockedSrv.url, '/api/v31/pipelines/start', {
+      method: 'POST',
+      headers: tokenCookieCsrf,
+      body: {
+        project_id: 'proj_maj02',
+        episode_id: 'EP_MAJ02',
+        pipeline_type: 'novel_to_film_offline',
+        input: baseNovelInput,
+        auto_run: false,
+      },
+    });
+    assert.equal(createdRun.status, 201);
+    const runId = createdRun.json.run.run_id;
+
+    const protectedGetPaths = [
+      '/api/v31/pipelines',
+      `/api/v31/pipelines/${encodeURIComponent(runId)}`,
+      '/api/v31/tools/downloader/status',
+    ];
+
+    for (const gp of protectedGetPaths) {
+      // Unauthenticated -> 401 UNAUTHORIZED
+      const unauthRes = await httpRequest(lockedSrv.url, gp);
+      assert.equal(unauthRes.status, 401, `Expected 401 without token on GET ${gp}, got ${unauthRes.status}`);
+      assert.equal(unauthRes.json?.error || unauthRes.json?.code, 'UNAUTHORIZED');
+
+      // With Bearer token -> 200 OK
+      const bearerRes = await httpRequest(lockedSrv.url, gp, { headers: bearerHeaders });
+      assert.equal(bearerRes.status, 200, `Expected 200 with Bearer token on GET ${gp}, got ${bearerRes.status}`);
+      assert.equal(bearerRes.json?.ok, true);
+
+      // With token_authenticated cookie -> 200 OK
+      const cookieRes = await httpRequest(lockedSrv.url, gp, {
+        headers: { Cookie: tokenCookieCsrf.Cookie },
+      });
+      assert.equal(cookieRes.status, 200, `Expected 200 with token_authenticated cookie on GET ${gp}, got ${cookieRes.status}`);
+      assert.equal(cookieRes.json?.ok, true);
+    }
+  });
+});

@@ -47,6 +47,9 @@ RESOURES/
 # Local Daemon Runtime State (PIDs, locks, logs)
 infra/studio-daemon/state/
 
+# Locally installed external tool repos (separate git repos)
+TOOLS/AI-downloader/
+
 # Heavy Local Raw Media, Frame Dumps & 3rd-Party Research Clones (Keep distilled .md & scripts in Git!)
 PROJECTS/ai-film-knowledge-base/repos/
 PROJECTS/ai-film-knowledge-base/repos_ecosystem/

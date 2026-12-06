@@ -17,6 +17,16 @@
  *   adaptation-plan    Build CLOSE/BALANCED/FREE AdaptationBrief & EpisodePlans (--story-graph, --mode, --episodes, --out)
  *   screenplay-compile Compile Fountain screenplay, ScenePlans & ShotPlans (--plan, --story-graph, --source, --episode, --out)
  *   source-rebase      Compute SHA-256 span rebase impact between source revisions (--old-source, --new-source, --bindings, --out)
+ *   pipeline-start     Create a durable SQLite pipeline run (--db, --project, --episode, --type, --input, [--auto-run])
+ *   pipeline-status    Inspect durable pipeline run & stage checkpoints (--db, --run)
+ *   pipeline-list      List durable pipeline runs (--db, [--project], [--episode], [--status])
+ *   pipeline-step      Execute one checkpointed stage of a pipeline run (--db, --run)
+ *   pipeline-run       Run pipeline until pause, AWAITING_HUMAN_PIN, or terminal (--db, --run)
+ *   pipeline-pause     Pause a durable pipeline run (--db, --run, [--reason])
+ *   pipeline-resume    Resume a paused/awaiting pipeline run (--db, --run, [--auto-run])
+ *   pipeline-retry     Retry a failed/blocked stage (--db, --run, [--stage])
+ *   pipeline-cancel    Cancel a pipeline run (--db, --run, [--reason])
+ *   pipeline-recover   Recover interrupted RUNNING steps after crash (--db)
  *   import-ep01        Import legacy EP01 as IMPORTED_UNVERIFIED (--project, --dry-run, --policy, --out)
  *   migrate            Run SQLite WAL schema migration (--db, --dry-run, --migrations-dir)
  *   backup             Hot WAL SQLite backup + SHA-256 manifest (--db, --out, --manifest)
@@ -47,6 +57,7 @@ import {
   compileScreenplayAndShots,
   computeSourceRebaseImpact,
 } from './adaptation/index.mjs';
+import { PipelineOrchestrator } from './orchestrator/index.mjs';
 import { importLegacyEp01, SeriesManager } from './series/index.mjs';
 import { CostLedgerService } from './finance/cost-ledger.mjs';
 
@@ -623,6 +634,159 @@ async function main() {
       break;
     }
 
+    case 'pipeline-start':
+    case 'pipeline-status':
+    case 'pipeline-list':
+    case 'pipeline-step':
+    case 'pipeline-run':
+    case 'pipeline-pause':
+    case 'pipeline-resume':
+    case 'pipeline-retry':
+    case 'pipeline-cancel':
+    case 'pipeline-recover': {
+      const dbPath = flags.db || config.runtimeDbPath || process.env.FILM_RUNTIME_DB_PATH || process.env.FILM_CORE_DB_PATH;
+      if (!dbPath) {
+        result = {
+          command_type: command,
+          verdict: 'BLOCKED',
+          exit_code: EXIT_CODES.BLOCKED,
+          code: 'MISSING_DB_FLAG',
+          usage: `node TOOLS/film-core/cli.mjs ${command} --db <runtime.sqlite> ...`,
+        };
+        break;
+      }
+      const orch = new PipelineOrchestrator({
+        dbPath: path.resolve(String(dbPath)),
+        policyPath: flags.policy ? path.resolve(String(flags.policy)) : DEFAULT_POLICY_PATH,
+        studioRoot: flags['studio-root'] || config.studioRoot || DEFAULT_STUDIO_ROOT,
+        workRoot: flags['work-root'] ? path.resolve(String(flags['work-root'])) : null,
+        config,
+      });
+
+      const mapPipelineExit = (resObj) => {
+        if (!resObj) return EXIT_CODES.ERROR;
+        if (Number.isInteger(resObj.exit_code)) return resObj.exit_code;
+        const st = String(resObj.run?.status || resObj.status || '').toUpperCase();
+        if (!resObj.ok) {
+          if (resObj.status === 403 || resObj.status === 409) return EXIT_CODES.FAIL;
+          if (st === 'BLOCKED') return EXIT_CODES.BLOCKED;
+          if (st === 'AWAITING_HUMAN_PIN') return EXIT_CODES.REVIEW;
+          return EXIT_CODES.FAIL;
+        }
+        if (st === 'AWAITING_HUMAN_PIN') return EXIT_CODES.REVIEW;
+        if (st === 'BLOCKED') return EXIT_CODES.BLOCKED;
+        if (st === 'FAILED') return EXIT_CODES.FAIL;
+        return EXIT_CODES.PASS;
+      };
+
+      const runId = flags.run || flags['run-id'] || positionals[0] || null;
+      let opRes;
+      if (command === 'pipeline-start') {
+        const projectId = flags.project || null;
+        const episodeId = flags.episode || null;
+        const pipelineType = flags.type || flags['pipeline-type'] || null;
+        if (!projectId || !episodeId || !pipelineType) {
+          result = {
+            command_type: command,
+            verdict: 'BLOCKED',
+            exit_code: EXIT_CODES.BLOCKED,
+            code: 'MISSING_PIPELINE_START_ARGS',
+            usage: 'node TOOLS/film-core/cli.mjs pipeline-start --db <runtime.sqlite> --project <id> --episode <id> --type <novel_to_film_offline|episode_postprod_qa|full_film_pipeline> [--input <input.json>] [--idempotency-key <key>] [--auto-run]',
+          };
+          break;
+        }
+        const inputObj = flags.input ? readJsonFile(flags.input) : {};
+        opRes = orch.createPipelineRun({
+          run_id: flags.run || flags['run-id'] || null,
+          project_id: String(projectId),
+          episode_id: String(episodeId),
+          pipeline_type: String(pipelineType),
+          idempotency_key: flags['idempotency-key'] ? String(flags['idempotency-key']) : null,
+          input: inputObj,
+          max_attempts: flags['max-attempts'] ? Number(flags['max-attempts']) : 3,
+          actor: flags.actor ? String(flags.actor) : 'cli-orchestrator',
+        });
+        if (opRes.ok && flags['auto-run']) {
+          const ran = await orch.runUntilPause(opRes.run.run_id);
+          opRes = { ...ran, idempotent: Boolean(opRes.idempotent) };
+        }
+      } else if (command === 'pipeline-list') {
+        const runs = orch.listPipelineRuns({
+          project_id: flags.project ? String(flags.project) : null,
+          episode_id: flags.episode ? String(flags.episode) : null,
+          status: flags.status ? String(flags.status).toUpperCase() : null,
+          pipeline_type: flags.type ? String(flags.type) : null,
+          limit: flags.limit ? Number(flags.limit) : 50,
+        });
+        opRes = { ok: true, count: runs.length, runs };
+      } else if (command === 'pipeline-recover') {
+        opRes = orch.recoverInterruptedRuns({
+          actor: flags.actor ? String(flags.actor) : 'cli-recovery',
+        });
+      } else {
+        if (!runId) {
+          result = {
+            command_type: command,
+            verdict: 'BLOCKED',
+            exit_code: EXIT_CODES.BLOCKED,
+            code: 'MISSING_RUN_ID',
+            usage: `node TOOLS/film-core/cli.mjs ${command} --db <runtime.sqlite> --run <run_id>`,
+          };
+          break;
+        }
+        if (command === 'pipeline-status') {
+          const loaded = orch.getPipelineRun(String(runId));
+          opRes = loaded
+            ? { ok: true, ...loaded }
+            : { ok: false, status: 404, code: 'PIPELINE_RUN_NOT_FOUND', message: `Pipeline run not found: ${runId}` };
+        } else if (command === 'pipeline-step') {
+          opRes = await orch.stepPipeline(String(runId));
+        } else if (command === 'pipeline-run') {
+          opRes = await orch.runUntilPause(String(runId));
+        } else if (command === 'pipeline-pause') {
+          opRes = orch.pausePipeline(String(runId), {
+            actor: flags.actor ? String(flags.actor) : 'operator',
+            reason: flags.reason ? String(flags.reason) : 'pause_requested',
+          });
+        } else if (command === 'pipeline-resume') {
+          opRes = orch.resumePipeline(String(runId), {
+            actor: flags.actor ? String(flags.actor) : 'operator',
+          });
+          if (opRes.ok && flags['auto-run']) {
+            opRes = await orch.runUntilPause(String(runId));
+          }
+        } else if (command === 'pipeline-retry') {
+          opRes = orch.retryFailedStep(String(runId), {
+            stage_name: flags.stage ? String(flags.stage) : null,
+            actor: flags.actor ? String(flags.actor) : 'operator',
+            reason: flags.reason ? String(flags.reason) : 'manual_retry',
+          });
+        } else if (command === 'pipeline-cancel') {
+          opRes = orch.cancelPipeline(String(runId), {
+            actor: flags.actor ? String(flags.actor) : 'operator',
+            reason: flags.reason ? String(flags.reason) : 'cancelled',
+          });
+        }
+      }
+      const exitCode = mapPipelineExit(opRes);
+      const verdict =
+        exitCode === EXIT_CODES.PASS
+          ? 'PASS'
+          : exitCode === EXIT_CODES.REVIEW
+            ? 'REVIEW'
+            : exitCode === EXIT_CODES.BLOCKED
+              ? 'BLOCKED'
+              : 'FAIL';
+      result = {
+        command_type: command,
+        verdict,
+        exit_code: exitCode,
+        ...opRes,
+      };
+      writeOutIfRequested(flags.out, result);
+      break;
+    }
+
     case 'import-ep01': {
       const defaultEp01 = path.resolve(config.studioRoot || DEFAULT_STUDIO_ROOT, 'PROJECTS', 'bruno-ep01-full-3min');
       const projectDir = flags.project || positionals[0] || defaultEp01;
@@ -958,6 +1122,16 @@ async function main() {
           'adaptation-plan',
           'screenplay-compile',
           'source-rebase',
+          'pipeline-start',
+          'pipeline-status',
+          'pipeline-list',
+          'pipeline-step',
+          'pipeline-run',
+          'pipeline-pause',
+          'pipeline-resume',
+          'pipeline-retry',
+          'pipeline-cancel',
+          'pipeline-recover',
           'import-ep01',
           'migrate',
           'backup',
