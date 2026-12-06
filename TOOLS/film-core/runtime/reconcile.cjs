@@ -179,6 +179,7 @@ class ReconcileService {
       status: 'REVIEW_REQUIRED',
       reason: reasonDetail,
       auto_resubmitted: false,
+      slot_retained: true,
       job: reviewRes.job,
       event_id: reviewRes.event_id,
     };
@@ -189,6 +190,8 @@ class ReconcileService {
     decision,
     provider_operation_id = null,
     target_status = 'SUBMITTED',
+    output_artifact_id = null,
+    output_sha256 = null,
     actor,
     reason,
     evidence_ref = null,
@@ -236,6 +239,8 @@ class ReconcileService {
         reason: `review_resolved_link_existing: ${String(reason).trim()}`,
         provider_operation_id: String(provider_operation_id).trim(),
         evidence_ref: evidence_ref || `review_link:${provider_operation_id}`,
+        output_artifact_id: output_artifact_id || null,
+        output_sha256: output_sha256 || null,
         last_known_provider_state: nextStatus,
         error_code: null,
         error_message: null,
@@ -245,8 +250,58 @@ class ReconcileService {
       return {
         ok: true,
         decision: 'LINK_EXISTING',
+        slot_released: nextStatus === 'OUTPUT_READY',
         job: linked.job,
         event_id: linked.event_id,
+      };
+    }
+
+    if (normDecision === 'CANCEL_CONFIRMED_NOT_SUBMITTED') {
+      if (!evidence_ref || !String(evidence_ref).trim()) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'EVIDENCE_REF_REQUIRED',
+          message: 'evidence_ref is required to confirm job was not submitted and release its concurrency slot',
+        };
+      }
+      const auditEv = this.db.logEvent({
+        event_type: 'REVIEW_CONFIRMED_NOT_SUBMITTED',
+        entity_type: 'generation_job',
+        entity_id: job.job_id,
+        from_state: 'REVIEW_REQUIRED',
+        to_state: 'CANCELLED',
+        actor: String(actor).trim(),
+        reason: String(reason).trim(),
+        evidence_ref: String(evidence_ref).trim(),
+        payload: {
+          job_id: job.job_id,
+          generation_intent_id: job.generation_intent_id,
+          take_id: job.take_id,
+          confirmed_not_submitted: true,
+          slot_released: true,
+        },
+        now: nowIso,
+      });
+      const closed = this.jobService.transitionJob({
+        job_id: job.job_id,
+        to_state: 'CANCELLED',
+        actor: String(actor).trim(),
+        reason: `review_confirmed_not_submitted: ${String(reason).trim()}`,
+        evidence_ref: String(evidence_ref).trim(),
+        last_known_provider_state: 'CONFIRMED_NOT_SUBMITTED',
+        error_code: null,
+        error_message: null,
+        now: nowIso,
+      });
+      if (!closed.ok) return closed;
+      return {
+        ok: true,
+        decision: 'CANCEL_CONFIRMED_NOT_SUBMITTED',
+        slot_released: true,
+        audit_event_id: auditEv.event_id,
+        job: closed.job,
+        event_id: closed.event_id,
       };
     }
 
@@ -307,6 +362,7 @@ class ReconcileService {
       return {
         ok: true,
         decision: 'CREATE_NEW_INTENT',
+        slot_released: true,
         credit_risk_logged: true,
         credit_risk_event_id: riskEvent.event_id,
         previous_job: closed.job,
@@ -318,7 +374,7 @@ class ReconcileService {
       ok: false,
       status: 400,
       code: 'INVALID_REVIEW_DECISION',
-      message: `Unsupported decision "${decision}"; must be LINK_EXISTING or CREATE_NEW_INTENT`,
+      message: `Unsupported decision "${decision}"; must be LINK_EXISTING, CREATE_NEW_INTENT, or CANCEL_CONFIRMED_NOT_SUBMITTED`,
     };
   }
 }

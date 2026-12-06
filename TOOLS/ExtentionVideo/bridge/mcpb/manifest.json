@@ -40,8 +40,8 @@
   ],
   "license": "MIT",
   "contract_version": "3.1.0",
-  "build_id": "mcpb-4cd379e6047c",
-  "source_commit": "7b54ab878b270b5a1ba5bc2799340acf2cd3a999",
-  "canonical_sha256": "4cd379e6047c6e5cb6e797c91d60ecf30a215d8486c67729466089f70d31dedb",
-  "generated_at": "2026-12-06T08:37:23.224Z"
+  "build_id": "mcpb-62d34c4e754d",
+  "source_commit": "34611942e661daaba23c9e31dcab579167726678",
+  "canonical_sha256": "62d34c4e754de32e8befec44e6ac848b4fbf816d55d9385348232bcab3a5a1bf",
+  "generated_at": "2026-12-06T12:13:16.715Z"
 }

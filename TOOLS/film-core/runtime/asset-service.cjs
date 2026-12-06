@@ -35,6 +35,22 @@ function hashFileSync(filePath) {
   return { sha256, byte_size: buf.length };
 }
 
+function evidenceLocatorHasShaProof(locator, shaClean) {
+  if (!locator || !shaClean) return false;
+  const low = String(locator).trim().toLowerCase();
+  if (!low) return false;
+  const prefix12 = shaClean.slice(0, 12);
+  if (low.includes(prefix12)) return true;
+  const explicitParam = low.match(/(?:sha256|sha|hash)[=:_/-]([a-f0-9]{8,64})/);
+  if (explicitParam && shaClean.startsWith(explicitParam[1])) return true;
+  return false;
+}
+
+function evidenceLocatorHasUploadOp(locator) {
+  if (!locator) return false;
+  return /(?:[?&#]|\/)(?:op|upload_op|upload_operation_id)=upop_[a-z0-9_-]{6,}/i.test(String(locator));
+}
+
 class AssetService {
   constructor(db) {
     if (!db) throw new Error('AssetService requires FilmCoreDb instance');
@@ -423,6 +439,30 @@ class AssetService {
     };
   }
 
+  listReadySha256s({
+    provider = 'google-flow',
+    account_id,
+    provider_project_id,
+    sha256s = null,
+  } = {}) {
+    const prov = String(provider || 'google-flow');
+    const acctId = String(account_id || '').trim();
+    const provProjId = String(provider_project_id || '').trim();
+    if (!acctId || !provProjId) return [];
+    const rows = this.db.queryAll(
+      `SELECT sha256 FROM asset_uploads
+       WHERE provider = ? AND account_id = ? AND provider_project_id = ? AND status = 'READY'`,
+      [prov, acctId, provProjId]
+    );
+    const readySet = new Set(rows.map((r) => String(r.sha256 || '').toLowerCase()).filter(Boolean));
+    if (Array.isArray(sha256s) && sha256s.length > 0) {
+      return sha256s
+        .map((s) => String(s || '').trim().toLowerCase())
+        .filter((s) => s && readySet.has(s));
+    }
+    return [...readySet];
+  }
+
   recordUploadState({
     asset_id,
     asset_revision,
@@ -434,6 +474,9 @@ class AssetService {
     provider_asset_id = null,
     verification_level = null,
     evidence_locator = null,
+    upload_operation_id = null,
+    uploaded_bytes_verified = undefined,
+    observed_sha256 = null,
     error_code = null,
     error_message = null,
     actor = 'system',
@@ -474,6 +517,17 @@ class AssetService {
         message: 'Valid 64-char hex sha256 is required',
       };
     }
+    if (observed_sha256 != null && String(observed_sha256).trim() !== '') {
+      const obsClean = String(observed_sha256).trim().toLowerCase();
+      if (obsClean !== shaClean) {
+        return {
+          ok: false,
+          status: 409,
+          code: ERROR_CODES.ASSET_REVISION_MISMATCH,
+          message: `Observed upload sha256=${obsClean} does not match expected sha256=${shaClean}`,
+        };
+      }
+    }
     const revNum = Number(asset_revision);
     if (!Number.isInteger(revNum) || revNum < 1) {
       return {
@@ -488,22 +542,69 @@ class AssetService {
     const provProjId = String(provider_project_id).trim();
     const nowIso = toIso(now);
 
-    // READY requires verifiable evidence (provider_asset_id OR evidence_locator + sha256)
-    if (nextStatus === 'READY' && !provider_asset_id && !evidence_locator) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'VERIFICATION_EVIDENCE_REQUIRED',
-        message: 'Transitioning upload to READY requires provider_asset_id or evidence_locator',
-      };
+    const cleanProviderAssetId =
+      typeof provider_asset_id === 'string' && provider_asset_id.trim() ? provider_asset_id.trim() : null;
+    const cleanUploadOpId =
+      typeof upload_operation_id === 'string' && upload_operation_id.trim() ? upload_operation_id.trim() : null;
+    const cleanEvidenceLocator =
+      typeof evidence_locator === 'string' && evidence_locator.trim() ? evidence_locator.trim() : null;
+    const rawLevel = verification_level ? String(verification_level).trim().toLowerCase() : '';
+
+    // V3.2 D06 (R346-02): READY requires BOTH valid sha256 AND genuine byte-bound upload proof!
+    // Rejects filename-only gallery receipts, uploaded_bytes_verified === false, and generic
+    // dom://flow/<proj>/uploads/<filename>#cmd=... locators lacking provider_asset_id, upload_operation_id, or hash proof.
+    if (nextStatus === 'READY') {
+      if (!cleanProviderAssetId && !cleanEvidenceLocator && !cleanUploadOpId) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'VERIFICATION_EVIDENCE_REQUIRED',
+          message: 'Transitioning upload to READY requires provider_asset_id, upload_operation_id, or byte-bound evidence_locator',
+        };
+      }
+      if (
+        rawLevel === 'filename_only_unverified' ||
+        rawLevel === 'filename_only' ||
+        rawLevel === 'unverified' ||
+        uploaded_bytes_verified === false
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'BYTE_VERIFICATION_REQUIRED',
+          message:
+            'Transitioning upload to READY requires byte-verified upload proof (filename_only_unverified / uploaded_bytes_verified=false rejected)',
+        };
+      }
+      const hasHashBoundLocator = evidenceLocatorHasShaProof(cleanEvidenceLocator, shaClean);
+      const hasOpBoundLocator = evidenceLocatorHasUploadOp(cleanEvidenceLocator);
+      const hasByteBoundProof =
+        Boolean(cleanProviderAssetId) ||
+        ((Boolean(cleanUploadOpId) || hasHashBoundLocator || hasOpBoundLocator) &&
+          uploaded_bytes_verified !== false);
+      if (!hasByteBoundProof) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'BYTE_VERIFICATION_REQUIRED',
+          message:
+            'Transitioning upload to READY requires provider_asset_id, upload_operation_id, or content-hashed evidence_locator bound to the asset sha256 (generic filename-only locators are rejected)',
+        };
+      }
     }
+
+    const effectiveEvidenceLocator =
+      cleanEvidenceLocator ||
+      (cleanUploadOpId ? `upload_op://${encodeURIComponent(cleanUploadOpId)}?sha256=${shaClean.slice(0, 12)}` : null);
 
     const resolvedLevel =
       verification_level ||
       (nextStatus === 'READY'
-        ? provider_asset_id
+        ? cleanProviderAssetId
           ? 'provider_id_verified'
-          : 'dom_locator_verified'
+          : cleanUploadOpId
+            ? 'upload_op_byte_verified'
+            : 'content_hash_verified'
         : 'unverified');
 
     const assetRow = this.getAssetVersion(asset_id, revNum);
@@ -535,7 +636,7 @@ class AssetService {
       actor,
       reason: error_code || `upload_${nextStatus.toLowerCase()}`,
       revision: revNum,
-      evidence_ref: evidence_locator || provider_asset_id || null,
+      evidence_ref: effectiveEvidenceLocator || cleanProviderAssetId || null,
       payload: {
         asset_id: String(asset_id),
         asset_revision: revNum,
@@ -543,6 +644,8 @@ class AssetService {
         provider: prov,
         account_id: acctId,
         provider_project_id: provProjId,
+        upload_operation_id: cleanUploadOpId,
+        uploaded_bytes_verified: uploaded_bytes_verified !== undefined ? Boolean(uploaded_bytes_verified) : null,
         verification_level: resolvedLevel,
       },
       now: nowIso,
@@ -581,9 +684,9 @@ class AssetService {
           acctId,
           provProjId,
           nextStatus,
-          provider_asset_id ? String(provider_asset_id) : null,
+          cleanProviderAssetId,
           resolvedLevel,
-          evidence_locator ? String(evidence_locator) : null,
+          effectiveEvidenceLocator,
           error_code ? String(error_code) : null,
           error_message ? String(error_message) : null,
           verifiedAt,

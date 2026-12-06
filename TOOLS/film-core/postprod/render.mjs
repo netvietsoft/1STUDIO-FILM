@@ -15,8 +15,9 @@ import { aggregateVerdicts } from '../quality/release-gate.mjs';
 import { compileEdl, framesToSamples } from './edl-compiler.mjs';
 import { validateVideoMedia, sha256File } from './media-validator.mjs';
 import { exportNlePackage } from './nle-export.mjs';
+import { mixThreeBusAudio, normalizeAudioBusToExactSamples } from './audio-mixer.mjs';
 
-export const RENDERER_VERSION = 'film-core-renderer/3.1.0';
+export const RENDERER_VERSION = 'film-core-renderer/3.2.0';
 
 const SUPPORTED_RENDER_TRANSITIONS = Object.freeze({
   cut: null,
@@ -201,6 +202,9 @@ export function conformAndRenderLocal({
   targetNle = 'premiere_fcp7_v4',
   nleSourceMode = 'conformed',
   audioStems = null,
+  mixSuppliedStemsIntoMaster = true,
+  enableDucking = true,
+  enableLoudnorm = true,
   dryRun = false,
 } = {}) {
   const resolved = config || resolveConfig().config;
@@ -397,9 +401,31 @@ export function conformAndRenderLocal({
     });
   }
 
-  // 4. Assemble master MP4 — execute REAL FFmpeg xfade + acrossfade whenever transitions exist (F10)!
+  // 4. Assemble video/clip timeline — execute REAL FFmpeg xfade + acrossfade whenever transitions exist (F10 + D08)!
+  // D08 (FFmpeg 7.1.5 & 8.x compatibility): ALWAYS place fps=<num>/<den> AFTER setpts=PTS-STARTPTS on EVERY video
+  // input entering xfade AND reassert fps=<num>/<den>,settb=AVTB after EVERY intermediate xfade/concat output!
   const masterMp4 = path.join(absOut, `${edl.episode_id}_CANDIDATE_MASTER.mp4`);
   const activeTransitionsCount = transitionAfterShot.size;
+
+  const stemDlg = path.join(nleDir, 'Bus1_Dialogue.wav');
+  const stemAmb = path.join(nleDir, 'Bus2_Ambience.wav');
+  const stemMus = path.join(nleDir, 'Bus3_Music.wav');
+  const stemRef = path.join(nleDir, 'FINAL_REFERENCE_MIX.wav');
+  const targetAudioSamples = edl.total_audio_samples || framesToSamples(edl.total_frames, edl.fps_num, edl.fps_den, sr);
+
+  const suppliedDlg = audioStems?.Bus1_Dialogue || audioStems?.dialogue || null;
+  const suppliedAmb = audioStems?.Bus2_Ambience || audioStems?.ambience || null;
+  const suppliedMus = audioStems?.Bus3_Music || audioStems?.music || null;
+  const hasSuppliedDlg = Boolean(suppliedDlg && fs.existsSync(path.resolve(String(suppliedDlg))));
+  const hasSuppliedAmb = Boolean(suppliedAmb && fs.existsSync(path.resolve(String(suppliedAmb))));
+  const hasSuppliedMus = Boolean(suppliedMus && fs.existsSync(path.resolve(String(suppliedMus))));
+  const hasAnySuppliedStem = hasSuppliedDlg || hasSuppliedAmb || hasSuppliedMus;
+  const hasAllThreeSuppliedStems = hasSuppliedDlg && hasSuppliedAmb && hasSuppliedMus;
+  const shouldMixStemsIntoMaster = Boolean(hasAnySuppliedStem && mixSuppliedStemsIntoMaster !== false);
+
+  const assembledTargetMp4 = shouldMixStemsIntoMaster
+    ? path.join(workDir, `${edl.episode_id}_assembled_pre_mix.mp4`)
+    : masterMp4;
 
   if (activeTransitionsCount === 0) {
     const concatListPath = path.join(workDir, 'concat_list.txt');
@@ -417,7 +443,7 @@ export function conformAndRenderLocal({
       '-frames:v', String(edl.total_frames),
       '-c:a', 'aac', '-b:a', '256k', '-ar', String(sr), '-ac', '2',
       '-movflags', '+faststart',
-      masterMp4,
+      assembledTargetMp4,
     ]);
   } else {
     // Build exact frame-aligned filter_complex with xfade + acrossfade (and concat for any cut boundaries)
@@ -428,8 +454,9 @@ export function conformAndRenderLocal({
 
     const filterParts = [];
     for (let i = 0; i < conformedFiles.length; i += 1) {
+      // D08: Place fps=${fpsStr},settb=AVTB AFTER setpts=PTS-STARTPTS so FFmpeg 7.1.5 & 8.x both preserve CFR!
       filterParts.push(
-        `[${i}:v]fps=${fpsStr},settb=1/${edl.fps_num},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
+        `[${i}:v]setsar=1,format=yuv420p,setpts=PTS-STARTPTS,fps=${fpsStr},settb=AVTB[v${i}]`
       );
       filterParts.push(
         `[${i}:a]aresample=${sr},aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
@@ -441,20 +468,28 @@ export function conformAndRenderLocal({
     for (let i = 1; i < conformedFiles.length; i += 1) {
       const prevShot = conformedFiles[i - 1];
       const tr = transitionAfterShot.get(prevShot.shot_id) || null;
-      const vNext = `vm_${i}`;
+      const vNext = `v_xf_norm_${i}`;
       const aNext = `am_${i}`;
       if (tr && tr.duration_frames > 0 && tr.xfade_name) {
         const durSec = ((tr.duration_frames * edl.fps_den) / edl.fps_num).toFixed(6);
         const offsetSec = ((tr.start_frame * edl.fps_den) / edl.fps_num).toFixed(6);
+        const vXf = `v_xf_${i}`;
         filterParts.push(
-          `[${vCur}][v${i}]xfade=transition=${tr.xfade_name}:duration=${durSec}:offset=${offsetSec},settb=1/${edl.fps_num}[${vNext}]`
+          `[${vCur}][v${i}]xfade=transition=${tr.xfade_name}:duration=${durSec}:offset=${offsetSec}[${vXf}]`
+        );
+        filterParts.push(
+          `[${vXf}]fps=${fpsStr},settb=AVTB[${vNext}]`
         );
         filterParts.push(
           `[${aCur}][a${i}]acrossfade=d=${durSec}:c1=tri:c2=tri[${aNext}]`
         );
       } else {
+        const vCc = `v_cc_${i}`;
         filterParts.push(
-          `[${vCur}][v${i}]concat=n=2:v=1:a=0,settb=1/${edl.fps_num}[${vNext}]`
+          `[${vCur}][v${i}]concat=n=2:v=1:a=0[${vCc}]`
+        );
+        filterParts.push(
+          `[${vCc}]setpts=PTS-STARTPTS,fps=${fpsStr},settb=AVTB[${vNext}]`
         );
         filterParts.push(
           `[${aCur}][a${i}]concat=n=2:v=0:a=1[${aNext}]`
@@ -478,48 +513,156 @@ export function conformAndRenderLocal({
       '-frames:v', String(edl.total_frames),
       '-c:a', 'aac', '-b:a', '256k', '-ar', String(sr), '-ac', '2',
       '-movflags', '+faststart',
-      masterMp4,
+      assembledTargetMp4,
     ]);
   }
 
-  // 5. Export 4 WAV audio stems with HONEST provenance (F10) + consistent FCP7 XMEML v4 & relink manifest (F11)
-  const stemDlg = path.join(nleDir, 'Bus1_Dialogue.wav');
-  const stemAmb = path.join(nleDir, 'Bus2_Ambience.wav');
-  const stemMus = path.join(nleDir, 'Bus3_Music.wav');
-  const stemRef = path.join(nleDir, 'FINAL_REFERENCE_MIX.wav');
-  const totalSecStr = edl.total_duration_sec.toFixed(6);
+  // 5. Real 3-Bus Audio Mixing & Honest Provenance Export (D09 + V32-03 + F10)
+  let stemsSeparated = false;
+  let stemsMixedIntoMaster = false;
+  let masterStemsEquivalent = false;
+  let busProvenance;
+  let audioMixTelemetry = null;
 
-  const suppliedDlg = audioStems?.Bus1_Dialogue || audioStems?.dialogue || null;
-  const suppliedAmb = audioStems?.Bus2_Ambience || audioStems?.ambience || null;
-  const suppliedMus = audioStems?.Bus3_Music || audioStems?.music || null;
-  const hasSuppliedDlg = Boolean(suppliedDlg && fs.existsSync(path.resolve(String(suppliedDlg))));
-  const hasSuppliedAmb = Boolean(suppliedAmb && fs.existsSync(path.resolve(String(suppliedAmb))));
-  const hasSuppliedMus = Boolean(suppliedMus && fs.existsSync(path.resolve(String(suppliedMus))));
+  if (shouldMixStemsIntoMaster) {
+    // Route actual supplied stems through 3-bus sidechaincompress + amix + loudnorm -> pre-AAC FINAL_REFERENCE_MIX.wav
+    // and mux THAT exact mixed PCM stream into masterMp4!
+    let dlgInputForMix = hasSuppliedDlg ? path.resolve(String(suppliedDlg)) : null;
+    if (!dlgInputForMix) {
+      const clipDlgTmp = path.join(workDir, 'clip_audio_for_bus1.wav');
+      normalizeAudioBusToExactSamples({
+        ffmpegBin: resolved.ffmpegBin,
+        inputPath: assembledTargetMp4,
+        outputWavPath: clipDlgTmp,
+        sampleRate: sr,
+        exactSamples: targetAudioSamples,
+      });
+      dlgInputForMix = clipDlgTmp;
+    }
 
-  if (hasSuppliedDlg) {
-    runFfmpeg(resolved.ffmpegBin, ['-y', '-v', 'error', '-i', path.resolve(String(suppliedDlg)), '-vn', '-t', totalSecStr, '-c:a', 'pcm_s16le', '-ar', String(sr), '-ac', '2', stemDlg]);
-  } else {
-    runFfmpeg(resolved.ffmpegBin, ['-y', '-v', 'error', '-i', masterMp4, '-vn', '-c:a', 'pcm_s16le', '-ar', String(sr), '-ac', '2', stemDlg]);
-  }
-  if (hasSuppliedAmb) {
-    runFfmpeg(resolved.ffmpegBin, ['-y', '-v', 'error', '-i', path.resolve(String(suppliedAmb)), '-vn', '-t', totalSecStr, '-c:a', 'pcm_s16le', '-ar', String(sr), '-ac', '2', stemAmb]);
-  } else {
-    runFfmpeg(resolved.ffmpegBin, ['-y', '-v', 'error', '-f', 'lavfi', '-t', totalSecStr, '-i', `anullsrc=channel_layout=stereo:sample_rate=${sr}`, '-c:a', 'pcm_s16le', stemAmb]);
-  }
-  if (hasSuppliedMus) {
-    runFfmpeg(resolved.ffmpegBin, ['-y', '-v', 'error', '-i', path.resolve(String(suppliedMus)), '-vn', '-t', totalSecStr, '-c:a', 'pcm_s16le', '-ar', String(sr), '-ac', '2', stemMus]);
-  } else {
-    runFfmpeg(resolved.ffmpegBin, ['-y', '-v', 'error', '-f', 'lavfi', '-t', totalSecStr, '-i', `anullsrc=channel_layout=stereo:sample_rate=${sr}`, '-c:a', 'pcm_s16le', stemMus]);
-  }
-  runFfmpeg(resolved.ffmpegBin, ['-y', '-v', 'error', '-i', masterMp4, '-vn', '-c:a', 'pcm_s16le', '-ar', String(sr), '-ac', '2', stemRef]);
+    const mixRes = mixThreeBusAudio({
+      ffmpegBin: resolved.ffmpegBin,
+      dialoguePath: dlgInputForMix,
+      ambiencePath: hasSuppliedAmb ? path.resolve(String(suppliedAmb)) : null,
+      musicPath: hasSuppliedMus ? path.resolve(String(suppliedMus)) : null,
+      masterDurationSec: edl.total_duration_sec,
+      sampleRate: sr,
+      targetSamples: targetAudioSamples,
+      outputReferenceWavPath: stemRef,
+      outputBusDir: nleDir,
+      stemOutputPaths: {
+        Bus1_Dialogue: stemDlg,
+        Bus2_Ambience: stemAmb,
+        Bus3_Music: stemMus,
+      },
+      enableDucking,
+      enableLoudnorm,
+    });
+    audioMixTelemetry = mixRes;
 
-  const stemsSeparated = Boolean(hasSuppliedDlg && hasSuppliedAmb && hasSuppliedMus);
-  const busProvenance = {
-    Bus1_Dialogue: hasSuppliedDlg ? 'supplied_stem_file' : 'extracted_from_master_unseparated',
-    Bus2_Ambience: hasSuppliedAmb ? 'supplied_stem_file' : 'generated_silence_placeholder_no_stem',
-    Bus3_Music: hasSuppliedMus ? 'supplied_stem_file' : 'generated_silence_placeholder_no_stem',
-    FINAL_REFERENCE_MIX: 'extracted_from_master_reference_mix',
-  };
+    // Mux the assembled video stream with the exact 3-bus mixed pre-AAC PCM stream into final masterMp4
+    runFfmpeg(resolved.ffmpegBin, [
+      '-y', '-v', 'error',
+      '-i', assembledTargetMp4,
+      '-i', stemRef,
+      '-map', '0:v:0',
+      '-map', '1:a:0',
+      '-c:v', 'copy',
+      '-c:a', 'aac', '-b:a', '256k', '-ar', String(sr), '-ac', '2',
+      '-movflags', '+faststart',
+      masterMp4,
+    ]);
+
+    stemsSeparated = hasAllThreeSuppliedStems;
+    stemsMixedIntoMaster = true;
+    masterStemsEquivalent = true;
+    busProvenance = {
+      Bus1_Dialogue: hasSuppliedDlg ? 'supplied_stem_mixed_into_master' : 'extracted_from_clips_mixed_into_master',
+      Bus2_Ambience: hasSuppliedAmb ? 'supplied_stem_mixed_into_master' : 'generated_silence_placeholder_no_stem',
+      Bus3_Music: hasSuppliedMus ? 'supplied_stem_mixed_into_master' : 'generated_silence_placeholder_no_stem',
+      FINAL_REFERENCE_MIX: 'pre_aac_3bus_mixed_reference_pcm',
+    };
+  } else if (hasAnySuppliedStem && mixSuppliedStemsIntoMaster === false) {
+    // Manual-only supplied stems copied alongside clip audio (explicitly NOT mixed into master!)
+    normalizeAudioBusToExactSamples({
+      ffmpegBin: resolved.ffmpegBin,
+      inputPath: hasSuppliedDlg ? path.resolve(String(suppliedDlg)) : masterMp4,
+      outputWavPath: stemDlg,
+      sampleRate: sr,
+      exactSamples: targetAudioSamples,
+    });
+    normalizeAudioBusToExactSamples({
+      ffmpegBin: resolved.ffmpegBin,
+      inputPath: hasSuppliedAmb ? path.resolve(String(suppliedAmb)) : null,
+      outputWavPath: stemAmb,
+      sampleRate: sr,
+      exactSamples: targetAudioSamples,
+    });
+    normalizeAudioBusToExactSamples({
+      ffmpegBin: resolved.ffmpegBin,
+      inputPath: hasSuppliedMus ? path.resolve(String(suppliedMus)) : null,
+      outputWavPath: stemMus,
+      sampleRate: sr,
+      exactSamples: targetAudioSamples,
+    });
+    normalizeAudioBusToExactSamples({
+      ffmpegBin: resolved.ffmpegBin,
+      inputPath: masterMp4,
+      outputWavPath: stemRef,
+      sampleRate: sr,
+      exactSamples: targetAudioSamples,
+    });
+
+    stemsSeparated = false;
+    stemsMixedIntoMaster = false;
+    masterStemsEquivalent = false;
+    busProvenance = {
+      Bus1_Dialogue: hasSuppliedDlg ? 'supplied_stem_manual_only_not_mixed_into_master' : 'extracted_from_master_unseparated',
+      Bus2_Ambience: hasSuppliedAmb ? 'supplied_stem_manual_only_not_mixed_into_master' : 'generated_silence_placeholder_no_stem',
+      Bus3_Music: hasSuppliedMus ? 'supplied_stem_manual_only_not_mixed_into_master' : 'generated_silence_placeholder_no_stem',
+      FINAL_REFERENCE_MIX: 'extracted_from_master_reference_mix_not_equivalent_to_supplied_stems',
+    };
+  } else {
+    // No supplied stems: preserve honest unseparated / silence placeholder provenance (V311-F10)
+    normalizeAudioBusToExactSamples({
+      ffmpegBin: resolved.ffmpegBin,
+      inputPath: masterMp4,
+      outputWavPath: stemDlg,
+      sampleRate: sr,
+      exactSamples: targetAudioSamples,
+    });
+    normalizeAudioBusToExactSamples({
+      ffmpegBin: resolved.ffmpegBin,
+      inputPath: null,
+      outputWavPath: stemAmb,
+      sampleRate: sr,
+      exactSamples: targetAudioSamples,
+    });
+    normalizeAudioBusToExactSamples({
+      ffmpegBin: resolved.ffmpegBin,
+      inputPath: null,
+      outputWavPath: stemMus,
+      sampleRate: sr,
+      exactSamples: targetAudioSamples,
+    });
+    normalizeAudioBusToExactSamples({
+      ffmpegBin: resolved.ffmpegBin,
+      inputPath: masterMp4,
+      outputWavPath: stemRef,
+      sampleRate: sr,
+      exactSamples: targetAudioSamples,
+    });
+
+    stemsSeparated = false;
+    stemsMixedIntoMaster = false;
+    masterStemsEquivalent = false;
+    busProvenance = {
+      Bus1_Dialogue: 'extracted_from_master_unseparated',
+      Bus2_Ambience: 'generated_silence_placeholder_no_stem',
+      Bus3_Music: 'generated_silence_placeholder_no_stem',
+      FINAL_REFERENCE_MIX: 'extracted_from_master_reference_mix',
+    };
+  }
 
   // F11: Build internally consistent edlForNle matching nleSourceMode ('conformed' vs 'original')!
   const edlForNle =
@@ -596,6 +739,8 @@ export function conformAndRenderLocal({
     packageRoot: absOut,
     verifySourceHashes: true,
     stemsSeparated,
+    stemsMixedIntoMaster,
+    masterStemsEquivalent,
     busProvenance,
   });
 
@@ -631,7 +776,10 @@ export function conformAndRenderLocal({
     nle_source_mode: nleSourceMode,
     transitions_executed: activeTransitionsCount,
     stems_separated: stemsSeparated,
+    stems_mixed_into_master: stemsMixedIntoMaster,
+    master_stems_equivalent: masterStemsEquivalent,
     bus_provenance: busProvenance,
+    audio_mix_telemetry: audioMixTelemetry,
     shots_conformed: conformedFiles.length,
     shots_approved: 0,
     edl,

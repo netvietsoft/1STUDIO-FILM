@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { EXIT_CODES, resolveConfig } from '../runtime/doctor.mjs';
@@ -17,6 +18,7 @@ import { computeCanonicalSha256 } from '../contracts/index.mjs';
 import { loadPolicyWithHash } from './evidence/provenance.mjs';
 import { evaluateReleaseGate } from './release-gate.mjs';
 
+const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_POLICY_PATH = path.resolve(__dirname, 'policies', 'pilot-1080p-v1.json');
@@ -148,13 +150,38 @@ export function resolveOutOfBandCliAuthContext({
   };
 }
 
+function resolveOutOfBandTrustedPrincipals({ trustedServicePrincipals = null, env = process.env } = {}) {
+  const list = [];
+  if (Array.isArray(trustedServicePrincipals)) {
+    for (const p of trustedServicePrincipals) {
+      if (typeof p === 'string' && p.trim()) list.push(p.trim());
+    }
+  } else if (trustedServicePrincipals instanceof Set) {
+    for (const p of trustedServicePrincipals) {
+      if (typeof p === 'string' && p.trim()) list.push(p.trim());
+    }
+  }
+  const envVal = env?.FILM_TRUSTED_SERVICE_PRINCIPALS;
+  if (typeof envVal === 'string' && envVal.trim()) {
+    for (const tok of envVal.split(',')) {
+      if (tok.trim()) list.push(tok.trim());
+    }
+  }
+  return list.length > 0 ? list : null;
+}
+
 export function runReleaseCheckFromFile({
   inputPath,
   policyPath = DEFAULT_POLICY_PATH,
   outPath = null,
   trustedAuthContext = null,
   verifiedSessionIds = null,
+  trustedServicePrincipals = null,
+  approvalStore = null,
+  dbPath = null,
+  serviceApprovalHmacSecret = null,
   authSessionProof = null,
+  cacheDir = null,
   baseDir = null,
   studioRoot = null,
   env = process.env,
@@ -348,8 +375,25 @@ export function runReleaseCheckFromFile({
   const resolvedStudioRoot = studioRoot
     ? path.resolve(studioRoot)
     : resolveConfig().config.studioRoot;
+  const effectivePrincipals = resolveOutOfBandTrustedPrincipals({ trustedServicePrincipals, env });
+  const effectiveServiceHmacSecret =
+    serviceApprovalHmacSecret ||
+    (typeof env?.FILM_SERVICE_APPROVAL_HMAC_SECRET === 'string' && env.FILM_SERVICE_APPROVAL_HMAC_SECRET.length >= 16
+      ? env.FILM_SERVICE_APPROVAL_HMAC_SECRET
+      : null);
 
-  // F01 + F02: ALWAYS enforce trusted polLoaded.policy and ALWAYS verify real artifact bytes/hashes on disk!
+  let effectiveApprovalStore = approvalStore || null;
+  if (!effectiveApprovalStore && dbPath && fs.existsSync(path.resolve(dbPath))) {
+    try {
+      const { FilmCoreDb } = require('../runtime/db.cjs');
+      effectiveApprovalStore = new FilmCoreDb({ dbPath: path.resolve(dbPath) });
+    } catch {
+      effectiveApprovalStore = null;
+    }
+  }
+
+  // F01 + F02 + Q346-01..03: ALWAYS enforce trusted polLoaded.policy, ALWAYS verify real artifact bytes/hashes on disk,
+  // and NEVER read auth context, trusted principals, or HMAC secrets from untrusted --input JSON!
   const result = evaluateReleaseGate({
     episodeManifest: epManifest,
     masterArtifact: payload.masterArtifact || payload.master_artifact,
@@ -362,8 +406,12 @@ export function runReleaseCheckFromFile({
     currentProvenance: payload.currentProvenance || payload.current_provenance || null,
     trustedAuthContext: effectiveTrustedAuthContext,
     verifiedSessionIds,
+    trustedServicePrincipals: effectivePrincipals,
+    approvalStore: effectiveApprovalStore,
+    serviceApprovalHmacSecret: effectiveServiceHmacSecret,
     allowInlineHumanSession: false,
     verifyArtifacts: true,
+    cacheDir: cacheDir ? path.resolve(cacheDir) : null,
     baseDir: resolvedBaseDir,
     studioRoot: resolvedStudioRoot,
   });
@@ -413,6 +461,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
         policyPath: flags.policy || DEFAULT_POLICY_PATH,
         outPath: flags.out || null,
         authSessionProof: flags['auth-session-proof'] || null,
+        cacheDir: flags['cache-dir'] || null,
+        dbPath: flags['db-path'] || null,
         baseDir: flags['base-dir'] || null,
         studioRoot: flags['studio-root'] || null,
       });

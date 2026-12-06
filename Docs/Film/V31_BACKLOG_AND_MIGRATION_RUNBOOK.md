@@ -1,9 +1,9 @@
 # V3.1 Backlog (`U01–U20`), Migration & Rollback Runbook (`M0–M6`), Pilot 3 Tập & Công Thức BO Dashboard
 
-- **Phiên bản tài liệu:** `V3.1.1-hardening-integration` · **Ngày cập nhật:** `2026-12-06` (`Asia/Ho_Chi_Minh`)
-- **Commit nền kiểm toán:** `3c82add` → `67e1ce7` → `7b54ab8` → nhánh **`feat/v31-hardening-integration-f01-f14`**
-- **Chủ sở hữu:** Agent 1 (V3.1.1 Architect, Portability, Security Scanner, CI & Documentation)
-- **Nguyên tắc trung thực:** Mọi hạng mục phân tách rõ `implementation_status` (`SPEC_ONLY | IMPLEMENTED | OFFLINE_VERIFIED | LIVE_VERIFIED | PILOT_ACCEPTED`). `U01–U18` đã triển khai ở V3.1 và được siết tích hợp toàn diện trong **V3.1.1 (`F01–F14` hậu `7b54ab8` + Đợt C #6/#7/#8: Clean-Checkout Portability, Supported Toolchain Matrix & `.github/workflows/film-core-ci.yml`)** ở phạm vi **`OFFLINE_VERIFIED`** (Windows host + mô phỏng clean checkout; Ubuntu CI workflow đã sẵn sàng tại `.github/workflows/film-core-ci.yml`). **`U19` (Pilot 3 tập live) và `SHOT_005` paid retake vẫn là `SPEC_ONLY` / `NOT_RUN`**, **`macos_support: NOT_TESTED`**, và **`nle_import_status: XML_GENERATED_UNVERIFIED`**. Không cộng gộp bài test offline thành `LIVE_VERIFIED` hay `PILOT_ACCEPTED`.
+- **Phiên bản tài liệu:** `V3.2/V3.3-hardening-novel-studio` · **Ngày cập nhật:** `2026-12-06` (`Asia/Ho_Chi_Minh`)
+- **Commit nền kiểm toán:** `3c82add` → `67e1ce7` → `7b54ab8` → `3461194` (`V3.1.1`) → nhánh **`feat/v32-v33-hardening-vision-studio-novel`**
+- **Chủ sở hữu:** Agent 1 (V3.2 Architect, Contracts, Preprod Unifier, Novel-to-Film & Documentation)
+- **Nguyên tắc trung thực:** Mọi hạng mục phân tách rõ `implementation_status` (`SPEC_ONLY | IMPLEMENTED | OFFLINE_VERIFIED | LIVE_VERIFIED | PILOT_ACCEPTED`). Commit `3461194` đã chạy thật trên GitHub Actions Ubuntu CI (`runs/47632433799`, Node `20.20.2`/`24.22.3`, FFmpeg `8.0.1-3ubuntu2`: `91/91 film-core + 50/50 FilmOS` PASS), nhưng kiểm toán độc lập chỉ ra 10 hạng mục cần đóng (`D01–D10`, gồm lỗ `Q346-01`, lỗi `xfade` trên FFmpeg `7.1.5` Debian, và chưa có Novel-to-Film). Đợt nâng cấp **V3.2 / V3.3** trên nhánh này đóng `D01–D10`, bổ sung Vision/Audio QC, 3-Bus Audio Mixer, pipeline **Novel-to-Film offline** (`source-import`, `story-analyze`, `adaptation-plan`, `screenplay-compile`), và **V3.3 Studio Web UI** ở phạm vi **`OFFLINE_VERIFIED`**. **`U19` (Pilot 3 tập live) và `SHOT_005` paid retake vẫn là `SPEC_ONLY` / `NOT_RUN`**, **`macos_support: NOT_TESTED`**, và **`nle_import_status: XML_GENERATED_UNVERIFIED`**. Không cộng gộp bài test offline thành `LIVE_VERIFIED` hay `PILOT_ACCEPTED`.
 
 ---
 
@@ -49,10 +49,26 @@
 
 ## 1.5. Ma Trận Toolchain Hỗ Trợ (Đợt C #7) & Bảng Đóng Kín Siết Tích Hợp V3.1.1 (`F01–F14`)
 
-### Supported Toolchain Matrix (Đợt C #7)
-- **Node.js:** `>=20.x` — đã kiểm chứng thực tế trên Windows Node `v20.20.2`; cấu hình matrix CI Ubuntu Node `20` & `24` (`.github/workflows/film-core-ci.yml`).
-- **Python 3:** `>=3.12` kèm thư viện chuẩn `sqlite3 >=3.35` — đã kiểm chứng trên Windows Python `3.13.17` (`SQLite 3.50.4`), kiểm thử độc lập Linux Python `3.12.16` (`SQLite 3.53.1`), và mục tiêu CI Ubuntu Python `3.12`.
-- **FFmpeg / FFprobe:** `>=7.x` — gắn tường minh BT.709 color tagging qua `setparams` / `x264-params` (`colorprim=bt709:transfer=bt709:colormatrix=bt709`) trong các fixture mã hóa để bảo đảm `ffprobe` đọc đầy đủ metadata màu mà không nới policy `technical.py`.
+### Supported Toolchain Matrix (Đợt C #7 — Cập Nhật Trung Thực Hậu Kiểm `3461194` & `D08`)
+- **Node.js:** `>=20.x` — đã kiểm chứng thực tế trên Windows Node `v20.20.2` và GitHub Actions Linux CI Node `20.20.2` & `24.22.3` (`runs/47632433799`). Zero external npm packages.
+- **Python 3:** `>=3.12` kèm thư viện chuẩn `sqlite3 >=3.35` — đã kiểm chứng trên Windows Python `3.13.17` (`SQLite 3.50.4`), kiểm thử độc lập Linux Python `3.12.16` (`SQLite 3.53.1`), và GitHub Actions Ubuntu CI Python `3.12.16`.
+- **FFmpeg / FFprobe:** **`7.1.5+` và `8.x` (yêu cầu reassert constant-FPS trước `xfade` — `D08`)** — trên commit `3461194`, GitHub Actions Ubuntu (`FFmpeg 8.0.1-3ubuntu2`) PASS `141/141`, nhưng FFmpeg `7.1.5` Debian lỗi `Parsed_xfade_16` (`current rate of 1/0 is invalid`) do mất metadata frame rate sau `setpts`. Bản vá `D08` yêu cầu bảo toàn/reassert `fps=` sát `xfade` (cho cả `24/1`, `24000/1001` và chuỗi nhiều transition) đồng thời giữ nguyên `setparams` / `x264-params` BT.709 để không nới policy `technical.py`.
+
+### Bảng Theo Dõi V3.2 / V3.3 Hardening (`D01–D10`), Vision/Audio QC, 3-Bus Mixer, Novel-to-Film & Studio Web UI
+| Mã / Hạng mục | Ưu tiên | Phạm vi triển khai | Điều kiện nghiệm thu offline (`$0`) |
+| :---: | :-: | :--- | :--- |
+| **D01** | `P0` | `TOOLS/film-core/contracts/index.mjs` (`aggregateVerdicts`, `computeAllowedNaCheckIds`) + `quality/release-gate.mjs` | Request tự khai `applicability: false, policy_allows_na: true` bị chặn `BLOCKED` (`UNAUTHORIZED_NA_OVERRIDE`, không cộng vào `seenCheckIds`); `verdict: 'FAIL'` + `applicability: false` không bao giờ bị che (`FAIL`, `exit 2`, `FAIL_MASKED_AS_NA`); bảo toàn `blocking_reasons`. |
+| **D02** | `P0` | `TOOLS/film-core/quality/release-gate.mjs` | Canonical `selected_take_id` ưu tiên (xung đột alias `take_id` trả `BLOCKED`), resolve bytes thật cho mọi selected take, validate schema mọi `QAResult`, phủ coverage theo từng take/subject, siết actor/scope/episode/policy trên take approval & provenance `priorQaRun`. |
+| **D03** | `P0` | `TOOLS/ExtentionVideo/` + `runtime/` | Mọi `submit_job` (kể cả thiếu `jobId`) bắt buộc đi qua durable job/lease/grant; `/pending` chặn và quarantine legacy batch `QUEUED` thiếu jobs. |
+| **D04** | `P0` | `TOOLS/film-core/finance/` + `runtime/job-service.cjs` | Một validator finality chung (`INCREMENTAL`/`CUMULATIVE`): `ACTUAL` `PENDING` không đóng reservation và không báo verified 100%; auto-reserve, explicit reserve và `beginSubmit` đều chặn reservation đã `RELEASE`/closed. |
+| **D05** | `P0` | `TOOLS/film-core/runtime/{account-policy,reconcile,job-service}.cjs` | `UNKNOWN -> REVIEW_REQUIRED` với `evidence=[]` giữ nguyên capacity/exposure cho tới khi có bằng chứng terminal hoặc quyết định hợp lệ. |
+| **D06** | `P1` | `TOOLS/ExtentionVideo/` + `runtime/asset-service.cjs` | Không dùng tên file cũ trong gallery để xác nhận hash ảnh mới; receipt `READY` gắn bằng chứng bytes/revision từ upload thật. |
+| **D07** | `P1` | `TOOLS/preprod-gate.cjs` (hợp nhất chuẩn `postprod/media-validator.mjs`) | PNG kiểm CRC32 mọi chunk + `zlib.inflateSync` + scanline filter `0..4`; WebP yêu cầu bitstream `VP8 `/`VP8L`/`ANMF` + FFmpeg 1-frame pixel decode; JPEG SOI/SOF/SOS/scan/EOI + FFmpeg pixel decode; thiếu FFmpeg fail-closed `BLOCKED` (`toolMissing: true`). Fake 6KB `RIFF/WEBP/VP8X` ở 11 slot trả `FAIL` (`exit 2`, `PREPROD_INVALID_IMAGE_ASSET`), trong khi 26 JPEG thật của `bruno-ep01-full-3min` và `50/50` test FilmOS đều PASS. |
+| **D08** | `P1` | `TOOLS/film-core/postprod/render.mjs` | Reassert constant-FPS sát `xfade` sau `setpts`, chạy xanh trên cả `24/1`, `24000/1001` và đa transition trên toolchain FFmpeg `7.1.5` & `8.x`. |
+| **D09** | `P1` | `TOOLS/film-core/postprod/render.mjs` (3-Bus Audio Mixer) | Routing nhất quán 3 bus (`dialogue`, `ambience`, `music`) vào master/reference hoặc ghi nhãn phạm vi trung thực khi chỉ phục vụ dựng tay; xử lý padding/delay mẫu âm thanh. |
+| **D10** | `P1` | `TOOLS/film-core/series/index.mjs` | Ghi `recordObservedCandidate` nguyên tử trong 1 transaction CAS cho episode + series; trả conflict khi revision không khớp; 2 process ghi đồng thời không mất observation. |
+| **V3.2 Novel-to-Film** | `P1` | `contracts/adaptation-v1.schema.json`, `adaptation/index.mjs`, CLI `source-import` / `story-analyze` / `adaptation-plan` / `screenplay-compile` | Nhập TXT/MD/JSON (chặn rights `UNKNOWN`/`REVOKED`) → `StoryGraph` + `KnowledgeFact` tách tri thức nhân vật vs khán giả → `AdaptationBrief` (`CLOSE` chặn cut beat bắt buộc chưa duyệt, `BALANCED`/`FREE`) → Fountain + `ScenePlan`/`ShotPlan`/`AdaptationBinding`/`SourceCoverage` → `computeSourceRebaseImpact` chỉ đánh `STALE` cảnh/shot bị ảnh hưởng; 100% đầu ra PASS `validateV31Contract('adaptation-v1', ...)`. |
+| **V3.2 Vision/Audio QC & V3.3 Studio UI** | `P1` | `TOOLS/film-core/quality/` + Studio Web UI cục bộ | Bộ detector hình/âm offline bổ sung và giao diện web vận hành cục bộ xem trạng thái project/episode/adaptation/QC (`OFFLINE_VERIFIED`; không tự chạy generation trả phí hay tự duyệt thay con người). |
 
 ### Bảng Đóng Kín 14 Lỗi Tích Hợp V3.1.1 (`F01–F14` hậu `7b54ab8`)
 | Nhóm | Hạng mục đóng kín (Integration Hardening) | Điều kiện nghiệm thu offline |

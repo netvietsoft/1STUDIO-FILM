@@ -122,6 +122,7 @@ export const V31_SCHEMA_FILES = Object.freeze({
   'edl-v1': 'edl-v1.schema.json',
   'artifact-v1': 'artifact-v1.schema.json',
   'world-state-v1': 'world-state-v1.schema.json',
+  'adaptation-v1': 'adaptation-v1.schema.json',
 });
 
 const CONTRACT_ALIASES = Object.freeze({
@@ -153,6 +154,28 @@ const CONTRACT_ALIASES = Object.freeze({
   'world-state-v1': { file: 'world-state-v1' },
   'world-state-v1.schema.json': { file: 'world-state-v1' },
   'WorldState': { file: 'world-state-v1' },
+  'adaptation': { file: 'adaptation-v1' },
+  'adaptation-v1': { file: 'adaptation-v1' },
+  'adaptation-v1.schema.json': { file: 'adaptation-v1' },
+  'AdaptationPackage': { file: 'adaptation-v1' },
+  'source-work': { file: 'adaptation-v1', def: 'SourceWorkBundle' },
+  'SourceWorkBundle': { file: 'adaptation-v1', def: 'SourceWorkBundle' },
+  'SourceWork': { file: 'adaptation-v1', def: 'SourceWork' },
+  'SourceRevision': { file: 'adaptation-v1', def: 'SourceRevision' },
+  'SourceSpan': { file: 'adaptation-v1', def: 'SourceSpan' },
+  'story-graph': { file: 'adaptation-v1', def: 'StoryGraph' },
+  'StoryGraph': { file: 'adaptation-v1', def: 'StoryGraph' },
+  'adaptation-brief': { file: 'adaptation-v1', def: 'AdaptationBrief' },
+  'AdaptationBrief': { file: 'adaptation-v1', def: 'AdaptationBrief' },
+  'AdaptationDecision': { file: 'adaptation-v1', def: 'AdaptationDecision' },
+  'season-plan': { file: 'adaptation-v1', def: 'SeasonPlan' },
+  'SeasonPlan': { file: 'adaptation-v1', def: 'SeasonPlan' },
+  'episode-plan': { file: 'adaptation-v1', def: 'EpisodePlan' },
+  'EpisodePlan': { file: 'adaptation-v1', def: 'EpisodePlan' },
+  'screenplay-pack': { file: 'adaptation-v1', def: 'ScreenplayPack' },
+  'ScreenplayPack': { file: 'adaptation-v1', def: 'ScreenplayPack' },
+  'rebase-impact': { file: 'adaptation-v1', def: 'SourceRebaseImpact' },
+  'SourceRebaseImpact': { file: 'adaptation-v1', def: 'SourceRebaseImpact' },
   'JobSubmitRequest': { file: 'runtime', def: 'JobSubmitRequest' },
   'CommandRequest': { file: 'runtime', def: 'CommandRequest' },
   'CommandResult': { file: 'runtime', def: 'CommandResult' },
@@ -311,29 +334,92 @@ function isCheckStale(check) {
   return false;
 }
 
+function shotHasDialogueSignal(s) {
+  if (!s || typeof s !== 'object') return false;
+  if (s.dialogue_required === true) return true;
+  if (typeof s.expected_dialogue === 'string' && s.expected_dialogue.trim().length > 0) return true;
+  if (Array.isArray(s.expected_speakers) && s.expected_speakers.length > 0) return true;
+  if (Array.isArray(s.dialogue_lines) && s.dialogue_lines.length > 0) return true;
+  if (typeof s.dialogue === 'string' && s.dialogue.trim().length > 0) return true;
+  if (Array.isArray(s.dialogue) && s.dialogue.length > 0) return true;
+  const shotAudioPolicy = String(s.audio_policy || '').trim().toLowerCase();
+  if (shotAudioPolicy === 'dialogue_required' || shotAudioPolicy === 'dialogue') return true;
+  return false;
+}
+
 /**
- * Aggregates QA/gate check verdicts under strict V3.1 precedence:
+ * Derives the authoritative Set of check IDs permitted to be marked N/A (applicability: false)
+ * strictly from trusted policy + authoritative episode manifest (D01 / Q346-01 / RT-CRIT-03).
+ * NEVER inspects untrusted check-supplied `policy_allows_na` flags, and NEVER grants
+ * `semantic.dialogue_and_voice` N/A if ANY shot in `episodeManifest.shots` carries a dialogue signal.
+ */
+export function computeAllowedNaCheckIds(policy = null, episodeManifest = null) {
+  const allowed = new Set();
+  const episodeAudioPolicy = String(episodeManifest?.audio_policy || '').trim().toLowerCase();
+  const shots = Array.isArray(episodeManifest?.shots) ? episodeManifest.shots : [];
+  const anyShotHasDialogue = shots.some(shotHasDialogueSignal);
+  const episodeSilentAllowed = episodeAudioPolicy === 'silent_intentional' && !anyShotHasDialogue;
+  const allShotsSilentIntentional =
+    shots.length > 0 &&
+    shots.every(
+      (s) =>
+        String(s?.audio_policy || '').trim().toLowerCase() === 'silent_intentional' &&
+        s?.dialogue_required === false &&
+        !shotHasDialogueSignal(s)
+    );
+  const policyAllowsSilentDialogueNa =
+    policy?.applicability_rules?.['semantic.dialogue_and_voice']?.allow_na_when_silent_intentional !== false &&
+    policy?.allow_silent_intentional_dialogue_na !== false;
+
+  if (policyAllowsSilentDialogueNa && (episodeSilentAllowed || allShotsSilentIntentional)) {
+    allowed.add('semantic.dialogue_and_voice');
+  }
+  return allowed;
+}
+
+/**
+ * Aggregates QA/gate check verdicts under strict V3.1/V3.2 precedence (D01 / Q346-01 / RT-CRIT-03):
  *   FAIL > BLOCKED > REVIEW > PASS
  *
- * Rules enforced:
- *  - Empty checks or missing requiredCheckIds -> BLOCKED (fail-closed).
- *  - execution_status === 'PENDING' | 'RUNNING' | 'ERROR' -> BLOCKED.
- *  - applicability === false requires non-empty applicability_reason AND policy_allows_na === true,
- *    otherwise escalates to BLOCKED (forbids silently skipping required gates).
- *  - STALE is evidence freshness metadata, NEVER a 5th verdict; stale evidence blocks release (BLOCKED)
- *    while preserving `evidence_freshness: 'STALE'` and `stale_checks[]`.
- *  - Preserves all child reason codes without masking.
+ * Hard Invariants enforced:
+ *  - Rule 1 (Unmaskable FAIL/ERROR): BEFORE evaluating any N/A skip, `verdict === 'FAIL'` ALWAYS
+ *    records `FAIL` (`FAIL_MASKED_AS_NA`) and `execution_status === 'ERROR' | 'PENDING' | 'RUNNING'`
+ *    or adverse verdicts (`BLOCKED`/`REVIEW`) ALWAYS block (`BLOCKED`). A failed/errored check can
+ *    NEVER be masked or erased by `applicability: false`.
+ *  - Rule 2 (Fail-Closed Authoritative N/A by Default): `authoritativeNaMode` defaults to `true`
+ *    (untrusted `check.policy_allows_na` is IGNORED unless caller explicitly opts in with
+ *    `trustCheckPolicyAllowsNa: true` AND omits `allowedNaCheckIds` AND does not set
+ *    `strictAuthoritativeNa: true`). When `allowedNaCheckIds` is omitted, the allowed N/A set is
+ *    empty. Unauthorized N/A overrides escalate to `BLOCKED` (`UNAUTHORIZED_NA_OVERRIDE`) and do
+ *    NOT satisfy `seenCheckIds` or `not_applicable_checks`.
+ *  - Rule 3 (Preserve Evidence & Reasons): Failed, errored, stale, missing, and unauthorized-NA
+ *    reasons are preserved intact in both `reason_codes` and `blocking_reasons`.
  */
 export function aggregateVerdicts(checks, options = {}) {
   const {
     requiredCheckIds = [],
     treatStaleAsBlocked = true,
+    allowedNaCheckIds = undefined,
+    strictAuthoritativeNa = undefined,
+    trustCheckPolicyAllowsNa = false,
   } = options;
 
+  const hasAllowedNaOption = allowedNaCheckIds !== undefined && allowedNaCheckIds !== null;
+  const authoritativeNaMode =
+    hasAllowedNaOption || strictAuthoritativeNa === true || trustCheckPolicyAllowsNa !== true;
+  const allowedNaSet =
+    allowedNaCheckIds instanceof Set
+      ? new Set(Array.from(allowedNaCheckIds, (id) => String(id)))
+      : Array.isArray(allowedNaCheckIds)
+        ? new Set(allowedNaCheckIds.map((id) => String(id)))
+        : new Set();
+
   const reasonCodesSet = new Set();
+  const blockingReasonsSet = new Set();
   const staleChecks = [];
   const missingRequiredChecks = [];
   const notApplicableChecks = [];
+  const unauthorizedNaChecks = [];
   const childResults = [];
   const counts = { PASS: 0, FAIL: 0, REVIEW: 0, BLOCKED: 0, PENDING: 0, NOT_APPLICABLE: 0 };
 
@@ -346,16 +432,19 @@ export function aggregateVerdicts(checks, options = {}) {
 
   if (!Array.isArray(checks) || checks.length === 0) {
     reasonCodesSet.add('NO_CHECKS_PROVIDED');
+    blockingReasonsSet.add('NO_CHECKS_PROVIDED');
     return {
       verdict: 'BLOCKED',
       exit_code: EXIT_CODES.BLOCKED,
       precedence: 'FAIL > BLOCKED > REVIEW > PASS',
       counts,
       reason_codes: [...reasonCodesSet],
+      blocking_reasons: [...blockingReasonsSet],
       evidence_freshness: 'FRESH',
       stale_checks: staleChecks,
       missing_required_checks: [...requiredCheckIds],
       not_applicable_checks: notApplicableChecks,
+      unauthorized_na_checks: unauthorizedNaChecks,
       child_results: childResults,
     };
   }
@@ -365,7 +454,6 @@ export function aggregateVerdicts(checks, options = {}) {
   for (let i = 0; i < checks.length; i += 1) {
     const check = checks[i];
     const checkId = String(check?.check_id || check?.gate_id || `check_${i}`);
-    seenCheckIds.add(checkId);
 
     const childReasons = Array.isArray(check?.reason_codes)
       ? check.reason_codes.map((r) => String(r)).filter(Boolean)
@@ -376,35 +464,173 @@ export function aggregateVerdicts(checks, options = {}) {
     if (stale) {
       staleChecks.push(checkId);
       if (treatStaleAsBlocked) {
-        reasonCodesSet.add(`STALE_EVIDENCE:${checkId}`);
+        const staleCode = `STALE_EVIDENCE:${checkId}`;
+        reasonCodesSet.add(staleCode);
+        blockingReasonsSet.add(staleCode);
       }
     }
 
     const app = normalizeApplicability(check);
+    const execStatus = check?.execution_status ? String(check.execution_status).toUpperCase() : 'COMPLETED';
+    const rawVerdict = check?.verdict;
+
+    // Rule 1 (D01 / Q346-01): FAIL / ERROR / PENDING / adverse verdicts are NEVER masked by applicability=false!
     if (!app.applicable) {
+      if (rawVerdict === 'FAIL') {
+        const maskedCode = 'FAIL_MASKED_AS_NA';
+        const scopedCode = `FAIL_MASKED_AS_NA:${checkId}`;
+        reasonCodesSet.add(maskedCode);
+        reasonCodesSet.add(scopedCode);
+        blockingReasonsSet.add(maskedCode);
+        blockingReasonsSet.add(scopedCode);
+        for (const rc of childReasons) blockingReasonsSet.add(rc);
+        counts.FAIL += 1;
+        escalate('FAIL');
+        childResults.push({
+          check_id: checkId,
+          execution_status: execStatus,
+          verdict: 'FAIL',
+          raw_verdict: rawVerdict,
+          applicable: false,
+          na_authorized: false,
+          na_rejected: true,
+          na_rejection_code: maskedCode,
+          evidence_freshness: stale ? 'STALE' : 'FRESH',
+          reason_codes: [...childReasons, maskedCode, scopedCode],
+        });
+        continue;
+      }
+
+      if (execStatus === 'ERROR') {
+        const errCode = `CHECK_EXECUTION_ERROR:${checkId}`;
+        const maskedCode = 'ERROR_MASKED_AS_NA';
+        const scopedCode = `ERROR_MASKED_AS_NA:${checkId}`;
+        reasonCodesSet.add(errCode);
+        reasonCodesSet.add(maskedCode);
+        reasonCodesSet.add(scopedCode);
+        blockingReasonsSet.add(errCode);
+        blockingReasonsSet.add(maskedCode);
+        blockingReasonsSet.add(scopedCode);
+        for (const rc of childReasons) blockingReasonsSet.add(rc);
+        counts.BLOCKED += 1;
+        escalate('BLOCKED');
+        childResults.push({
+          check_id: checkId,
+          execution_status: execStatus,
+          verdict: 'BLOCKED',
+          raw_verdict: rawVerdict ?? null,
+          applicable: false,
+          na_authorized: false,
+          na_rejected: true,
+          na_rejection_code: maskedCode,
+          evidence_freshness: stale ? 'STALE' : 'FRESH',
+          reason_codes: [...childReasons, errCode, maskedCode, scopedCode],
+        });
+        continue;
+      }
+
+      if (execStatus === 'PENDING' || execStatus === 'RUNNING') {
+        const pendCode = `CHECK_${execStatus}:${checkId}`;
+        const maskedCode = 'PENDING_MASKED_AS_NA';
+        reasonCodesSet.add(pendCode);
+        reasonCodesSet.add(maskedCode);
+        blockingReasonsSet.add(pendCode);
+        blockingReasonsSet.add(maskedCode);
+        for (const rc of childReasons) blockingReasonsSet.add(rc);
+        counts.PENDING += 1;
+        counts.BLOCKED += 1;
+        escalate('BLOCKED');
+        childResults.push({
+          check_id: checkId,
+          execution_status: execStatus,
+          verdict: 'BLOCKED',
+          raw_verdict: rawVerdict ?? null,
+          applicable: false,
+          na_authorized: false,
+          na_rejected: true,
+          na_rejection_code: maskedCode,
+          evidence_freshness: stale ? 'STALE' : 'FRESH',
+          reason_codes: [...childReasons, pendCode, maskedCode],
+        });
+        continue;
+      }
+
+      if (rawVerdict === 'BLOCKED' || rawVerdict === 'REVIEW' || rawVerdict === 'STALE') {
+        const maskedCode = 'ADVERSE_VERDICT_MASKED_AS_NA';
+        const scopedCode = `ADVERSE_VERDICT_MASKED_AS_NA:${checkId}`;
+        reasonCodesSet.add(maskedCode);
+        reasonCodesSet.add(scopedCode);
+        blockingReasonsSet.add(maskedCode);
+        blockingReasonsSet.add(scopedCode);
+        for (const rc of childReasons) blockingReasonsSet.add(rc);
+        counts.BLOCKED += 1;
+        escalate('BLOCKED');
+        childResults.push({
+          check_id: checkId,
+          execution_status: execStatus,
+          verdict: 'BLOCKED',
+          raw_verdict: rawVerdict,
+          applicable: false,
+          na_authorized: false,
+          na_rejected: true,
+          na_rejection_code: maskedCode,
+          evidence_freshness: stale || rawVerdict === 'STALE' ? 'STALE' : 'FRESH',
+          reason_codes: [...childReasons, maskedCode, scopedCode],
+        });
+        continue;
+      }
+
+      // Rule 2 (D01 / Q346-01): Authoritative N/A validation ONLY; never trust check.policy_allows_na in authoritative mode!
       const hasReason = typeof app.reason === 'string' && app.reason.trim().length > 0;
-      if (hasReason && app.policyAllowsNa) {
+      const naAuthorized = authoritativeNaMode
+        ? allowedNaSet.has(checkId)
+        : app.policyAllowsNa === true;
+
+      if (hasReason && naAuthorized) {
+        seenCheckIds.add(checkId);
         counts.NOT_APPLICABLE += 1;
         notApplicableChecks.push({
           check_id: checkId,
           applicability_reason: app.reason.trim(),
           policy_allows_na: true,
+          authorized_by: authoritativeNaMode ? 'authoritative_policy_manifest' : 'standalone_check_flag',
         });
         childResults.push({
           check_id: checkId,
-          execution_status: check?.execution_status || 'COMPLETED',
+          execution_status: execStatus,
           verdict: null,
           applicable: false,
           applicability_reason: app.reason.trim(),
+          na_authorized: true,
           evidence_freshness: stale ? 'STALE' : 'FRESH',
           reason_codes: childReasons,
         });
         continue;
       }
-      const skipCode = !hasReason
-        ? `INVALID_NA_MISSING_REASON:${checkId}`
-        : `INVALID_NA_POLICY_FORBIDS_SKIP:${checkId}`;
-      reasonCodesSet.add(skipCode);
+
+      // Unauthorized or malformed N/A override -> BLOCKED & NEVER counted in seenCheckIds!
+      const skipCodes = [];
+      if (!hasReason) {
+        skipCodes.push(`INVALID_NA_MISSING_REASON:${checkId}`);
+      }
+      if (!naAuthorized) {
+        if (authoritativeNaMode) {
+          skipCodes.push('UNAUTHORIZED_NA_OVERRIDE', `UNAUTHORIZED_NA_OVERRIDE:${checkId}`);
+        }
+        skipCodes.push(`INVALID_NA_POLICY_FORBIDS_SKIP:${checkId}`);
+      }
+      for (const sc of skipCodes) {
+        reasonCodesSet.add(sc);
+        blockingReasonsSet.add(sc);
+      }
+      for (const rc of childReasons) blockingReasonsSet.add(rc);
+      unauthorizedNaChecks.push({
+        check_id: checkId,
+        applicability_reason: hasReason ? app.reason.trim() : null,
+        claimed_policy_allows_na: app.policyAllowsNa,
+        authoritative_mode: authoritativeNaMode,
+        reason_codes: skipCodes,
+      });
       counts.BLOCKED += 1;
       escalate('BLOCKED');
       childResults.push({
@@ -412,16 +638,22 @@ export function aggregateVerdicts(checks, options = {}) {
         execution_status: check?.execution_status || 'ERROR',
         verdict: 'BLOCKED',
         applicable: false,
+        na_authorized: false,
+        na_rejected: true,
         evidence_freshness: stale ? 'STALE' : 'FRESH',
-        reason_codes: [...childReasons, skipCode],
+        reason_codes: [...childReasons, ...skipCodes],
       });
       continue;
     }
 
-    const execStatus = check?.execution_status ? String(check.execution_status).toUpperCase() : 'COMPLETED';
+    // Applicable check: record presence in seenCheckIds
+    seenCheckIds.add(checkId);
+
     if (execStatus === 'PENDING' || execStatus === 'RUNNING') {
       const code = `CHECK_${execStatus}:${checkId}`;
       reasonCodesSet.add(code);
+      blockingReasonsSet.add(code);
+      for (const rc of childReasons) blockingReasonsSet.add(rc);
       counts.PENDING += 1;
       counts.BLOCKED += 1;
       escalate('BLOCKED');
@@ -439,6 +671,8 @@ export function aggregateVerdicts(checks, options = {}) {
     if (execStatus === 'ERROR') {
       const code = `CHECK_EXECUTION_ERROR:${checkId}`;
       reasonCodesSet.add(code);
+      blockingReasonsSet.add(code);
+      for (const rc of childReasons) blockingReasonsSet.add(rc);
       counts.BLOCKED += 1;
       escalate('BLOCKED');
       childResults.push({
@@ -452,10 +686,11 @@ export function aggregateVerdicts(checks, options = {}) {
       continue;
     }
 
-    const rawVerdict = check?.verdict;
     if (rawVerdict === 'STALE') {
       const code = `INVALID_VERDICT_STALE_IS_METADATA:${checkId}`;
       reasonCodesSet.add(code);
+      blockingReasonsSet.add(code);
+      for (const rc of childReasons) blockingReasonsSet.add(rc);
       staleChecks.push(checkId);
       counts.BLOCKED += 1;
       escalate('BLOCKED');
@@ -473,6 +708,8 @@ export function aggregateVerdicts(checks, options = {}) {
     if (!VERDICTS.includes(rawVerdict)) {
       const code = `MISSING_OR_INVALID_VERDICT:${checkId}`;
       reasonCodesSet.add(code);
+      blockingReasonsSet.add(code);
+      for (const rc of childReasons) blockingReasonsSet.add(rc);
       counts.BLOCKED += 1;
       escalate('BLOCKED');
       childResults.push({
@@ -491,6 +728,10 @@ export function aggregateVerdicts(checks, options = {}) {
       effectiveVerdict = 'BLOCKED';
     }
 
+    if (effectiveVerdict !== 'PASS') {
+      for (const rc of childReasons) blockingReasonsSet.add(rc);
+    }
+
     counts[effectiveVerdict] += 1;
     escalate(effectiveVerdict);
     childResults.push({
@@ -507,7 +748,9 @@ export function aggregateVerdicts(checks, options = {}) {
   for (const reqId of requiredCheckIds) {
     if (!seenCheckIds.has(reqId)) {
       missingRequiredChecks.push(reqId);
-      reasonCodesSet.add(`REQUIRED_CHECK_MISSING:${reqId}`);
+      const missingCode = `REQUIRED_CHECK_MISSING:${reqId}`;
+      reasonCodesSet.add(missingCode);
+      blockingReasonsSet.add(missingCode);
       counts.BLOCKED += 1;
       escalate('BLOCKED');
     }
@@ -515,6 +758,7 @@ export function aggregateVerdicts(checks, options = {}) {
 
   if (!aggregate) {
     reasonCodesSet.add('NO_APPLICABLE_CHECKS_EXECUTED');
+    blockingReasonsSet.add('NO_APPLICABLE_CHECKS_EXECUTED');
     aggregate = 'BLOCKED';
   }
 
@@ -524,10 +768,12 @@ export function aggregateVerdicts(checks, options = {}) {
     precedence: 'FAIL > BLOCKED > REVIEW > PASS',
     counts,
     reason_codes: [...reasonCodesSet],
+    blocking_reasons: [...blockingReasonsSet],
     evidence_freshness: staleChecks.length > 0 ? 'STALE' : 'FRESH',
     stale_checks: [...new Set(staleChecks)],
     missing_required_checks: missingRequiredChecks,
     not_applicable_checks: notApplicableChecks,
+    unauthorized_na_checks: unauthorizedNaChecks,
     child_results: childResults,
   };
 }
@@ -718,6 +964,9 @@ function validateDomainInvariants(resolvedFile, data, errors) {
       errors.push('$.verdict: must be one of PASS|FAIL|REVIEW|BLOCKED when execution_status is COMPLETED and applicable');
     }
     if (!app.applicable) {
+      if (data.verdict === 'FAIL' || execStatus === 'ERROR') {
+        errors.push('$.applicability: FAIL verdict or ERROR execution_status cannot be masked as applicability=false (N/A)');
+      }
       if (typeof app.reason !== 'string' || app.reason.trim().length === 0) {
         errors.push('$.applicability_reason: non-empty reason required when applicability is false');
       }
@@ -794,12 +1043,33 @@ function validateDomainInvariants(resolvedFile, data, errors) {
       }
     }
   }
+
+  if (resolvedFile === 'adaptation-v1') {
+    const sw = data.source_work || (data.contract_type ? null : (data.rights_status ? data : null));
+    if (sw && (sw.rights_status === 'UNKNOWN' || sw.rights_status === 'REVOKED')) {
+      errors.push(`$.source_work.rights_status: forbidden rights status "${sw.rights_status}" (fail-closed)`);
+    }
+    if (Array.isArray(data.source_spans)) {
+      data.source_spans.forEach((sp, i) => {
+        if (typeof sp?.char_start === 'number' && typeof sp?.char_end === 'number' && sp.char_end < sp.char_start) {
+          errors.push(`$.source_spans[${i}].char_end: must be >= char_start`);
+        }
+      });
+    }
+    if (Array.isArray(data.shot_plans)) {
+      data.shot_plans.forEach((s, i) => {
+        if (typeof s?.source_in_frames === 'number' && typeof s?.source_out_frames === 'number' && s.source_out_frames <= s.source_in_frames) {
+          errors.push(`$.shot_plans[${i}].source_out_frames: must be > source_in_frames`);
+        }
+      });
+    }
+  }
 }
 
 /**
- * Validates data against a V3.1 contract schema AND rejects placeholders / invalid SHA-256 digests.
- * Accepts schema keys ('qa-result.v1', 'episode-v1', 'edl-v1', ...) or runtime $defs names
- * ('JobSubmitRequest', 'CommandRequest', 'AccountHold', 'SubmitGrant', ...).
+ * Validates data against a V3.1/V3.2 contract schema AND rejects placeholders / invalid SHA-256 digests.
+ * Accepts schema keys ('qa-result.v1', 'episode-v1', 'edl-v1', 'adaptation-v1', ...) or $defs aliases
+ * ('JobSubmitRequest', 'source-work', 'story-graph', 'adaptation-brief', 'screenplay-pack', ...).
  */
 export function validateV31Contract(name, data) {
   const key = String(name || '').trim();
@@ -807,12 +1077,15 @@ export function validateV31Contract(name, data) {
   if (!target && key.startsWith('runtime.')) {
     target = { file: 'runtime', def: key.slice('runtime.'.length) };
   }
+  if (!target && key.startsWith('adaptation-v1.')) {
+    target = { file: 'adaptation-v1', def: key.slice('adaptation-v1.'.length) };
+  }
   if (!target) {
     return {
       ok: false,
       contract: key,
       version: CONTRACT_VERSION,
-      errors: [`UNKNOWN_CONTRACT: "${key}" is not a registered V3.1 contract`],
+      errors: [`UNKNOWN_CONTRACT: "${key}" is not a registered V3.1/V3.2 contract`],
     };
   }
 
@@ -830,7 +1103,7 @@ export function validateV31Contract(name, data) {
   const errors = [];
   validateNode(schemaNode, data, rootSchema, '$', errors);
   scanPlaceholdersAndHashes(data, '$', null, errors);
-  if (!target.def) {
+  if (!target.def || target.file === 'adaptation-v1') {
     validateDomainInvariants(target.file, data, errors);
   }
 

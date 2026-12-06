@@ -33,7 +33,7 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_POLICY_PATH = path.resolve(__dirname, '..', 'quality', 'policies', 'pilot-1080p-v1.json');
 const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
 
-export const SERIES_MANAGER_VERSION = 'film-core-series/3.1.0';
+export const SERIES_MANAGER_VERSION = 'film-core-series/3.2.0';
 
 function flattenState(obj, prefix = '', out = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
@@ -364,11 +364,15 @@ export class SeriesManager {
       schema_version: '1.0.0',
       series: {},
       episodes: {},
+      episode_history: {},
       audit_log: [],
     };
+    this._sqliteRawSeriesBible = new Map();
+    this._sqliteRawEpisodeManifest = new Map();
 
     if (this.storePath && fs.existsSync(this.storePath)) {
       this.state = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
+      if (!this.state.episode_history) this.state.episode_history = {};
     } else if (this.db) {
       this._hydrateFromSqlite();
     }
@@ -379,6 +383,9 @@ export class SeriesManager {
     try {
       const nextSeries = {};
       const nextEpisodes = {};
+      const nextEpisodeHistory = {};
+      const nextRawSeriesBible = new Map();
+      const nextRawEpisodeManifest = new Map();
 
       const canonRows = this.db.queryAll(
         'SELECT * FROM series_canon ORDER BY series_id ASC, canon_revision ASC',
@@ -395,6 +402,7 @@ export class SeriesManager {
             status: r.status || 'DRAFT',
             canon_revision: Number(r.canon_revision),
             optimistic_revision: Number(r.optimistic_revision || 1),
+            observation_revision: Number(bible.observation_revision || 0),
             canon_history: [],
             declared_state: bible.declared_state || {},
             observed_candidates: bible.observed_candidates || [],
@@ -411,6 +419,7 @@ export class SeriesManager {
         s.owner = bible.owner ?? s.owner;
         s.canon_revision = Math.max(s.canon_revision, Number(r.canon_revision));
         s.optimistic_revision = Math.max(s.optimistic_revision, Number(r.optimistic_revision || 1));
+        s.observation_revision = Number(bible.observation_revision ?? s.observation_revision ?? 0);
         s.status = r.status || s.status;
         s.declared_state = bible.declared_state || s.declared_state;
         s.observed_candidates = Array.isArray(bible.observed_candidates)
@@ -427,6 +436,7 @@ export class SeriesManager {
           approved_by: r.approved_by || null,
           created_at: r.created_at,
         });
+        nextRawSeriesBible.set(r.series_id, r.bible_json);
       }
 
       const epRows = this.db.queryAll(
@@ -437,8 +447,12 @@ export class SeriesManager {
         const ep = JSON.parse(er.manifest_json || '{}');
         ep.manifest_revision = Number(er.manifest_revision);
         ep.optimistic_revision = Number(ep.optimistic_revision ?? er.manifest_revision);
+        ep.observation_revision = Number(ep.observation_revision ?? 0);
         ep.status = er.status || ep.status;
+        if (!nextEpisodeHistory[er.episode_id]) nextEpisodeHistory[er.episode_id] = [];
+        nextEpisodeHistory[er.episode_id].push(structuredClone(ep));
         nextEpisodes[er.episode_id] = ep;
+        nextRawEpisodeManifest.set(er.episode_id, er.manifest_json);
         if (er.series_id && nextSeries[er.series_id]) {
           if (!nextSeries[er.series_id].episode_ids.includes(er.episode_id)) {
             nextSeries[er.series_id].episode_ids.push(er.episode_id);
@@ -448,6 +462,9 @@ export class SeriesManager {
 
       this.state.series = nextSeries;
       this.state.episodes = nextEpisodes;
+      this.state.episode_history = nextEpisodeHistory;
+      this._sqliteRawSeriesBible = nextRawSeriesBible;
+      this._sqliteRawEpisodeManifest = nextRawEpisodeManifest;
     } catch {
       // Non-fatal if tables are not yet initialized
     }
@@ -461,6 +478,7 @@ export class SeriesManager {
       canon: latest?.canon || {},
       declared_state: seriesRec.declared_state || {},
       observed_candidates: seriesRec.observed_candidates || [],
+      observation_revision: Number(seriesRec.observation_revision || 0),
       transitions: seriesRec.transitions || [],
     };
   }
@@ -468,8 +486,8 @@ export class SeriesManager {
   _insertSeriesToSqlite(seriesRec) {
     if (!this.db || !seriesRec) return { ok: true };
     const latest = seriesRec.canon_history[seriesRec.canon_history.length - 1];
-    const biblePayload = this._buildSeriesBiblePayload(seriesRec);
-    return this.db.tx([
+    const bibleJson = JSON.stringify(this._buildSeriesBiblePayload(seriesRec));
+    const txRes = this.db.tx([
       {
         mode: 'assert_sql',
         sql: `SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok FROM series_canon WHERE series_id = ?`,
@@ -487,7 +505,7 @@ export class SeriesManager {
           seriesRec.series_id,
           seriesRec.canon_revision,
           seriesRec.optimistic_revision,
-          JSON.stringify(biblePayload),
+          bibleJson,
           JSON.stringify(seriesRec.approved_state || {}),
           seriesRec.status || 'DRAFT',
           latest?.approved_by || null,
@@ -497,13 +515,18 @@ export class SeriesManager {
         fail_code: 'SERIES_ALREADY_EXISTS',
       },
     ]);
+    if (txRes.ok) {
+      this._sqliteRawSeriesBible.set(seriesRec.series_id, bibleJson);
+    }
+    return txRes;
   }
 
   _insertEpisodeToSqlite(ep) {
     if (!this.db || !ep) return { ok: true };
     const allowedStatuses = new Set(['DRAFT', 'IMPORTED_UNVERIFIED', 'LOCKED', 'RELEASED', 'SUPERSEDED']);
     const dbStatus = allowedStatuses.has(ep.status) ? ep.status : 'DRAFT';
-    return this.db.tx([
+    const manifestJson = JSON.stringify(ep);
+    const txRes = this.db.tx([
       {
         mode: 'assert_sql',
         sql: `SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok FROM episode_manifests WHERE episode_id = ?`,
@@ -524,20 +547,30 @@ export class SeriesManager {
           ep.canon_revision ?? ep.pinned_canon_revision ?? 1,
           dbStatus,
           ep.manifest_hash,
-          JSON.stringify(ep),
+          manifestJson,
           ep.created_at,
           ep.updated_at,
         ],
         fail_code: 'EPISODE_ALREADY_EXISTS',
       },
     ]);
+    if (txRes.ok) {
+      this._sqliteRawEpisodeManifest.set(ep.episode_id, manifestJson);
+    }
+    return txRes;
   }
 
+  /**
+   * D10 (Immutable Episode Revision History + Atomic SQLite CAS):
+   * Asserts MAX(manifest_revision) === expectedRevision & status !== 'RELEASED' inside BEGIN IMMEDIATE,
+   * then INSERTS a brand new revision row (episode_id, next_revision, ...) so rev 1 history is preserved immutably!
+   */
   _casUpdateEpisodeInSqlite(nextEp, expectedRevision) {
     if (!this.db || !nextEp) return { ok: true };
     const allowedStatuses = new Set(['DRAFT', 'IMPORTED_UNVERIFIED', 'LOCKED', 'RELEASED', 'SUPERSEDED']);
     const dbStatus = allowedStatuses.has(nextEp.status) ? nextEp.status : 'DRAFT';
-    return this.db.tx([
+    const manifestJson = JSON.stringify(nextEp);
+    const txRes = this.db.tx([
       {
         mode: 'assert_sql',
         sql: `SELECT CASE
@@ -565,31 +598,35 @@ export class SeriesManager {
       {
         mode: 'run_assert_changes',
         expected_changes: 1,
-        sql: `UPDATE episode_manifests
-          SET manifest_revision = ?, series_id = ?, pinned_canon_revision = ?, status = ?, manifest_hash = ?, manifest_json = ?, updated_at = ?
-          WHERE episode_id = ? AND manifest_revision = ?`,
+        sql: `INSERT INTO episode_manifests
+          (episode_id, manifest_revision, series_id, pinned_canon_revision, status, manifest_hash, manifest_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
+          nextEp.episode_id,
           nextEp.manifest_revision,
           nextEp.series_id,
           nextEp.canon_revision ?? nextEp.pinned_canon_revision ?? 1,
           dbStatus,
           nextEp.manifest_hash,
-          JSON.stringify(nextEp),
+          manifestJson,
+          nextEp.created_at || nextEp.updated_at,
           nextEp.updated_at,
-          nextEp.episode_id,
-          expectedRevision,
         ],
         fail_code: 'REVISION_CONFLICT',
         fail_message: `Concurrent modification on episode ${nextEp.episode_id}`,
       },
     ]);
+    if (txRes.ok) {
+      this._sqliteRawEpisodeManifest.set(nextEp.episode_id, manifestJson);
+    }
+    return txRes;
   }
 
   _casUpdateSeriesCanonInSqlite(nextSeries, expectedCanonRevision, expectedOptimisticRevision) {
     if (!this.db || !nextSeries) return { ok: true };
     const latest = nextSeries.canon_history[nextSeries.canon_history.length - 1];
-    const biblePayload = this._buildSeriesBiblePayload(nextSeries);
-    return this.db.tx([
+    const bibleJson = JSON.stringify(this._buildSeriesBiblePayload(nextSeries));
+    const txRes = this.db.tx([
       {
         mode: 'assert_sql',
         sql: `SELECT CASE
@@ -626,7 +663,7 @@ export class SeriesManager {
           nextSeries.series_id,
           nextSeries.canon_revision,
           nextSeries.optimistic_revision,
-          JSON.stringify(biblePayload),
+          bibleJson,
           JSON.stringify(nextSeries.approved_state || {}),
           nextSeries.status || 'DRAFT',
           latest?.approved_by || null,
@@ -636,12 +673,16 @@ export class SeriesManager {
         fail_code: 'REVISION_CONFLICT',
       },
     ]);
+    if (txRes.ok) {
+      this._sqliteRawSeriesBible.set(nextSeries.series_id, bibleJson);
+    }
+    return txRes;
   }
 
   _casPromoteSeriesInSqlite(nextSeries, expectedCanonRevision, expectedOptimisticRevision) {
     if (!this.db || !nextSeries) return { ok: true };
-    const biblePayload = this._buildSeriesBiblePayload(nextSeries);
-    return this.db.tx([
+    const bibleJson = JSON.stringify(this._buildSeriesBiblePayload(nextSeries));
+    const txRes = this.db.tx([
       {
         mode: 'assert_sql',
         sql: `SELECT CASE
@@ -671,7 +712,7 @@ export class SeriesManager {
           WHERE series_id = ? AND canon_revision = ? AND optimistic_revision = ?`,
         params: [
           nextSeries.optimistic_revision,
-          JSON.stringify(biblePayload),
+          bibleJson,
           JSON.stringify(nextSeries.approved_state || {}),
           nextSeries.status || 'DRAFT',
           nextSeries.updated_at,
@@ -682,43 +723,155 @@ export class SeriesManager {
         fail_code: 'REVISION_CONFLICT',
       },
     ]);
+    if (txRes.ok) {
+      this._sqliteRawSeriesBible.set(nextSeries.series_id, bibleJson);
+    }
+    return txRes;
+  }
+
+  /**
+   * D10 (Atomic Observation CAS in ONE SINGLE BEGIN IMMEDIATE Transaction):
+   * Atomically asserts BOTH series_canon (canon_revision, optimistic_revision, bible_json)
+   * AND episode_manifests (MAX(manifest_revision), status != 'RELEASED', manifest_json)
+   * and updates BOTH tables in the same SQLite transaction with run_assert_changes!
+   * Prevents lost updates AND prevents episode/series state divergence under 2-process concurrency!
+   */
+  _casRecordObservationInSqlite({
+    nextSeries,
+    expectedCanonRevision,
+    expectedSeriesOptimisticRevision,
+    expectedSeriesBibleJson,
+    nextEp = null,
+    expectedEpisodeRevision = null,
+    expectedEpisodeManifestJson = null,
+  }) {
+    if (!this.db || !nextSeries) return { ok: true };
+    const nextBibleJson = JSON.stringify(this._buildSeriesBiblePayload(nextSeries));
+    const nextManifestJson = nextEp ? JSON.stringify(nextEp) : null;
+
+    const ops = [
+      {
+        mode: 'assert_sql',
+        sql: `SELECT CASE
+            WHEN COUNT(*) = 1
+              AND (SELECT MAX(canon_revision) FROM series_canon WHERE series_id = ?) = ?
+              AND (SELECT MAX(optimistic_revision) FROM series_canon WHERE series_id = ?) = ?
+            THEN 1 ELSE 0
+          END AS ok,
+          (SELECT MAX(canon_revision) FROM series_canon WHERE series_id = ?) AS actual_canon_revision,
+          (SELECT MAX(optimistic_revision) FROM series_canon WHERE series_id = ?) AS actual_series_revision
+          FROM series_canon
+          WHERE series_id = ? AND canon_revision = ? AND optimistic_revision = ? AND bible_json = ?`,
+        params: [
+          nextSeries.series_id,
+          expectedCanonRevision,
+          nextSeries.series_id,
+          expectedSeriesOptimisticRevision,
+          nextSeries.series_id,
+          nextSeries.series_id,
+          nextSeries.series_id,
+          expectedCanonRevision,
+          expectedSeriesOptimisticRevision,
+          expectedSeriesBibleJson,
+        ],
+        fail_code: 'REVISION_CONFLICT',
+        fail_message: `Atomic observation CAS conflict on series ${nextSeries.series_id} at canon_revision ${expectedCanonRevision}`,
+      },
+    ];
+
+    if (nextEp) {
+      ops.push({
+        mode: 'assert_sql',
+        sql: `SELECT CASE
+            WHEN COUNT(*) = 1
+              AND (SELECT MAX(manifest_revision) FROM episode_manifests WHERE episode_id = ?) = ?
+              AND (SELECT status FROM episode_manifests WHERE episode_id = ? ORDER BY manifest_revision DESC LIMIT 1) != 'RELEASED'
+            THEN 1 ELSE 0
+          END AS ok,
+          (SELECT MAX(manifest_revision) FROM episode_manifests WHERE episode_id = ?) AS actual_episode_revision,
+          (SELECT status FROM episode_manifests WHERE episode_id = ? ORDER BY manifest_revision DESC LIMIT 1) AS actual_episode_status
+          FROM episode_manifests
+          WHERE episode_id = ? AND manifest_revision = ? AND manifest_json = ?`,
+        params: [
+          nextEp.episode_id,
+          expectedEpisodeRevision,
+          nextEp.episode_id,
+          nextEp.episode_id,
+          nextEp.episode_id,
+          nextEp.episode_id,
+          expectedEpisodeRevision,
+          expectedEpisodeManifestJson,
+        ],
+        fail_code: 'REVISION_CONFLICT',
+        fail_message: `Atomic observation CAS conflict on episode ${nextEp.episode_id} at manifest_revision ${expectedEpisodeRevision}`,
+      });
+      ops.push({
+        mode: 'run_assert_changes',
+        expected_changes: 1,
+        sql: `UPDATE episode_manifests
+          SET manifest_json = ?, updated_at = ?
+          WHERE episode_id = ? AND manifest_revision = ? AND manifest_json = ?`,
+        params: [
+          nextManifestJson,
+          nextEp.updated_at,
+          nextEp.episode_id,
+          expectedEpisodeRevision,
+          expectedEpisodeManifestJson,
+        ],
+        fail_code: 'REVISION_CONFLICT',
+        fail_message: `Concurrent observation modification on episode ${nextEp.episode_id}`,
+      });
+    }
+
+    ops.push({
+      mode: 'run_assert_changes',
+      expected_changes: 1,
+      sql: `UPDATE series_canon
+        SET bible_json = ?, updated_at = ?
+        WHERE series_id = ? AND canon_revision = ? AND optimistic_revision = ? AND bible_json = ?`,
+      params: [
+        nextBibleJson,
+        nextSeries.updated_at,
+        nextSeries.series_id,
+        expectedCanonRevision,
+        expectedSeriesOptimisticRevision,
+        expectedSeriesBibleJson,
+      ],
+      fail_code: 'REVISION_CONFLICT',
+      fail_message: `Concurrent observation modification on series ${nextSeries.series_id}`,
+    });
+
+    const txRes = this.db.tx(ops);
+    if (txRes.ok) {
+      this._sqliteRawSeriesBible.set(nextSeries.series_id, nextBibleJson);
+      if (nextEp) {
+        this._sqliteRawEpisodeManifest.set(nextEp.episode_id, nextManifestJson);
+      }
+    }
+    return txRes;
   }
 
   _updateSeriesMetadataInSqlite(seriesRec) {
     if (!this.db || !seriesRec) return { ok: true };
-    const biblePayload = this._buildSeriesBiblePayload(seriesRec);
-    return this.db.tx([
+    const bibleJson = JSON.stringify(this._buildSeriesBiblePayload(seriesRec));
+    const txRes = this.db.tx([
       {
         mode: 'run',
         sql: `UPDATE series_canon
           SET bible_json = ?, updated_at = ?
           WHERE series_id = ? AND canon_revision = ?`,
         params: [
-          JSON.stringify(biblePayload),
+          bibleJson,
           seriesRec.updated_at,
           seriesRec.series_id,
           seriesRec.canon_revision,
         ],
       },
     ]);
-  }
-
-  _updateEpisodeMetadataInSqlite(ep) {
-    if (!this.db || !ep) return { ok: true };
-    return this.db.tx([
-      {
-        mode: 'run',
-        sql: `UPDATE episode_manifests
-          SET manifest_json = ?, updated_at = ?
-          WHERE episode_id = ? AND manifest_revision = ?`,
-        params: [
-          JSON.stringify(ep),
-          ep.updated_at,
-          ep.episode_id,
-          ep.manifest_revision,
-        ],
-      },
-    ]);
+    if (txRes.ok) {
+      this._sqliteRawSeriesBible.set(seriesRec.series_id, bibleJson);
+    }
+    return txRes;
   }
 
   _persist() {
@@ -760,6 +913,7 @@ export class SeriesManager {
       status: ['DRAFT', 'LOCKED', 'RELEASED', 'SUPERSEDED'].includes(status) ? status : 'DRAFT',
       canon_revision: 1,
       optimistic_revision: 1,
+      observation_revision: 0,
       canon_history: [
         {
           canon_revision: 1,
@@ -875,6 +1029,7 @@ export class SeriesManager {
       status: safeStatus,
       optimistic_revision: 1,
       manifest_revision: 1,
+      observation_revision: 0,
       canon_revision: canonEntry.canon_revision,
       pinned_canon_revision: canonEntry.canon_revision,
       pinned_canon_hash: canonEntry.canon_hash,
@@ -925,6 +1080,8 @@ export class SeriesManager {
       }
     }
     this.state.episodes[episode_id] = ep;
+    if (!this.state.episode_history) this.state.episode_history = {};
+    this.state.episode_history[episode_id] = [structuredClone(ep)];
     series.episode_ids.push(episode_id);
     series.updated_at = nowIso;
     this._updateSeriesMetadataInSqlite(series);
@@ -933,8 +1090,46 @@ export class SeriesManager {
   }
 
   getEpisode(episode_id) {
+    if (this.db) {
+      const latestRow = this.db.queryOne(
+        'SELECT * FROM episode_manifests WHERE episode_id = ? ORDER BY manifest_revision DESC LIMIT 1',
+        [episode_id]
+      );
+      if (latestRow) {
+        const ep = JSON.parse(latestRow.manifest_json || '{}');
+        ep.manifest_revision = Number(latestRow.manifest_revision);
+        ep.optimistic_revision = Number(ep.optimistic_revision ?? latestRow.manifest_revision);
+        ep.observation_revision = Number(ep.observation_revision ?? 0);
+        ep.status = latestRow.status || ep.status;
+        return ep;
+      }
+      return null;
+    }
     const ep = this.state.episodes[episode_id];
     return ep ? structuredClone(ep) : null;
+  }
+
+  /**
+   * Return full immutable revision history for an episode (D10), ordered by manifest_revision ASC.
+   */
+  getEpisodeHistory(episode_id) {
+    if (this.db) {
+      const rows = this.db.queryAll(
+        'SELECT * FROM episode_manifests WHERE episode_id = ? ORDER BY manifest_revision ASC',
+        [episode_id]
+      );
+      return rows.map((er) => {
+        const ep = JSON.parse(er.manifest_json || '{}');
+        ep.manifest_revision = Number(er.manifest_revision);
+        ep.optimistic_revision = Number(ep.optimistic_revision ?? er.manifest_revision);
+        ep.status = er.status || ep.status;
+        return ep;
+      });
+    }
+    const hist = this.state.episode_history?.[episode_id];
+    if (Array.isArray(hist)) return structuredClone(hist);
+    const ep = this.state.episodes[episode_id];
+    return ep ? [structuredClone(ep)] : [];
   }
 
   /**
@@ -1001,7 +1196,11 @@ export class SeriesManager {
 
   /**
    * Record an observed candidate from QC (e.g. costume color drift).
-   * STRICT RULE (SERIES-02): NEVER auto-mutates approved_state or canon!
+   * STRICT RULE (SERIES-02, D10):
+   * - NEVER auto-mutates approved_state or canon!
+   * - Executes episode + series updates inside ONE SINGLE ATOMIC SQLite BEGIN IMMEDIATE CAS transaction!
+   * - Updates in-memory state ONLY AFTER SQLite commit succeeds; on CAS failure, re-hydrates from SQLite
+   *   and returns { ok: false, code: 'REVISION_CONFLICT', ... } (zero lost updates, zero episode/series split!).
    */
   recordObservedCandidate({
     series_id,
@@ -1013,9 +1212,77 @@ export class SeriesManager {
     evidence_ref = null,
     detector_id = 'unknown_detector',
     confidence = null,
+    expected_series_revision = null,
+    expected_episode_revision = null,
+    expected_observation_revision = null,
   }) {
+    if (this.db && (!this.state.series[series_id] || (episode_id && !this.state.episodes[episode_id]))) {
+      this._hydrateFromSqlite();
+    }
     const series = this.state.series[series_id];
     if (!series) return { ok: false, code: 'SERIES_NOT_FOUND', series_id };
+
+    const ep = episode_id ? this.state.episodes[episode_id] : null;
+    if (episode_id && !ep) {
+      return { ok: false, code: 'EPISODE_NOT_FOUND', episode_id };
+    }
+    if (ep && ep.status === 'RELEASED') {
+      return {
+        ok: false,
+        code: 'RELEASED_EPISODE_IMMUTABLE',
+        episode_id,
+        status: 'RELEASED',
+        message: `Episode ${episode_id} is RELEASED and immutable`,
+      };
+    }
+
+    if (
+      expected_series_revision !== null &&
+      expected_series_revision !== undefined &&
+      expected_series_revision !== series.optimistic_revision
+    ) {
+      return {
+        ok: false,
+        code: 'REVISION_CONFLICT',
+        series_id,
+        episode_id,
+        expected_series_revision,
+        actual_series_revision: series.optimistic_revision,
+        message: `Series optimistic revision conflict on ${series_id}: expected ${expected_series_revision}, actual ${series.optimistic_revision}`,
+      };
+    }
+    if (
+      ep &&
+      expected_episode_revision !== null &&
+      expected_episode_revision !== undefined &&
+      expected_episode_revision !== ep.manifest_revision
+    ) {
+      return {
+        ok: false,
+        code: 'REVISION_CONFLICT',
+        series_id,
+        episode_id,
+        expected_episode_revision,
+        actual_episode_revision: ep.manifest_revision,
+        message: `Episode revision conflict on ${episode_id}: expected ${expected_episode_revision}, actual ${ep.manifest_revision}`,
+      };
+    }
+    if (
+      expected_observation_revision !== null &&
+      expected_observation_revision !== undefined &&
+      expected_observation_revision !== Number(series.observation_revision || 0)
+    ) {
+      return {
+        ok: false,
+        code: 'REVISION_CONFLICT',
+        series_id,
+        episode_id,
+        expected_observation_revision,
+        actual_observation_revision: Number(series.observation_revision || 0),
+        message: `Observation revision conflict on ${series_id}: expected ${expected_observation_revision}, actual ${Number(series.observation_revision || 0)}`,
+      };
+    }
+
     const nowIso = new Date().toISOString();
     const candidate = {
       candidate_id: `obs_${crypto.randomUUID().slice(0, 12)}`,
@@ -1034,24 +1301,88 @@ export class SeriesManager {
       observed_at: nowIso,
       recorded_at: nowIso,
     };
+
+    const nextSeries = structuredClone(series);
+    nextSeries.observed_candidates.push(candidate);
+    nextSeries.observation_revision = Number(nextSeries.observation_revision || 0) + 1;
+    nextSeries.updated_at = nowIso;
+
+    let nextEp = null;
+    if (ep) {
+      nextEp = structuredClone(ep);
+      nextEp.observed_candidates.push(structuredClone(candidate));
+      nextEp.observation_revision = Number(nextEp.observation_revision || 0) + 1;
+      nextEp.updated_at = nowIso;
+    }
+
     if (this.db) {
-      this._hydrateFromSqlite();
+      const expectedSeriesBibleJson =
+        this._sqliteRawSeriesBible.get(series_id) ??
+        JSON.stringify(this._buildSeriesBiblePayload(series));
+      const expectedEpisodeManifestJson = nextEp
+        ? (this._sqliteRawEpisodeManifest.get(episode_id) ?? JSON.stringify(ep))
+        : null;
+
+      const casRes = this._casRecordObservationInSqlite({
+        nextSeries,
+        expectedCanonRevision: series.canon_revision,
+        expectedSeriesOptimisticRevision: series.optimistic_revision,
+        expectedSeriesBibleJson,
+        nextEp,
+        expectedEpisodeRevision: ep ? ep.manifest_revision : null,
+        expectedEpisodeManifestJson,
+      });
+      if (!casRes.ok) {
+        this._hydrateFromSqlite();
+        const reloadedEp = episode_id ? this.state.episodes[episode_id] : null;
+        const reloadedSeries = this.state.series[series_id] || null;
+        if (
+          casRes.details?.actual_episode_status === 'RELEASED' ||
+          reloadedEp?.status === 'RELEASED'
+        ) {
+          return {
+            ok: false,
+            code: 'RELEASED_EPISODE_IMMUTABLE',
+            series_id,
+            episode_id,
+            status: 'RELEASED',
+            message: `Episode ${episode_id} is RELEASED and immutable`,
+          };
+        }
+        return {
+          ok: false,
+          code: 'REVISION_CONFLICT',
+          series_id,
+          episode_id,
+          expected_canon_revision: series.canon_revision,
+          actual_canon_revision: Number(casRes.details?.actual_canon_revision ?? reloadedSeries?.canon_revision),
+          expected_series_revision: series.optimistic_revision,
+          actual_series_revision: Number(casRes.details?.actual_series_revision ?? reloadedSeries?.optimistic_revision),
+          expected_episode_revision: ep ? ep.manifest_revision : null,
+          actual_episode_revision: ep ? Number(casRes.details?.actual_episode_revision ?? reloadedEp?.manifest_revision) : null,
+          expected_observation_revision: Number(series.observation_revision || 0),
+          actual_observation_revision: Number(reloadedSeries?.observation_revision || 0),
+          message: `Atomic SQLite CAS conflict recording observation on series ${series_id}${episode_id ? ` / episode ${episode_id}` : ''}`,
+        };
+      }
     }
-    const freshSeries = this.state.series[series_id];
-    if (!freshSeries) return { ok: false, code: 'SERIES_NOT_FOUND', series_id };
-    freshSeries.observed_candidates.push(candidate);
-    freshSeries.updated_at = nowIso;
-    if (episode_id && this.state.episodes[episode_id]) {
-      this.state.episodes[episode_id].observed_candidates.push(structuredClone(candidate));
-      this.state.episodes[episode_id].updated_at = nowIso;
-      this._updateEpisodeMetadataInSqlite(this.state.episodes[episode_id]);
+
+    // Update in-memory state ONLY AFTER SQLite commit succeeds!
+    this.state.series[series_id] = nextSeries;
+    if (nextEp) {
+      this.state.episodes[episode_id] = nextEp;
+      if (Array.isArray(this.state.episode_history?.[episode_id]) && this.state.episode_history[episode_id].length > 0) {
+        this.state.episode_history[episode_id][this.state.episode_history[episode_id].length - 1] = structuredClone(nextEp);
+      }
     }
-    this._updateSeriesMetadataInSqlite(freshSeries);
     this._persist();
     return {
       ok: true,
       candidate: structuredClone(candidate),
       approved_state_mutated: false,
+      observation_revision: nextSeries.observation_revision,
+      series_canon_revision: nextSeries.canon_revision,
+      episode_manifest_revision: nextEp ? nextEp.manifest_revision : null,
     };
   }
 
@@ -1395,6 +1726,11 @@ export class SeriesManager {
     }
 
     this.state.episodes[episode_id] = nextEp;
+    if (!this.state.episode_history) this.state.episode_history = {};
+    if (!Array.isArray(this.state.episode_history[episode_id])) {
+      this.state.episode_history[episode_id] = [structuredClone(ep)];
+    }
+    this.state.episode_history[episode_id].push(structuredClone(nextEp));
     this.state.audit_log.push({
       event: 'EPISODE_UPDATED',
       episode_id,

@@ -1,0 +1,841 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://1studio.local/film-core/contracts/adaptation-v1.schema.json",
+  "title": "1STUDIO Film-Core V3.2 Novel-to-Film Adaptation Contracts (v1)",
+  "description": "Offline deterministic contracts for SourceWork ingestion, StoryGraph extraction with character-vs-audience KnowledgeFact separation, CLOSE/BALANCED/FREE AdaptationBrief planning, Fountain ScreenplayPack + ShotPlan compilation, and SHA-256 SourceRebaseImpact diagnostics.",
+  "version": "1.0.0",
+  "oneOf": [
+    { "$ref": "#/$defs/SourceWorkBundle" },
+    { "$ref": "#/$defs/StoryGraph" },
+    { "$ref": "#/$defs/AdaptationBrief" },
+    { "$ref": "#/$defs/ScreenplayPack" },
+    { "$ref": "#/$defs/SourceRebaseImpact" }
+  ],
+  "$defs": {
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "IsoDateTime": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "RightsStatus": {
+      "type": "string",
+      "enum": ["APPROVED_ORIGINAL", "APPROVED_LICENSED", "PUBLIC_DOMAIN", "UNKNOWN", "REVOKED"]
+    },
+    "FidelityMode": {
+      "type": "string",
+      "enum": ["CLOSE", "BALANCED", "FREE"]
+    },
+    "AdaptationAction": {
+      "type": "string",
+      "enum": ["KEEP", "COMPRESS", "MERGE", "CUT", "REORDER", "ADD_BRIDGE"]
+    },
+    "DecisionApprovalStatus": {
+      "type": "string",
+      "enum": ["DRAFT", "PENDING_REVIEW", "APPROVED", "REJECTED"]
+    },
+    "SourceWork": {
+      "type": "object",
+      "required": [
+        "source_work_id",
+        "title",
+        "author",
+        "language",
+        "format",
+        "rights_status",
+        "created_at"
+      ],
+      "properties": {
+        "source_work_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "author": { "type": "string", "minLength": 1 },
+        "language": { "type": "string", "minLength": 2 },
+        "format": { "type": "string", "enum": ["txt", "md", "json"] },
+        "rights_status": { "$ref": "#/$defs/RightsStatus" },
+        "rights_evidence": { "type": ["string", "null"] },
+        "source_locator": { "type": ["string", "null"] },
+        "created_at": { "$ref": "#/$defs/IsoDateTime" }
+      }
+    },
+    "SourceRevision": {
+      "type": "object",
+      "required": [
+        "revision_id",
+        "source_work_id",
+        "revision_number",
+        "content_sha256",
+        "normalized_byte_size",
+        "char_count",
+        "chapter_count",
+        "span_count",
+        "created_at"
+      ],
+      "properties": {
+        "revision_id": { "type": "string", "minLength": 1 },
+        "source_work_id": { "type": "string", "minLength": 1 },
+        "revision_number": { "type": "integer", "minimum": 1 },
+        "content_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "normalized_byte_size": { "type": "integer", "minimum": 1 },
+        "char_count": { "type": "integer", "minimum": 1 },
+        "chapter_count": { "type": "integer", "minimum": 1 },
+        "span_count": { "type": "integer", "minimum": 1 },
+        "created_at": { "$ref": "#/$defs/IsoDateTime" }
+      }
+    },
+    "SourceSpan": {
+      "type": "object",
+      "required": [
+        "span_id",
+        "chapter_index",
+        "chapter_title",
+        "paragraph_index",
+        "char_start",
+        "char_end",
+        "text",
+        "text_sha256"
+      ],
+      "properties": {
+        "span_id": { "type": "string", "minLength": 1 },
+        "chapter_index": { "type": "integer", "minimum": 1 },
+        "chapter_title": { "type": "string", "minLength": 1 },
+        "paragraph_index": { "type": "integer", "minimum": 1 },
+        "char_start": { "type": "integer", "minimum": 0 },
+        "char_end": { "type": "integer", "minimum": 0 },
+        "text": { "type": "string", "minLength": 1 },
+        "text_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "SourceWorkBundle": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "contract_type",
+        "source_work",
+        "source_revision",
+        "source_spans"
+      ],
+      "properties": {
+        "schema_version": { "type": "string", "minLength": 1 },
+        "contract_type": { "type": "string", "enum": ["source_work"] },
+        "ok": { "type": "boolean" },
+        "verdict": { "type": "string", "enum": ["PASS", "FAIL", "REVIEW", "BLOCKED"] },
+        "exit_code": { "type": "integer", "minimum": 0 },
+        "source_work": { "$ref": "#/$defs/SourceWork" },
+        "source_revision": { "$ref": "#/$defs/SourceRevision" },
+        "source_spans": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/SourceSpan" }
+        }
+      }
+    },
+    "StoryCharacter": {
+      "type": "object",
+      "required": [
+        "character_id",
+        "canonical_name",
+        "aliases",
+        "role",
+        "first_appearance_span_id",
+        "mention_span_ids"
+      ],
+      "properties": {
+        "character_id": { "type": "string", "minLength": 1 },
+        "canonical_name": { "type": "string", "minLength": 1 },
+        "aliases": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "role": {
+          "type": "string",
+          "enum": ["protagonist", "supporting", "antagonist", "mentioned"]
+        },
+        "first_appearance_span_id": { "type": ["string", "null"] },
+        "mention_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "StoryAssertion": {
+      "type": "object",
+      "required": [
+        "assertion_id",
+        "assertion_type",
+        "subject_character_id",
+        "summary",
+        "source_span_id",
+        "story_time_order"
+      ],
+      "properties": {
+        "assertion_id": { "type": "string", "minLength": 1 },
+        "assertion_type": {
+          "type": "string",
+          "enum": ["dialogue", "action", "state", "setting", "revelation"]
+        },
+        "subject_character_id": { "type": ["string", "null"] },
+        "speaker_name": { "type": ["string", "null"] },
+        "dialogue_text": { "type": ["string", "null"] },
+        "summary": { "type": "string", "minLength": 1 },
+        "source_span_id": { "type": "string", "minLength": 1 },
+        "story_time_order": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "StoryEvent": {
+      "type": "object",
+      "required": [
+        "event_id",
+        "title",
+        "summary",
+        "story_time_order",
+        "chapter_index",
+        "location",
+        "character_ids",
+        "source_span_ids",
+        "mandatory_beat",
+        "beat_weight"
+      ],
+      "properties": {
+        "event_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string", "minLength": 1 },
+        "story_time_order": { "type": "integer", "minimum": 1 },
+        "chapter_index": { "type": "integer", "minimum": 1 },
+        "location": { "type": ["string", "null"] },
+        "time_of_day": { "type": "string", "enum": ["DAY", "NIGHT", "DAWN", "DUSK"] },
+        "character_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "source_span_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "mandatory_beat": { "type": "boolean" },
+        "beat_weight": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "CharacterKnowledgeState": {
+      "type": "object",
+      "required": [
+        "character_id",
+        "knows",
+        "learned_at_story_time_order",
+        "source_span_id"
+      ],
+      "properties": {
+        "character_id": { "type": "string", "minLength": 1 },
+        "knows": { "type": "boolean" },
+        "learned_at_story_time_order": { "type": ["integer", "null"], "minimum": 1 },
+        "source_span_id": { "type": ["string", "null"] }
+      }
+    },
+    "AudienceKnowledgeState": {
+      "type": "object",
+      "required": [
+        "revealed_at_screen_order",
+        "disclosure_mode",
+        "reveal_event_id"
+      ],
+      "properties": {
+        "revealed_at_screen_order": { "type": ["integer", "null"], "minimum": 1 },
+        "disclosure_mode": {
+          "type": "string",
+          "enum": ["dramatic_irony", "synced", "mystery_withheld", "flashback_reveal"]
+        },
+        "reveal_event_id": { "type": ["string", "null"] }
+      }
+    },
+    "KnowledgeFact": {
+      "type": "object",
+      "required": [
+        "fact_id",
+        "fact_summary",
+        "source_span_id",
+        "story_time_order",
+        "character_knowledge_at_story_time",
+        "audience_knowledge_at_screen_order"
+      ],
+      "properties": {
+        "fact_id": { "type": "string", "minLength": 1 },
+        "fact_summary": { "type": "string", "minLength": 1 },
+        "source_span_id": { "type": "string", "minLength": 1 },
+        "story_time_order": { "type": "integer", "minimum": 1 },
+        "character_knowledge_at_story_time": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CharacterKnowledgeState" }
+        },
+        "audience_knowledge_at_screen_order": { "$ref": "#/$defs/AudienceKnowledgeState" }
+      }
+    },
+    "SpanDigestEntry": {
+      "type": "object",
+      "required": ["span_id", "text_sha256"],
+      "properties": {
+        "span_id": { "type": "string", "minLength": 1 },
+        "text_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "StoryGraph": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "contract_type",
+        "story_graph_id",
+        "source_work_id",
+        "source_revision_id",
+        "source_content_sha256",
+        "characters",
+        "assertions",
+        "events",
+        "knowledge_facts",
+        "covered_span_ids",
+        "uncovered_span_ids",
+        "source_coverage_pct",
+        "span_digests",
+        "graph_hash"
+      ],
+      "properties": {
+        "schema_version": { "type": "string", "minLength": 1 },
+        "contract_type": { "type": "string", "enum": ["story_graph"] },
+        "ok": { "type": "boolean" },
+        "verdict": { "type": "string", "enum": ["PASS", "FAIL", "REVIEW", "BLOCKED"] },
+        "exit_code": { "type": "integer", "minimum": 0 },
+        "story_graph_id": { "type": "string", "minLength": 1 },
+        "source_work_id": { "type": "string", "minLength": 1 },
+        "source_revision_id": { "type": "string", "minLength": 1 },
+        "source_content_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "characters": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/StoryCharacter" }
+        },
+        "assertions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/StoryAssertion" }
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/StoryEvent" }
+        },
+        "knowledge_facts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/KnowledgeFact" }
+        },
+        "covered_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "uncovered_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "source_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "span_digests": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/SpanDigestEntry" }
+        },
+        "graph_hash": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "AdaptationDecision": {
+      "type": "object",
+      "required": [
+        "decision_id",
+        "action",
+        "source_span_ids",
+        "rationale",
+        "approval_status"
+      ],
+      "properties": {
+        "decision_id": { "type": "string", "minLength": 1 },
+        "action": { "$ref": "#/$defs/AdaptationAction" },
+        "source_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "target_event_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "rationale": { "type": "string", "minLength": 1 },
+        "approval_status": { "$ref": "#/$defs/DecisionApprovalStatus" },
+        "approved_by": { "type": ["string", "null"] }
+      }
+    },
+    "ActBreak": {
+      "type": "object",
+      "required": ["act_id", "title", "event_ids"],
+      "properties": {
+        "act_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "event_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "EpisodePlan": {
+      "type": "object",
+      "required": [
+        "episode_number",
+        "episode_id",
+        "title",
+        "target_duration_sec",
+        "event_ids",
+        "screen_order_event_ids",
+        "source_span_ids",
+        "mandatory_event_ids",
+        "estimated_shot_count",
+        "act_breaks"
+      ],
+      "properties": {
+        "episode_number": { "type": "integer", "minimum": 1 },
+        "episode_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "target_duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "event_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "screen_order_event_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "source_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "mandatory_event_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "estimated_shot_count": { "type": "integer", "minimum": 1 },
+        "act_breaks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ActBreak" }
+        }
+      }
+    },
+    "SeasonPlan": {
+      "type": "object",
+      "required": [
+        "season_plan_id",
+        "source_work_id",
+        "source_revision_id",
+        "fidelity_mode",
+        "target_episodes",
+        "target_episode_duration_sec",
+        "episodes"
+      ],
+      "properties": {
+        "season_plan_id": { "type": "string", "minLength": 1 },
+        "source_work_id": { "type": "string", "minLength": 1 },
+        "source_revision_id": { "type": "string", "minLength": 1 },
+        "fidelity_mode": { "$ref": "#/$defs/FidelityMode" },
+        "target_episodes": { "type": "integer", "minimum": 1 },
+        "target_episode_duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "episodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/EpisodePlan" }
+        }
+      }
+    },
+    "FidelityAudit": {
+      "type": "object",
+      "required": ["ok", "blocked_reasons", "unapproved_mandatory_cuts"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "blocked_reasons": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "unapproved_mandatory_cuts": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "AdaptationBrief": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "contract_type",
+        "adaptation_brief_id",
+        "source_work_id",
+        "source_revision_id",
+        "story_graph_id",
+        "story_graph_hash",
+        "fidelity_mode",
+        "target_episodes",
+        "target_episode_duration_sec",
+        "decisions",
+        "season_plan",
+        "episode_plans",
+        "fidelity_audit",
+        "brief_hash"
+      ],
+      "properties": {
+        "schema_version": { "type": "string", "minLength": 1 },
+        "contract_type": { "type": "string", "enum": ["adaptation_brief"] },
+        "ok": { "type": "boolean" },
+        "verdict": { "type": "string", "enum": ["PASS", "FAIL", "REVIEW", "BLOCKED"] },
+        "exit_code": { "type": "integer", "minimum": 0 },
+        "adaptation_brief_id": { "type": "string", "minLength": 1 },
+        "source_work_id": { "type": "string", "minLength": 1 },
+        "source_revision_id": { "type": "string", "minLength": 1 },
+        "story_graph_id": { "type": "string", "minLength": 1 },
+        "story_graph_hash": { "$ref": "#/$defs/Sha256Hex" },
+        "fidelity_mode": { "$ref": "#/$defs/FidelityMode" },
+        "target_episodes": { "type": "integer", "minimum": 1 },
+        "target_episode_duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "decisions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AdaptationDecision" }
+        },
+        "season_plan": { "$ref": "#/$defs/SeasonPlan" },
+        "episode_plans": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/EpisodePlan" }
+        },
+        "fidelity_audit": { "$ref": "#/$defs/FidelityAudit" },
+        "brief_hash": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "DialogueLine": {
+      "type": "object",
+      "required": ["speaker", "line", "source_span_id"],
+      "properties": {
+        "speaker": { "type": "string", "minLength": 1 },
+        "line": { "type": "string", "minLength": 1 },
+        "source_span_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ScenePlan": {
+      "type": "object",
+      "required": [
+        "scene_id",
+        "scene_number",
+        "episode_id",
+        "act_id",
+        "slugline",
+        "location",
+        "time_of_day",
+        "screen_order",
+        "story_time_order",
+        "event_ids",
+        "source_span_ids",
+        "character_ids",
+        "dialogue_lines",
+        "action_summary",
+        "estimated_duration_sec"
+      ],
+      "properties": {
+        "scene_id": { "type": "string", "minLength": 1 },
+        "scene_number": { "type": "integer", "minimum": 1 },
+        "episode_id": { "type": "string", "minLength": 1 },
+        "act_id": { "type": "string", "minLength": 1 },
+        "slugline": { "type": "string", "minLength": 1 },
+        "location": { "type": "string", "minLength": 1 },
+        "time_of_day": { "type": "string", "enum": ["DAY", "NIGHT", "DAWN", "DUSK"] },
+        "screen_order": { "type": "integer", "minimum": 1 },
+        "story_time_order": { "type": "integer", "minimum": 1 },
+        "event_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "source_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "character_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "dialogue_lines": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DialogueLine" }
+        },
+        "action_summary": { "type": "string", "minLength": 1 },
+        "estimated_duration_sec": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "ShotPlan": {
+      "type": "object",
+      "required": [
+        "shot_id",
+        "scene_id",
+        "edit_order",
+        "story_order",
+        "fps_num",
+        "fps_den",
+        "source_in_frames",
+        "source_out_frames",
+        "duration_frames",
+        "duration_sec",
+        "dialogue_required",
+        "audio_policy",
+        "expected_speakers",
+        "expected_dialogue",
+        "expected_character_ids",
+        "visual_prompt_seed",
+        "source_span_ids",
+        "event_ids",
+        "status"
+      ],
+      "properties": {
+        "shot_id": { "type": "string", "minLength": 1 },
+        "scene_id": { "type": "string", "minLength": 1 },
+        "edit_order": { "type": "integer", "minimum": 1 },
+        "story_order": { "type": "integer", "minimum": 1 },
+        "fps_num": { "type": "integer", "minimum": 1 },
+        "fps_den": { "type": "integer", "minimum": 1 },
+        "source_in_frames": { "type": "integer", "minimum": 0 },
+        "source_out_frames": { "type": "integer", "minimum": 1 },
+        "duration_frames": { "type": "integer", "minimum": 1 },
+        "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "dialogue_required": { "type": "boolean" },
+        "audio_policy": {
+          "type": "string",
+          "enum": ["dialogue", "ambience_only", "music_only", "silent_intentional"]
+        },
+        "expected_speakers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "expected_dialogue": { "type": ["string", "null"] },
+        "expected_character_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "visual_prompt_seed": { "type": "string", "minLength": 1 },
+        "source_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "event_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "status": { "type": "string", "enum": ["FRESH", "STALE"] }
+      }
+    },
+    "AdaptationBinding": {
+      "type": "object",
+      "required": [
+        "binding_id",
+        "episode_id",
+        "scene_id",
+        "shot_id",
+        "event_ids",
+        "source_span_ids",
+        "source_span_hashes",
+        "decision_ids",
+        "binding_type",
+        "status"
+      ],
+      "properties": {
+        "binding_id": { "type": "string", "minLength": 1 },
+        "episode_id": { "type": "string", "minLength": 1 },
+        "scene_id": { "type": "string", "minLength": 1 },
+        "shot_id": { "type": "string", "minLength": 1 },
+        "event_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "source_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "source_span_hashes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SpanDigestEntry" }
+        },
+        "decision_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "binding_type": {
+          "type": "string",
+          "enum": ["DIRECT", "COMPRESSED", "MERGED", "REORDERED", "BRIDGE"]
+        },
+        "status": { "type": "string", "enum": ["FRESH", "STALE"] }
+      }
+    },
+    "SourceCoverage": {
+      "type": "object",
+      "required": [
+        "total_spans",
+        "covered_spans",
+        "uncovered_span_ids",
+        "span_coverage_pct",
+        "mandatory_beats_total",
+        "mandatory_beats_covered",
+        "mandatory_beats_covered_pct",
+        "uncovered_mandatory_event_ids"
+      ],
+      "properties": {
+        "total_spans": { "type": "integer", "minimum": 0 },
+        "covered_spans": { "type": "integer", "minimum": 0 },
+        "uncovered_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "span_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "mandatory_beats_total": { "type": "integer", "minimum": 0 },
+        "mandatory_beats_covered": { "type": "integer", "minimum": 0 },
+        "mandatory_beats_covered_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "uncovered_mandatory_event_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "ScreenplayPack": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "contract_type",
+        "screenplay_pack_id",
+        "episode_id",
+        "episode_number",
+        "source_work_id",
+        "source_revision_id",
+        "adaptation_brief_id",
+        "fps_num",
+        "fps_den",
+        "total_frames",
+        "estimated_duration_sec",
+        "fountain_text",
+        "scene_plans",
+        "shot_plans",
+        "adaptation_bindings",
+        "source_coverage",
+        "pack_hash"
+      ],
+      "properties": {
+        "schema_version": { "type": "string", "minLength": 1 },
+        "contract_type": { "type": "string", "enum": ["screenplay_pack"] },
+        "ok": { "type": "boolean" },
+        "verdict": { "type": "string", "enum": ["PASS", "FAIL", "REVIEW", "BLOCKED"] },
+        "exit_code": { "type": "integer", "minimum": 0 },
+        "screenplay_pack_id": { "type": "string", "minLength": 1 },
+        "episode_id": { "type": "string", "minLength": 1 },
+        "episode_number": { "type": "integer", "minimum": 1 },
+        "source_work_id": { "type": "string", "minLength": 1 },
+        "source_revision_id": { "type": "string", "minLength": 1 },
+        "adaptation_brief_id": { "type": "string", "minLength": 1 },
+        "fps_num": { "type": "integer", "minimum": 1 },
+        "fps_den": { "type": "integer", "minimum": 1 },
+        "total_frames": { "type": "integer", "minimum": 1 },
+        "estimated_duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "fountain_text": { "type": "string", "minLength": 1 },
+        "scene_plans": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ScenePlan" }
+        },
+        "shot_plans": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ShotPlan" }
+        },
+        "adaptation_bindings": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/AdaptationBinding" }
+        },
+        "source_coverage": { "$ref": "#/$defs/SourceCoverage" },
+        "pack_hash": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "SourceRebaseImpact": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "contract_type",
+        "source_work_id",
+        "old_revision_id",
+        "new_revision_id",
+        "old_content_sha256",
+        "new_content_sha256",
+        "unchanged_span_ids",
+        "changed_span_ids",
+        "added_span_ids",
+        "removed_span_ids",
+        "affected_scene_ids",
+        "unaffected_scene_ids",
+        "affected_shot_ids",
+        "unaffected_shot_ids",
+        "updated_bindings",
+        "rebase_status",
+        "impact_hash"
+      ],
+      "properties": {
+        "schema_version": { "type": "string", "minLength": 1 },
+        "contract_type": { "type": "string", "enum": ["source_rebase_impact"] },
+        "ok": { "type": "boolean" },
+        "verdict": { "type": "string", "enum": ["PASS", "FAIL", "REVIEW", "BLOCKED"] },
+        "exit_code": { "type": "integer", "minimum": 0 },
+        "source_work_id": { "type": "string", "minLength": 1 },
+        "old_revision_id": { "type": "string", "minLength": 1 },
+        "new_revision_id": { "type": "string", "minLength": 1 },
+        "old_content_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "new_content_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "unchanged_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "changed_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "added_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "removed_span_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "affected_scene_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "unaffected_scene_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "affected_shot_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "unaffected_shot_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "updated_bindings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AdaptationBinding" }
+        },
+        "rebase_status": {
+          "type": "string",
+          "enum": ["NO_IMPACT", "PARTIAL_REBASE_REQUIRED", "FULL_REBASE_REQUIRED"]
+        },
+        "impact_hash": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    }
+  }
+}

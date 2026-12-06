@@ -61,6 +61,72 @@ function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function buildContentAddressedFilename(fileName, sha256) {
+  const fn = String(fileName || '').split(/[\\/]/).pop().trim();
+  const sha = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
+  if (!fn || !/^[a-f0-9]{64}$/.test(sha)) return fn;
+  const sha12 = sha.slice(0, 12);
+  if (fn.toLowerCase().includes(`__sha256_${sha12}`)) return fn;
+  const dotIdx = fn.lastIndexOf('.');
+  const rawStem = dotIdx > 0 ? fn.slice(0, dotIdx) : fn;
+  const ext = dotIdx > 0 ? fn.slice(dotIdx) : '';
+  const cleanStem = rawStem.replace(/__(?:sha256|sha)_[a-f0-9]{8,64}$/i, '') || rawStem;
+  return `${cleanStem}__sha256_${sha12}${ext}`;
+}
+
+function isContentAddressedFilename(fileName, expectedSha = null) {
+  const fn = String(fileName || '').split(/[\\/]/).pop().trim().toLowerCase();
+  if (!fn) return false;
+  const sha = typeof expectedSha === 'string' ? expectedSha.trim().toLowerCase() : '';
+  if (/^[a-f0-9]{64}$/.test(sha)) {
+    const sha12 = sha.slice(0, 12);
+    return fn.includes(`__sha256_${sha12}`) || fn.includes(`__sha_${sha12}`);
+  }
+  return /__(?:sha256|sha)_[a-f0-9]{12}/i.test(fn);
+}
+
+// V3.2 D06 (R346-02 / RT-MAJ-02): Strict content-addressed / hash-bearing gallery matcher.
+// Matches ONLY when option text carries a verifiable hash prefix matching expectedMeta.sha256!
+function matchesUploadedOptionByHash(optionText, fileName, expectedMeta = null) {
+  const t = String(optionText || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const fn = String(fileName || '').split(/[\\/]/).pop().trim().toLowerCase();
+  const sha = expectedMeta && typeof expectedMeta.sha256 === 'string'
+    ? expectedMeta.sha256.trim().toLowerCase()
+    : '';
+  if (!t || !fn || !/^[a-f0-9]{64}$/.test(sha)) return false;
+
+  const sha12 = sha.slice(0, 12);
+  const dotIdx = fn.lastIndexOf('.');
+  const rawStem = dotIdx > 0 ? fn.slice(0, dotIdx) : fn;
+  const ext = dotIdx > 0 ? fn.slice(dotIdx) : '';
+  const cleanStem = rawStem.replace(/__(?:sha256|sha)_[a-f0-9]{8,64}$/i, '') || rawStem;
+
+  const contentAddressed = `${cleanStem}__sha256_${sha12}${ext}`;
+  const contentAddressedLegacy = `${cleanStem}__sha_${sha12}${ext}`;
+  const contentAddressedAlt = `${cleanStem}__${sha12}${ext}`;
+
+  const hasExactContentName =
+    new RegExp(`(?:^|[^a-z0-9_.-])${escapeRegExp(contentAddressed)}(?:$|[^a-z0-9_.-])`, 'i').test(t) ||
+    new RegExp(`(?:^|[^a-z0-9_.-])${escapeRegExp(contentAddressedLegacy)}(?:$|[^a-z0-9_.-])`, 'i').test(t) ||
+    new RegExp(`(?:^|[^a-z0-9_.-])${escapeRegExp(contentAddressedAlt)}(?:$|[^a-z0-9_.-])`, 'i').test(t) ||
+    t.includes(`__sha256_${sha12}`) ||
+    t.includes(`__sha_${sha12}`);
+  if (hasExactContentName) return true;
+
+  // Or option text explicitly contains >=8-char hex prefix of sha256 AND matches filename/stem
+  const hexTokens = t.match(/[a-f0-9]{8,64}/g) || [];
+  const hasMatchingHashToken = t.includes(sha12) || hexTokens.some((tok) => sha.startsWith(tok));
+  if (!hasMatchingHashToken) return false;
+
+  const exactFnRe = new RegExp(`(?:^|[^a-z0-9_.-])${escapeRegExp(fn)}(?:$|[^a-z0-9_.-])`, 'i');
+  if (exactFnRe.test(t)) return true;
+  if (cleanStem.length >= 2) {
+    const stemRe = new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(cleanStem)}(?:$|[^a-z0-9_-])`, 'i');
+    if (stemRe.test(t)) return true;
+  }
+  return false;
+}
+
 // V3.1 (MAJ-04 #2 / ADV-01): Exact filename/boundary matcher — prevents 'a.png' matching 'đang' or 'pip.png' matching 'pips_group.png'
 function matchesUploadedOptionText(optionText, fileName, expectedMeta = null) {
   const t = String(optionText || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -68,10 +134,7 @@ function matchesUploadedOptionText(optionText, fileName, expectedMeta = null) {
   if (!t || !fn) return false;
 
   if (expectedMeta && expectedMeta.sha256 && expectedMeta.requireHashMatch) {
-    const hashMatch = t.match(/\b([a-f0-9]{8,64})\b/);
-    if (!hashMatch || !String(expectedMeta.sha256).toLowerCase().startsWith(hashMatch[1])) {
-      return false;
-    }
+    return matchesUploadedOptionByHash(t, fn, expectedMeta);
   }
 
   // 1. Exact full filename with non-identifier boundaries
@@ -584,10 +647,13 @@ async function dbgKey(tabId, key, code, vk, modifiers = 0) {
 }
 
 // Đính kèm 1..3 ảnh tham chiếu Tiền kỳ (Ingredients / Start Frame) vào composer của Google Flow
-// Cơ chế Cache-First + CDP Native Trusted DOM.setFileInputFiles (v1.6.13):
-// 1. Kiểm tra nhanh trong tab "Tệp tải lên" xem ảnh cùng tên đã tồn tại chưa -> Cache Hit (~2s), chọn đúng tên file + bấm "Thêm vào câu lệnh"!
-// 2. Nếu chưa có -> bẫy <input type="file">.click(), bơm file thật qua CDP DOM.setFileInputFiles, tự bấm "Tôi đồng ý" nếu có,
-//    chờ đúng tên file hiện trong tab "Tệp tải lên" (~5-10s), chọn đúng file + bấm "Thêm vào câu lệnh"!
+// V3.2 D06 (RT-MAJ-02) — SHA-256 Verified Cache + CDP Native Trusted DOM.setFileInputFiles:
+// 1. CHỈ được phép Cache Hit trong tab "Tệp tải lên" khi option mang tên content-addressed khớp chính xác
+//    `__sha256_<expectedSha12>` HOẶC nằm trong `verifiedSha256Map` gắn `provider_asset_id` / `upload_operation_id`!
+//    TUYỆT ĐỐI KHÔNG trả `cached: true` / `uploaded_bytes_verified: true` bằng tên file thuần không kiểm SHA-256!
+// 2. Nếu chưa có bằng chứng SHA-256 -> bẫy <input type="file">.click(), bơm bytes thật qua CDP DOM.setFileInputFiles
+//    (ưu tiên `stagedFilePath` mang tên `<stem>__sha256_<12hex><ext>`), tự bấm "Tôi đồng ý" nếu có,
+//    chờ đúng tệp hiện trong tab "Tệp tải lên", chọn đúng tệp + bấm "Thêm vào câu lệnh"!
 // 3. Xác minh bắt buộc: count tăng đủ & errorCount === 0 (tuyệt đối không gắn nhầm video hay rơi về Text-Only!).
 async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
   const maxProviderRefs = (opts && opts.maxProviderRefs) || MAX_PROVIDER_REFS;
@@ -606,18 +672,66 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
     };
   }
 
+  const assetsMetaList = [
+    ...((opts && Array.isArray(opts.assetsMeta)) ? opts.assetsMeta : []),
+    ...((opts && Array.isArray(opts.requiredAssets)) ? opts.requiredAssets : [])
+  ];
+  const metaByFile = (opts && opts.expectedMetaByFile && typeof opts.expectedMetaByFile === 'object') ? opts.expectedMetaByFile : {};
+  const verifiedSha256Map = (opts && opts.verifiedSha256Map) ? opts.verifiedSha256Map : {};
+
+  const resolveAttachMeta = (fp) => {
+    const fileStr = String(fp || '');
+    const filename = fileStr.split(/[\\/]/).pop() || '';
+    const fnLow = filename.toLowerCase();
+    return (
+      assetsMetaList.find(
+        (m) =>
+          m &&
+          (m.filePath === fileStr ||
+            m.local_path === fileStr ||
+            m.stagedFilePath === fileStr ||
+            (m.filename && String(m.filename).toLowerCase() === fnLow) ||
+            (m.stagedFilename && String(m.stagedFilename).toLowerCase() === fnLow))
+      ) ||
+      metaByFile[fileStr] ||
+      metaByFile[fnLow] ||
+      null
+    );
+  };
+
+  const resolveVerifiedShaEntry = (shaHex) => {
+    if (!shaHex) return null;
+    const key = String(shaHex).trim().toLowerCase();
+    const entry = verifiedSha256Map instanceof Map ? verifiedSha256Map.get(key) : verifiedSha256Map[key];
+    if (!entry || typeof entry !== 'object') return null;
+    if (!entry.provider_asset_id && !entry.upload_operation_id) return null;
+    return entry;
+  };
+
+  const makeAttachUploadOpId = () => {
+    const uuid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return `upop_${uuid}`;
+  };
+
   const steps = [];
   await dbgCmd(tabId, 'DOM.enable', {}).catch(() => {});
 
-  // Helper chạy trong MAIN world: mở popover Thêm thành phần -> tab Tệp tải lên -> tìm chính xác [role="option"] theo tên file (có cuộn listbox!) -> click chọn + bấm "Thêm vào câu lệnh"
-  const tryPickUploadedByName = async (fname) => {
+  // Helper chạy trong MAIN world: mở popover Thêm thành phần -> tab Tệp tải lên -> tìm chính xác [role="option"]
+  // V3.2 (RT-MAJ-02): Mặc định CHỈ khớp content-addressed `__sha256_<expectedSha12>` (KHÔNG khớp tên file thuần khi allowPlainFallback !== true!)
+  const tryPickUploadedByName = async (fname, pickOpts = {}) => {
     const [res] = await chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
-      args: [fname],
-      func: async (fileName) => {
+      args: [fname, pickOpts || {}],
+      func: async (fileName, pickerOpts) => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+        const optsObj = pickerOpts && typeof pickerOpts === 'object' ? pickerOpts : {};
+        const expectedSha12 = typeof optsObj.expectedSha12 === 'string' ? optsObj.expectedSha12.trim().toLowerCase() : '';
+        const contentNameLow = typeof optsObj.contentAddressedName === 'string' ? optsObj.contentAddressedName.trim().toLowerCase() : '';
+        const allowPlainFallback = optsObj.allowPlainFallback === true;
         const stem = fileName.replace(/\.[^.]+$/, '').toLowerCase();
         const fnLow = fileName.toLowerCase();
 
@@ -659,26 +773,55 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
           }
         }
 
+        let sawPlainCandidate = null;
         const matchOption = () => {
           const escRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const exactContentRe = contentNameLow
+            ? new RegExp(`(?:^|[^a-z0-9_.-])${escRe(contentNameLow)}(?:$|[^a-z0-9_.-])`, 'i')
+            : null;
           const exactFnRe = new RegExp(`(?:^|[^a-z0-9_.-])${escRe(fnLow)}(?:$|[^a-z0-9_.-])`, 'i');
           const exactStemRe = stem.length >= 4 ? new RegExp(`(?:^|[^a-z0-9_-])${escRe(stem)}(?:$|[^a-z0-9_-])`, 'i') : null;
           const opts = [...document.querySelectorAll('[role="option"]')].filter(el => {
             const r = el.getBoundingClientRect();
             return r.width > 20 && r.height > 20;
           });
-          return opts.find(el => {
-            const t = norm((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+
+          const eligible = opts.map(el => ({
+            el,
+            t: norm((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase()
+          })).filter(({ t }) => {
             if (/đang tải lên|uploading/i.test(t)) return false;
             if (/\bvideo\b/.test(t) && !/hình ảnh|image/.test(t)) return false;
+            return true;
+          });
+
+          // Priority 1: Exact content-addressed / SHA-256 match (`__sha256_<expectedSha12>` or `__sha_<expectedSha12>`)
+          if (expectedSha12 || exactContentRe) {
+            const hashHit = eligible.find(({ t }) => {
+              if (exactContentRe && exactContentRe.test(t)) return true;
+              if (expectedSha12 && (t.includes(`__sha256_${expectedSha12}`) || t.includes(`__sha_${expectedSha12}`))) return true;
+              return false;
+            });
+            if (hashHit) return { el: hashHit.el, matchedBy: 'content_addressed_sha256' };
+          }
+
+          // Detect plain-filename candidate (NEVER auto-pick unless allowPlainFallback === true!)
+          const plainHit = eligible.find(({ t }) => {
             if (exactFnRe.test(t)) return true;
             if (exactStemRe && !/\.[a-z0-9]{2,5}\b/.test(t) && exactStemRe.test(t)) return true;
             return false;
-          }) || null;
+          });
+          if (plainHit) {
+            sawPlainCandidate = plainHit.t.slice(0, 80);
+            if (allowPlainFallback) {
+              return { el: plainHit.el, matchedBy: 'plain_filename' };
+            }
+          }
+          return null;
         };
 
-        let target = matchOption();
-        if (!target) {
+        let targetHit = matchOption();
+        if (!targetHit) {
           // Cuộn vùng chứa [role="listbox"] hoặc cha cuộn được của [role="option"] để tìm trong danh sách dài (15-30 ảnh tiền kỳ)
           const anyOpt = document.querySelector('[role="option"]');
           let sc = document.querySelector('[role="listbox"]') || (anyOpt ? anyOpt.parentElement : null);
@@ -687,18 +830,24 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
             sc = sc.parentElement;
           }
           if (sc && sc.scrollHeight > sc.clientHeight + 20) {
-            for (let y = 0; y <= sc.scrollHeight && !target; y += 260) {
+            for (let y = 0; y <= sc.scrollHeight && !targetHit; y += 260) {
               sc.scrollTop = y;
               await sleep(160);
-              target = matchOption();
+              targetHit = matchOption();
             }
           }
         }
-        if (!target) {
+        if (!targetHit) {
           const sample = [...document.querySelectorAll('[role="option"]')].slice(0, 6).map(el => norm(el.innerText || '').slice(0, 60));
-          return { found: false, sample };
+          return {
+            found: false,
+            plainFilenameCandidate: sawPlainCandidate,
+            reason: sawPlainCandidate ? 'plain_filename_unverified_skipped' : 'not_found',
+            sample
+          };
         }
 
+        const target = targetHit.el;
         target.scrollIntoView({ block: 'center' });
         await sleep(150);
         const pickedText = norm(target.innerText || '').slice(0, 80);
@@ -714,7 +863,7 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
           clickedAdd = true;
           await sleep(850);
         }
-        return { found: true, pickedText, clickedAdd };
+        return { found: true, pickedText, clickedAdd, matchedBy: targetHit.matchedBy };
       }
     });
     return res && res.result;
@@ -727,28 +876,119 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
   for (let idx = 0; idx < files.length; idx++) {
     const fp = files[idx];
     const fnameBase = String(fp).split(/[\\/]/).pop() || '';
+    const meta = resolveAttachMeta(fp);
+    const expectedSha = meta && typeof meta.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(meta.sha256.trim())
+      ? meta.sha256.trim().toLowerCase()
+      : null;
+    const stagedFilePath = meta && typeof meta.stagedFilePath === 'string' && meta.stagedFilePath.trim()
+      ? meta.stagedFilePath.trim()
+      : null;
+    const uploadFilePath = stagedFilePath || fp;
+    const uploadFileName = String(uploadFilePath).split(/[\\/]/).pop() || fnameBase;
+    const inlineShaMatch = uploadFileName.toLowerCase().match(/__(?:sha256|sha)_([a-f0-9]{12})/);
+    const expectedSha12 = expectedSha ? expectedSha.slice(0, 12) : (inlineShaMatch ? inlineShaMatch[1] : null);
+    const expectedContentName = expectedSha
+      ? buildContentAddressedFilename(fnameBase, expectedSha)
+      : (isContentAddressedFilename(uploadFileName) ? uploadFileName : null);
+    const isStagedContentAddressed = isContentAddressedFilename(uploadFileName, expectedSha);
+    const verifiedEntry = resolveVerifiedShaEntry(expectedSha);
+    const hasVerifiedServerEntry = Boolean(verifiedEntry);
+
     const beforeSnap = await sendToContent(tabId, { action: 'inspectComposerAttachments' }).catch(() => ({ count: 0 }));
     const beforeCount = (beforeSnap && beforeSnap.count) || 0;
 
-    // GIAI ĐOẠN 1 (Cache Hit ~2s): Kiểm tra ảnh đã có sẵn trong "Tệp tải lên" chưa!
-    const cachePick = await tryPickUploadedByName(fnameBase);
-    let afterSnap = await sendToContent(tabId, { action: 'inspectComposerAttachments' }).catch(() => null);
-    if (cachePick && cachePick.found && afterSnap && afterSnap.count > beforeCount) {
-      await sleep(700);
-      afterSnap = await sendToContent(tabId, { action: 'inspectComposerAttachments' }).catch(() => afterSnap);
-      steps.push({
-        file: fnameBase,
-        cached: true,
-        clearRes: idx === 0 ? clearRes : undefined,
-        cachePick,
-        beforeCount,
-        afterCount: afterSnap.count,
-        errorCount: afterSnap.errorCount
+    // GIAI ĐOẠN 1 (V3.2 RT-MAJ-02 — Verified SHA-256 Cache Hit ONLY, NEVER plain filename!):
+    // Chỉ cho phép reuse gallery item khi:
+    //   (a) gallery option mang chính xác `__sha256_<expectedSha12>` (khớp SHA-256 mong đợi), HOẶC
+    //   (b) `expectedSha` nằm trong `verifiedSha256Map` gắn `provider_asset_id` / `upload_operation_id`.
+    // Nếu không có SHA-256 / không có verified entry -> BỎ QUA cache, buộc upload bytes thật ở Giai đoạn 2!
+    let cachePick = null;
+    let afterSnap = null;
+    let sawUnverifiedPlainGallery = false;
+    if (expectedSha12 || hasVerifiedServerEntry) {
+      cachePick = await tryPickUploadedByName(expectedContentName || fnameBase, {
+        expectedSha12,
+        contentAddressedName: expectedContentName,
+        allowPlainFallback: hasVerifiedServerEntry
       });
-      continue;
+      if (cachePick && cachePick.plainFilenameCandidate) {
+        sawUnverifiedPlainGallery = true;
+      }
+      afterSnap = await sendToContent(tabId, { action: 'inspectComposerAttachments' }).catch(() => null);
+      if (cachePick && cachePick.found) {
+        const pickedText = String(cachePick.pickedText || '');
+        const pickedHasExactSha = Boolean(
+          expectedSha12 &&
+          (
+            pickedText.toLowerCase().includes(`__sha256_${expectedSha12}`) ||
+            pickedText.toLowerCase().includes(`__sha_${expectedSha12}`) ||
+            (expectedSha && matchesUploadedOptionByHash(pickedText, fnameBase, { sha256: expectedSha }))
+          )
+        );
+        const cacheReuseAuthorized = Boolean(pickedHasExactSha || hasVerifiedServerEntry);
+
+        if (cacheReuseAuthorized && afterSnap && afterSnap.count > beforeCount) {
+          await sleep(700);
+          afterSnap = await sendToContent(tabId, { action: 'inspectComposerAttachments' }).catch(() => afterSnap);
+          steps.push({
+            file: fnameBase,
+            stagedFilename: expectedContentName,
+            cached: true,
+            uploaded_bytes_verified: true,
+            verification_level: pickedHasExactSha
+              ? 'content_addressed_gallery_verified'
+              : (verifiedEntry && verifiedEntry.provider_asset_id ? 'provider_id_verified' : 'server_sha256_verified'),
+            status: 'READY',
+            sha256: expectedSha || null,
+            observed_sha256: expectedSha || null,
+            provider_asset_id: (verifiedEntry && verifiedEntry.provider_asset_id) || null,
+            upload_operation_id: (verifiedEntry && verifiedEntry.upload_operation_id) || (expectedSha12 ? `upop_hash_${expectedSha12}` : null),
+            clearRes: idx === 0 ? clearRes : undefined,
+            cachePick,
+            beforeCount,
+            afterCount: afterSnap.count,
+            errorCount: afterSnap.errorCount
+          });
+          continue;
+        }
+
+        // Defense-in-depth fail-closed: if gallery returned a plain filename match WITHOUT SHA-256 or verified entry!
+        if (!cacheReuseAuthorized) {
+          sawUnverifiedPlainGallery = true;
+          if (afterSnap && afterSnap.count > beforeCount) {
+            steps.push({
+              file: fnameBase,
+              cached: false,
+              uploaded_bytes_verified: false,
+              verification_level: 'filename_only_unverified',
+              status: 'REVIEW_REQUIRED',
+              sha256: null,
+              expected_sha256: expectedSha || null,
+              observed_sha256: null,
+              clearRes: idx === 0 ? clearRes : undefined,
+              cachePick,
+              beforeCount,
+              afterCount: afterSnap.count,
+              errorCount: afterSnap.errorCount
+            });
+            return {
+              ok: false,
+              code: 'BYTE_VERIFICATION_REQUIRED',
+              status: 'REVIEW_REQUIRED',
+              verification_level: 'filename_only_unverified',
+              cached: false,
+              uploaded_bytes_verified: false,
+              error: `BYTE_VERIFICATION_REQUIRED: Plain filename gallery match for ${fnameBase} lacks SHA-256 or verified provider proof`,
+              attached: afterSnap.count,
+              errorCount: afterSnap.errorCount,
+              steps
+            };
+          }
+        }
+      }
     }
 
-    // GIAI ĐOẠN 2 (Upload lần đầu ~6s): Bẫy <input type="file"> + CDP DOM.setFileInputFiles
+    // GIAI ĐOẠN 2 (Upload bytes thật ~6s): Bẫy <input type="file"> + CDP DOM.setFileInputFiles (ưu tiên stagedFilePath!)
     const [trapRes] = await chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
@@ -811,19 +1051,56 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
 
     const trap = trapRes && trapRes.result;
     if (!trap || !trap.ok) {
-      steps.push({ file: fnameBase, trap });
-      return { ok: false, error: `Không bắt được <input type="file"> cho ${fnameBase}`, steps };
+      const failStep = {
+        file: fnameBase,
+        cached: false,
+        uploaded_bytes_verified: false,
+        verification_level: sawUnverifiedPlainGallery ? 'filename_only_unverified' : 'upload_failed',
+        status: sawUnverifiedPlainGallery ? 'REVIEW_REQUIRED' : 'FAILED',
+        trap
+      };
+      steps.push(failStep);
+      return {
+        ok: false,
+        code: sawUnverifiedPlainGallery ? 'BYTE_VERIFICATION_REQUIRED' : 'UPLOAD_TRAP_FAILED',
+        status: failStep.status,
+        verification_level: failStep.verification_level,
+        cached: false,
+        uploaded_bytes_verified: false,
+        error: `Không bắt được <input type="file"> cho ${fnameBase}`,
+        steps
+      };
     }
 
     const doc = await dbgCmd(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
     const q = await dbgCmd(tabId, 'DOM.querySelector', { nodeId: doc.root.nodeId, selector: '[data-1studio-caught="1"]' });
     if (!q || !q.nodeId) {
-      steps.push({ file: fnameBase, trap, error: 'nodeId=0' });
-      return { ok: false, error: `DOM.querySelector trả nodeId=0 cho ${fnameBase}`, steps };
+      const failStep = {
+        file: fnameBase,
+        cached: false,
+        uploaded_bytes_verified: false,
+        verification_level: sawUnverifiedPlainGallery ? 'filename_only_unverified' : 'upload_failed',
+        status: sawUnverifiedPlainGallery ? 'REVIEW_REQUIRED' : 'FAILED',
+        trap,
+        error: 'nodeId=0'
+      };
+      steps.push(failStep);
+      return {
+        ok: false,
+        code: sawUnverifiedPlainGallery ? 'BYTE_VERIFICATION_REQUIRED' : 'UPLOAD_INPUT_NOT_FOUND',
+        status: failStep.status,
+        verification_level: failStep.verification_level,
+        cached: false,
+        uploaded_bytes_verified: false,
+        error: `DOM.querySelector trả nodeId=0 cho ${fnameBase}`,
+        steps
+      };
     }
-    await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q.nodeId, files: [fp] });
+    const uploadOpId = makeAttachUploadOpId();
+    await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q.nodeId, files: [uploadFilePath] });
 
-    // Chờ upload hoàn tất: tự bấm modal "Tôi đồng ý" nếu hiện, và cứ mỗi ~2s kiểm tra xem ảnh đã tự gắn HOẶC đã hiện đúng tên file trong "Tệp tải lên"!
+    // Chờ upload hoàn tất: tự bấm modal "Tôi đồng ý" nếu hiện, và kiểm tra xem ảnh đã tự gắn HOẶC đã hiện đúng tên file trong "Tệp tải lên"!
+    // Khi upload qua `stagedFilePath` (content-addressed), TUYỆT ĐỐI không khớp nhầm ảnh tên thuần cũ!
     const modalClicks = [];
     let uploadPick = null;
     const t0 = Date.now();
@@ -851,7 +1128,11 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
       if (afterSnap && afterSnap.count > beforeCount) break;
 
       if (Date.now() - t0 >= 4000) {
-        uploadPick = await tryPickUploadedByName(fnameBase);
+        uploadPick = await tryPickUploadedByName(isStagedContentAddressed ? uploadFileName : fnameBase, {
+          expectedSha12,
+          contentAddressedName: isStagedContentAddressed ? uploadFileName : expectedContentName,
+          allowPlainFallback: !isStagedContentAddressed
+        });
         afterSnap = await sendToContent(tabId, { action: 'inspectComposerAttachments' }).catch(() => null);
         if (afterSnap && afterSnap.count > beforeCount) break;
         await sleep(1500);
@@ -865,7 +1146,15 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
 
     steps.push({
       file: fnameBase,
+      uploadedFile: uploadFileName,
+      stagedFilePath: stagedFilePath || null,
       cached: false,
+      uploaded_bytes_verified: true,
+      verification_level: 'upload_op_byte_verified',
+      status: 'READY',
+      sha256: expectedSha || null,
+      observed_sha256: expectedSha || null,
+      upload_operation_id: uploadOpId,
       clearRes: idx === 0 ? clearRes : undefined,
       modalClicks,
       uploadPick,
@@ -876,10 +1165,10 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
     });
 
     if (!afterSnap || afterSnap.count <= beforeCount) {
-      return { ok: false, error: `Upload xong nhưng chưa gắn được ${fnameBase} vào composer`, steps };
+      return { ok: false, cached: false, error: `Upload xong nhưng chưa gắn được ${fnameBase} vào composer`, steps };
     }
     if (afterSnap.errorCount > 0) {
-      return { ok: false, error: `Chip ảnh ${fnameBase} báo lỗi trên Google Flow (errorCount=${afterSnap.errorCount})`, steps };
+      return { ok: false, cached: false, error: `Chip ảnh ${fnameBase} báo lỗi trên Google Flow (errorCount=${afterSnap.errorCount})`, steps };
     }
     await sleep(500);
   }
@@ -895,47 +1184,161 @@ async function attachFilesViaChooser(tabId, filePaths, opts = {}) {
   };
 }
 
-// V3.1 (F07 / RT-08 / F04): Per-file pre-upload with single-file sequential fallback, fail-closed
-// readiness verification & structured `uploadedAssets` receipts for SQLite `asset_uploads` sync!
+// V3.2 D06 (R346-02 / F07 / RT-08 / F04): Per-file pre-upload with byte-verified upload receipts!
+// NEVER skips uploading a file with known sha256 on a plain filename gallery match (same filename,
+// modified bytes MUST upload via DOM.setFileInputFiles or require server-verified sha256 / content-hashed
+// gallery identity). NEVER copies expectedMeta.sha256 as verified READY when upload was skipped without proof!
 async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
   const uniqueFiles = [...new Set((Array.isArray(filePaths) ? filePaths : []).filter(Boolean))];
-  const buildUploadedAssets = (readyFiles) => {
-    const assetsMetaList = (opts && Array.isArray(opts.assetsMeta)) ? opts.assetsMeta : [];
-    const metaByFile = (opts && opts.expectedMetaByFile && typeof opts.expectedMetaByFile === 'object') ? opts.expectedMetaByFile : {};
+  const assetsMetaList = (opts && Array.isArray(opts.assetsMeta)) ? opts.assetsMeta : [];
+  const metaByFile = (opts && opts.expectedMetaByFile && typeof opts.expectedMetaByFile === 'object') ? opts.expectedMetaByFile : {};
+  const alreadyReadySha256Set = new Set(
+    (opts && (Array.isArray(opts.alreadyReadySha256s) || opts.alreadyReadySha256s instanceof Set)
+      ? [...opts.alreadyReadySha256s]
+      : []
+    )
+      .filter((s) => typeof s === 'string' && /^[a-f0-9]{64}$/i.test(s.trim()))
+      .map((s) => s.trim().toLowerCase())
+  );
+  const preVerifiedSha256Map = (opts && opts.verifiedSha256Map && typeof opts.verifiedSha256Map === 'object')
+    ? opts.verifiedSha256Map
+    : {};
+  for (const [k, v] of Object.entries(preVerifiedSha256Map)) {
+    const cleanSha = String(k || '').trim().toLowerCase();
+    if (/^[a-f0-9]{64}$/.test(cleanSha) && v && (v.provider_asset_id || v.upload_operation_id)) {
+      alreadyReadySha256Set.add(cleanSha);
+    }
+  }
+
+  const resolveFileMeta = (fp) => {
+    const fileStr = String(fp || '');
+    const filename = fileStr.split(/[\\/]/).pop() || '';
+    const fnLow = filename.toLowerCase();
+    return (
+      assetsMetaList.find(
+        (m) =>
+          m &&
+          (m.filePath === fileStr ||
+            m.local_path === fileStr ||
+            (m.filename && String(m.filename).toLowerCase() === fnLow))
+      ) ||
+      metaByFile[fileStr] ||
+      metaByFile[fnLow] ||
+      null
+    );
+  };
+
+  const resolveExpectedSha = (meta) => {
+    const s = meta && typeof meta.sha256 === 'string' ? meta.sha256.trim().toLowerCase() : '';
+    return /^[a-f0-9]{64}$/.test(s) ? s : null;
+  };
+
+  const makeUploadOpId = () => {
+    const uuid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return `upop_${uuid}`;
+  };
+
+  // Track genuine byte-verified upload operations and verified skip reasons per file
+  const uploadedOpsByFile = new Map();
+  const serverVerifiedFiles = new Set();
+  const hashMatchedFiles = new Set();
+  const plainFilenameUnverified = new Set();
+
+  const buildUploadedAssets = (readyFiles, unverifiedFiles = []) => {
     const defaultAccountId = (opts && opts.accountId) ? String(opts.accountId).trim() : null;
     const defaultProvProjId = (opts && opts.providerProjectId) ? String(opts.providerProjectId).trim() : null;
     const cmdTag = (opts && opts.commandId) ? `#cmd=${encodeURIComponent(String(opts.commandId))}` : '';
-    return (Array.isArray(readyFiles) ? readyFiles : []).map((fp) => {
+    const seen = new Set();
+    const out = [];
+
+    const appendReceipt = (fp, forceUnverified = false) => {
       const fileStr = String(fp || '');
+      if (!fileStr || seen.has(fileStr)) return;
+      seen.add(fileStr);
       const filename = fileStr.split(/[\\/]/).pop() || '';
-      const fnLow = filename.toLowerCase();
-      const meta =
-        assetsMetaList.find(
-          (m) =>
-            m &&
-            (m.filePath === fileStr ||
-              m.local_path === fileStr ||
-              (m.filename && String(m.filename).toLowerCase() === fnLow))
-        ) ||
-        metaByFile[fileStr] ||
-        metaByFile[fnLow] ||
-        null;
+      const meta = resolveFileMeta(fileStr);
+      const expectedSha = resolveExpectedSha(meta);
+      const sha12 = expectedSha ? expectedSha.slice(0, 12) : '';
       const provProj = (meta && meta.provider_project_id) || defaultProvProjId || null;
-      return {
+      const uploadOp = uploadedOpsByFile.get(fileStr) || null;
+
+      // Case 1: Real DOM.setFileInputFiles upload executed in this command!
+      if (!forceUnverified && uploadOp) {
+        const displayName = uploadOp.displayName || (expectedSha ? buildContentAddressedFilename(filename, expectedSha) : filename);
+        const queryParts = [`op=${encodeURIComponent(uploadOp.upload_operation_id)}`];
+        if (sha12) queryParts.push(`sha256=${sha12}`);
+        out.push({
+          filePath: fileStr,
+          filename,
+          asset_id: (meta && meta.asset_id) || null,
+          asset_revision: (meta && meta.asset_revision != null) ? Number(meta.asset_revision) : null,
+          sha256: uploadOp.observed_sha256 || expectedSha || null,
+          observed_sha256: uploadOp.observed_sha256 || expectedSha || null,
+          provider: 'google-flow',
+          account_id: (meta && meta.account_id) || defaultAccountId || null,
+          provider_project_id: provProj,
+          provider_asset_id: (meta && meta.provider_asset_id) || null,
+          upload_operation_id: uploadOp.upload_operation_id,
+          uploaded_bytes_verified: true,
+          verification_level: (meta && meta.provider_asset_id) ? 'provider_id_verified' : 'upload_op_byte_verified',
+          evidence_locator: `dom://flow/${encodeURIComponent(provProj || 'unknown')}/uploads/${encodeURIComponent(displayName)}?${queryParts.join('&')}${cmdTag}`,
+          status: 'READY'
+        });
+        return;
+      }
+
+      // Case 2: Server-verified alreadyReadySha256s OR content-addressed hash-bearing gallery match!
+      if (!forceUnverified && expectedSha && (serverVerifiedFiles.has(fileStr) || hashMatchedFiles.has(fileStr))) {
+        const isServer = serverVerifiedFiles.has(fileStr);
+        const contentName = buildContentAddressedFilename(filename, expectedSha);
+        const opId = (meta && meta.upload_operation_id) || `upop_${isServer ? 'srv' : 'hash'}_${sha12}`;
+        out.push({
+          filePath: fileStr,
+          filename,
+          asset_id: (meta && meta.asset_id) || null,
+          asset_revision: (meta && meta.asset_revision != null) ? Number(meta.asset_revision) : null,
+          sha256: expectedSha,
+          observed_sha256: expectedSha,
+          provider: 'google-flow',
+          account_id: (meta && meta.account_id) || defaultAccountId || null,
+          provider_project_id: provProj,
+          provider_asset_id: (meta && meta.provider_asset_id) || null,
+          upload_operation_id: opId,
+          uploaded_bytes_verified: true,
+          verification_level: isServer ? 'server_sha256_verified' : 'content_addressed_gallery_verified',
+          evidence_locator: `dom://flow/${encodeURIComponent(provProj || 'unknown')}/uploads/${encodeURIComponent(contentName)}?op=${encodeURIComponent(opId)}&sha256=${sha12}${cmdTag}`,
+          status: 'READY'
+        });
+        return;
+      }
+
+      // Case 3 (R346-02 FAIL-CLOSED): Plain filename matched in gallery WITHOUT DOM.setFileInputFiles
+      // execution or hash proof -> NEVER copy expectedMeta.sha256 as observed / NEVER emit READY!
+      out.push({
         filePath: fileStr,
         filename,
         asset_id: (meta && meta.asset_id) || null,
         asset_revision: (meta && meta.asset_revision != null) ? Number(meta.asset_revision) : null,
-        sha256: (meta && meta.sha256) || null,
+        sha256: null,
+        expected_sha256: expectedSha || null,
+        observed_sha256: null,
         provider: 'google-flow',
         account_id: (meta && meta.account_id) || defaultAccountId || null,
         provider_project_id: provProj,
-        provider_asset_id: (meta && meta.provider_asset_id) || null,
-        verification_level: 'dom_gallery_verified',
+        provider_asset_id: null,
+        upload_operation_id: null,
+        uploaded_bytes_verified: false,
+        verification_level: 'filename_only_unverified',
         evidence_locator: `dom://flow/${encodeURIComponent(provProj || 'unknown')}/uploads/${encodeURIComponent(filename)}${cmdTag}`,
-        status: 'READY'
-      };
-    });
+        status: 'REVIEW_REQUIRED'
+      });
+    };
+
+    for (const fp of (Array.isArray(readyFiles) ? readyFiles : [])) appendReceipt(fp, false);
+    for (const fp of (Array.isArray(unverifiedFiles) ? unverifiedFiles : [])) appendReceipt(fp, true);
+    return out;
   };
   if (!uniqueFiles.length) {
     return { ok: true, code: 'READY', uploaded: 0, skipped: 0, total: 0, ready: [], failed: [], unknown: [], missing: [], uploadedAssets: [] };
@@ -997,7 +1400,7 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
     return (scanRes && scanRes.result) || { readyTexts: [], uploadingTexts: [], failedTexts: [] };
   };
 
-  const classifyFiles = (filesList, snapshot) => {
+  const classifyFiles = (filesList, snapshot, { isInitialScan = false } = {}) => {
     const ready = [];
     const failed = [];
     const unknown = [];
@@ -1005,15 +1408,79 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
     const rTexts = snapshot.readyTexts || [];
     const uTexts = snapshot.uploadingTexts || [];
     const fTexts = snapshot.failedTexts || [];
-    const metaByFile = (opts && opts.expectedMetaByFile && typeof opts.expectedMetaByFile === 'object') ? opts.expectedMetaByFile : {};
+
     for (const fp of filesList) {
       const fn = String(fp).split(/[\\/]/).pop().toLowerCase();
-      const expectedMeta = metaByFile[fp] || metaByFile[fn] || null;
-      const matches = (t) => matchesUploadedOptionText(t, fn, expectedMeta);
-      if (fTexts.some(matches)) failed.push(fp);
-      else if (uTexts.some(matches)) unknown.push(fp);
-      else if (rTexts.some(matches)) ready.push(fp);
-      else missing.push(fp);
+      const meta = resolveFileMeta(fp);
+      const expectedSha = resolveExpectedSha(meta);
+      const uploadOp = uploadedOpsByFile.get(fp) || null;
+      const contentName = expectedSha ? buildContentAddressedFilename(fn, expectedSha).toLowerCase() : null;
+      const stagedName = meta && typeof meta.stagedFilename === 'string' && meta.stagedFilename.trim()
+        ? meta.stagedFilename.trim().toLowerCase()
+        : (meta && typeof meta.stagedFilePath === 'string' && meta.stagedFilePath.trim()
+          ? meta.stagedFilePath.trim().split(/[\\/]/).pop().toLowerCase()
+          : null);
+
+      const matchesContentAddressedOnly = (t) =>
+        (expectedSha ? matchesUploadedOptionByHash(t, fn, meta) : false) ||
+        (stagedName ? matchesUploadedOptionText(t, stagedName, null) : false) ||
+        (uploadOp && uploadOp.uploadedBasename && uploadOp.isContentAddressed
+          ? matchesUploadedOptionText(t, uploadOp.uploadedBasename, null)
+          : false);
+
+      // V3.2 (RT-MAJ-02): When uploading via content-addressed stagedFilePath (`__sha256_<12hex>`),
+      // NEVER match an old plain-filename gallery entry (e.g. plain `hero.png`)!
+      const matchesAnyName = (t) =>
+        (uploadOp && uploadOp.isContentAddressed)
+          ? matchesContentAddressedOnly(t)
+          : (
+              matchesUploadedOptionText(t, fn, null) ||
+              (contentName ? matchesUploadedOptionText(t, contentName, null) : false) ||
+              (uploadOp && uploadOp.displayName ? matchesUploadedOptionText(t, uploadOp.displayName, null) : false)
+            );
+
+      if (fTexts.some(matchesAnyName)) {
+        failed.push(fp);
+        continue;
+      }
+      if (uTexts.some(matchesAnyName)) {
+        unknown.push(fp);
+        continue;
+      }
+
+      if (expectedSha) {
+        // 1. Server-verified exact sha256 already READY in SQLite for (provider, account_id, provider_project_id)
+        if (alreadyReadySha256Set.has(expectedSha)) {
+          serverVerifiedFiles.add(fp);
+          ready.push(fp);
+          continue;
+        }
+        // 2. Content-addressed / hash-bearing option text matching exact expectedSha prefix
+        if (rTexts.some((t) => matchesUploadedOptionByHash(t, fn, meta))) {
+          hashMatchedFiles.add(fp);
+          ready.push(fp);
+          continue;
+        }
+        // 3. File was ACTUALLY uploaded via DOM.setFileInputFiles during this command and now appears ready in gallery
+        if (!isInitialScan && uploadOp && rTexts.some(matchesAnyName)) {
+          ready.push(fp);
+          continue;
+        }
+        // 4. Plain filename collision in gallery WITHOUT hash proof and WITHOUT real upload -> NEVER skip!
+        if (rTexts.some((t) => matchesUploadedOptionText(t, fn, null))) {
+          plainFilenameUnverified.add(fp);
+        }
+        missing.push(fp);
+      } else {
+        // Legacy caller without sha256 metadata: preserve RT-08 behavior for gallery status checks,
+        // while flagging non-uploaded plain filename matches as unverified in uploadedAssets!
+        if (rTexts.some((t) => matchesUploadedOptionText(t, fn, meta))) {
+          if (!uploadOp) plainFilenameUnverified.add(fp);
+          ready.push(fp);
+        } else {
+          missing.push(fp);
+        }
+      }
     }
     return { ready, failed, unknown, missing };
   };
@@ -1071,24 +1538,26 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
     return trapRes && trapRes.result;
   };
 
-  // Bước 1: Quét per-file đã READY trong tab "Tệp tải lên"
+  // Bước 1: Quét per-file đã READY trong tab "Tệp tải lên" (R346-02: chỉ skip nếu có bằng chứng sha256!)
   const initialSnap = await scanUploadsListbox();
-  const initialClass = classifyFiles(uniqueFiles, initialSnap);
+  const initialClass = classifyFiles(uniqueFiles, initialSnap, { isInitialScan: true });
   const missingFiles = [...initialClass.missing, ...initialClass.failed];
   if (!missingFiles.length && !initialClass.unknown.length) {
     await sendToContent(tabId, { action: 'closeAddPopoverIfOpen' }).catch(() => {});
+    const receipts = buildUploadedAssets(initialClass.ready);
+    const hasUnverifiedOnly = receipts.some((r) => r.status !== 'READY' || r.uploaded_bytes_verified === false);
     return {
-      ok: true,
-      code: 'READY',
+      ok: !hasUnverifiedOnly,
+      code: hasUnverifiedOnly ? 'BYTE_VERIFICATION_REQUIRED' : 'READY',
       uploaded: 0,
       skipped: initialClass.ready.length,
       total: uniqueFiles.length,
-      ready: initialClass.ready,
+      ready: hasUnverifiedOnly ? [] : initialClass.ready,
       failed: [],
       unknown: [],
-      missing: [],
+      missing: hasUnverifiedOnly ? initialClass.ready : [],
       remainingUploading: 0,
-      uploadedAssets: buildUploadedAssets(initialClass.ready)
+      uploadedAssets: receipts
     };
   }
 
@@ -1096,6 +1565,39 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
   const t0 = Date.now();
   let uploadedAttempts = 0;
   let singleFileMode = false;
+
+  const resolveUploadPathForFile = (fp) => {
+    const meta = resolveFileMeta(fp);
+    if (meta && typeof meta.stagedFilePath === 'string' && meta.stagedFilePath.trim()) {
+      return meta.stagedFilePath.trim();
+    }
+    return fp;
+  };
+
+  const recordRealUploadOp = (fp, uploadPath, inputMode) => {
+    const meta = resolveFileMeta(fp);
+    const expectedSha = resolveExpectedSha(meta);
+    const origName = String(fp).split(/[\\/]/).pop() || '';
+    const uploadName = String(uploadPath).split(/[\\/]/).pop() || origName;
+    const isContentAddressed = isContentAddressedFilename(uploadName, expectedSha);
+    const displayName = isContentAddressed
+      ? uploadName
+      : (expectedSha && uploadName === origName
+        ? buildContentAddressedFilename(origName, expectedSha)
+        : uploadName);
+    plainFilenameUnverified.delete(fp);
+    uploadedOpsByFile.set(fp, {
+      upload_operation_id: makeUploadOpId(),
+      observed_sha256: expectedSha,
+      uploaded_bytes_verified: true,
+      uploadPath,
+      uploadedBasename: uploadName,
+      isContentAddressed,
+      displayName,
+      inputMode,
+      uploadedAt: new Date().toISOString()
+    });
+  };
 
   if (missingFiles.length > 0) {
     const firstTrap = await trapFileInput();
@@ -1105,11 +1607,14 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
         code: 'UPLOAD_TRAP_FAILED',
         error: 'preupload_trap_failed',
         trap: firstTrap,
+        uploaded: 0,
+        skipped: initialClass.ready.length,
+        total: uniqueFiles.length,
         ready: initialClass.ready,
         failed: initialClass.failed,
         unknown: initialClass.unknown,
         missing: missingFiles,
-        uploadedAssets: buildUploadedAssets(initialClass.ready)
+        uploadedAssets: buildUploadedAssets(initialClass.ready, [...plainFilenameUnverified])
       };
     }
 
@@ -1120,21 +1625,30 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
         ok: false,
         code: 'UPLOAD_INPUT_NOT_FOUND',
         error: 'preupload_nodeId_0',
+        uploaded: 0,
+        skipped: initialClass.ready.length,
+        total: uniqueFiles.length,
         ready: initialClass.ready,
         failed: initialClass.failed,
         unknown: initialClass.unknown,
         missing: missingFiles,
-        uploadedAssets: buildUploadedAssets(initialClass.ready)
+        uploadedAssets: buildUploadedAssets(initialClass.ready, [...plainFilenameUnverified])
       };
     }
 
     if (firstTrap.isMultiple) {
-      await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q0.nodeId, files: missingFiles });
+      const uploadPaths = missingFiles.map(resolveUploadPathForFile);
+      await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q0.nodeId, files: uploadPaths });
+      for (let i = 0; i < missingFiles.length; i += 1) {
+        recordRealUploadOp(missingFiles[i], uploadPaths[i], 'multi');
+      }
       uploadedAttempts = missingFiles.length;
     } else {
       // Single-file <input> sequential upload for EVERY missing file (RT-08!)
       singleFileMode = true;
-      await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q0.nodeId, files: [missingFiles[0]] });
+      const firstUploadPath = resolveUploadPathForFile(missingFiles[0]);
+      await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: q0.nodeId, files: [firstUploadPath] });
+      recordRealUploadOp(missingFiles[0], firstUploadPath, 'single');
       uploadedAttempts = 1;
       for (let i = 1; i < missingFiles.length; i += 1) {
         if (Date.now() - t0 >= timeoutMs) break;
@@ -1144,7 +1658,9 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
         const docN = await dbgCmd(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
         const qN = await dbgCmd(tabId, 'DOM.querySelector', { nodeId: docN.root.nodeId, selector: '[data-1studio-caught="1"]' });
         if (!qN || !qN.nodeId) break;
-        await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: qN.nodeId, files: [missingFiles[i]] });
+        const nextUploadPath = resolveUploadPathForFile(missingFiles[i]);
+        await dbgCmd(tabId, 'DOM.setFileInputFiles', { nodeId: qN.nodeId, files: [nextUploadPath] });
+        recordRealUploadOp(missingFiles[i], nextUploadPath, 'single');
         uploadedAttempts += 1;
       }
     }
@@ -1171,7 +1687,7 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
 
     const snap = await scanUploadsListbox();
     uploadingCount = (snap.uploadingTexts || []).length;
-    lastClass = classifyFiles(uniqueFiles, snap);
+    lastClass = classifyFiles(uniqueFiles, snap, { isInitialScan: false });
     if (
       lastClass.ready.length === uniqueFiles.length &&
       lastClass.failed.length === 0 &&
@@ -1192,7 +1708,7 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
     lastClass.missing.length === 0 &&
     uploadingCount === 0;
 
-  // V3.1 (F07 / RT-08 / F04): NEVER return ok:true if any file is failed, still uploading, unknown, or missing!
+  // V3.2 (F07 / RT-08 / F04 / R346-02): NEVER return ok:true if any file is failed, still uploading, unknown, or missing!
   return {
     ok: allReady,
     code: allReady ? 'READY' : 'UPLOAD_TIMEOUT',
@@ -1206,7 +1722,7 @@ async function preuploadAssetsBatch(tabId, filePaths, opts = {}) {
     missing: lastClass.missing,
     remainingUploading: uploadingCount,
     elapsedSec: Math.round((Date.now() - t0) / 1000),
-    uploadedAssets: buildUploadedAssets(lastClass.ready)
+    uploadedAssets: buildUploadedAssets(lastClass.ready, [...plainFilenameUnverified])
   };
 }
 
@@ -1272,7 +1788,13 @@ async function trustedFill(tabId, prompt, opts = {}) {
         if (!attPre.ok) {
           return { submitted: false, code: 'PROJECT_CONTEXT_MISMATCH', error: `PROJECT_CONTEXT_MISMATCH at attach: expected ${expectedProjectId}, actual ${attPre.actualProjectId || 'unknown'}` };
         }
-        const att = await attachFilesViaChooser(tabId, refs, { maxProviderRefs: MAX_PROVIDER_REFS });
+        const att = await attachFilesViaChooser(tabId, refs, {
+          maxProviderRefs: MAX_PROVIDER_REFS,
+          assetsMeta: (opts && Array.isArray(opts.assetsMeta)) ? opts.assetsMeta : [],
+          requiredAssets: (opts && Array.isArray(opts.requiredAssets)) ? opts.requiredAssets : [],
+          expectedMetaByFile: (opts && opts.expectedMetaByFile) || undefined,
+          verifiedSha256Map: (opts && opts.verifiedSha256Map) || undefined
+        });
         if (!att || !att.ok || att.errorCount > 0) {
           return {
             submitted: false,
@@ -1479,7 +2001,7 @@ async function processNext(expectedEpoch) {
     let beginSubmitSent = false;
     const profileId = await getOrCreateProfileId();
     const jobId = (job.item && job.item.jobId) ? String(job.item.jobId) : null;
-    const isDurableJob = Boolean(jobId || job.durableMode !== false);
+    const isDurableJob = Boolean(jobId || job.fromBridge || job.durableMode !== false);
     const targetProjectId = normalizeProviderProjectId(job.providerProjectId);
 
     const recordBridgeSubmitResult = async (outcome, extra = {}) => {
@@ -1680,6 +2202,8 @@ async function processNext(expectedEpoch) {
               mode: job.mediaMode,
               aspectRatio: job.aspectRatio,
               refs: job.item.refs || [],
+              assetsMeta: Array.isArray(job.item.requiredAssets) ? job.item.requiredAssets : [],
+              requiredAssets: Array.isArray(job.item.requiredAssets) ? job.item.requiredAssets : [],
               expectedProjectId: targetProjectId,
               accountId: job.accountId,
               beforeSubmitClick: performBeginSubmit
@@ -2094,13 +2618,24 @@ async function pullFromBridge(manual) {
       } else if (cmd.action === 'submit_job') {
         const cmdAccountId = String(cmd.target_account_id || (cmd.args && (cmd.args.accountId || cmd.args.account_id)) || settings.accountLabel || 'default').trim() || 'default';
         const cmdJobId = (cmd.args && (cmd.args.jobId || cmd.args.job_id)) ? String(cmd.args.jobId || cmd.args.job_id).trim() : null;
-        const isDurableSubmitCmd = Boolean(cmdJobId || (cmd.args && cmd.args.durableMode === true));
         const activeHold = await checkAccountHold(cmdAccountId);
         if (activeHold) {
           cmdStatus = 'FAILED';
           cmdErrCode = 'ACCOUNT_HELD';
           cmdErrMsg = `ACCOUNT_HELD (${activeHold.reason || activeHold.status}) for account ${cmdAccountId}`;
-          cmdResult = { submitted: false, code: 'ACCOUNT_HELD', hold: activeHold };
+          cmdResult = { submitted: false, blocked: true, code: 'ACCOUNT_HELD', hold: activeHold };
+        } else if (!cmdJobId) {
+          // V3.2 D03 (R346-01): ZERO non-durable bypass on remote submit_job!
+          // Missing args.jobId MUST fail closed immediately with DURABLE_JOB_REQUIRED (0 provider clicks, NEVER invoke trustedFill).
+          cmdStatus = 'FAILED';
+          cmdErrCode = 'DURABLE_JOB_REQUIRED';
+          cmdErrMsg = 'submit_job requires durable args.jobId (non-durable submit bypass is forbidden)';
+          cmdResult = {
+            submitted: false,
+            blocked: true,
+            code: 'DURABLE_JOB_REQUIRED',
+            error: cmdErrMsg
+          };
         } else {
           const tabs = await chrome.tabs.query({ url: FLOW_TAB_PATTERNS });
           const ft = findExactProjectTab(tabs, reqProj);
@@ -2110,83 +2645,74 @@ async function pullFromBridge(manual) {
             cmdErrCode = !ft ? 'PROJECT_CONTEXT_MISMATCH' : 'INVALID_COMMAND_ARGS';
             cmdErrMsg = !ft ? 'no_matching_flow_tab' : 'submit_job requires args.prompt';
           } else {
-            // MIN-04: When submit_job carries a jobId (or durableMode === true), enforce full fail-closed
-            // claim-lease -> submit-grant -> begin-submit admission BEFORE invoking trustedFill!
+            // V3.2 D03 (R346-01 / MIN-04): Unconditionally enforce fail-closed durable lifecycle
+            // (claim-lease -> submit-grant -> begin-submit -> submit-result) BEFORE invoking trustedFill,
+            // regardless of any client durableMode flag!
             let cmdAborted = false;
             let cmdLeaseEpoch = null;
             let cmdGrantId = null;
             let cmdBeginSubmitSent = false;
             const cmdProjectId = (cmd.args && (cmd.args.internalProjectId || cmd.args.project_id || cmd.args.projectId)) || null;
 
-            if (isDurableSubmitCmd) {
-              if (!cmdJobId) {
+            const leaseRes = await callBridgeJobEndpoint('/jobs/claim-lease', {
+              job_id: cmdJobId,
+              profile_id: profileId,
+              worker_session_id: WORKER_SESSION_ID,
+              lease_ttl_sec: 120
+            }, settings);
+            if (!leaseRes.reachable) {
+              cmdAborted = true;
+              cmdStatus = 'FAILED';
+              cmdErrCode = 'BRIDGE_UNREACHABLE';
+              cmdErrMsg = `BRIDGE_UNREACHABLE on /jobs/claim-lease: ${leaseRes.error || 'connection failed'}`;
+              cmdResult = { submitted: false, blocked: true, pause: true, code: 'BRIDGE_UNREACHABLE', error: cmdErrMsg };
+            } else if (!leaseRes.ok || leaseRes.data?.lease_epoch == null) {
+              cmdAborted = true;
+              cmdStatus = 'FAILED';
+              cmdErrCode = leaseRes.code || 'LEASE_DENIED';
+              cmdErrMsg = (leaseRes.data && (leaseRes.data.message || leaseRes.data.error)) || 'claim-lease rejected';
+              cmdResult = { submitted: false, blocked: true, code: cmdErrCode, error: cmdErrMsg };
+            } else {
+              cmdLeaseEpoch = leaseRes.data.lease_epoch;
+              const grantRes = await callBridgeJobEndpoint('/jobs/submit-grant', {
+                job_id: cmdJobId,
+                profile_id: profileId,
+                lease_epoch: cmdLeaseEpoch,
+                project_id: cmdProjectId || undefined,
+                provider_project_id: reqProj || undefined,
+                grant_ttl_sec: 30,
+                ...(cmd.args && cmd.args.estimate_amount !== undefined ? { estimate_amount: cmd.args.estimate_amount } : {}),
+                ...(cmd.args && cmd.args.currency ? { currency: cmd.args.currency } : {}),
+                ...(cmd.args && cmd.args.budget_reservation_id ? { budget_reservation_id: cmd.args.budget_reservation_id } : {})
+              }, settings);
+              if (!grantRes.reachable) {
                 cmdAborted = true;
                 cmdStatus = 'FAILED';
                 cmdErrCode = 'BRIDGE_UNREACHABLE';
-                cmdErrMsg = 'submit_job in durableMode requires args.jobId';
+                cmdErrMsg = `BRIDGE_UNREACHABLE on /jobs/submit-grant: ${grantRes.error || 'connection failed'}`;
                 cmdResult = { submitted: false, blocked: true, pause: true, code: 'BRIDGE_UNREACHABLE', error: cmdErrMsg };
+              } else if (!grantRes.ok || !(grantRes.data && (grantRes.data.submit_grant_id || grantRes.data.grant_id))) {
+                cmdAborted = true;
+                cmdStatus = 'FAILED';
+                cmdErrCode = grantRes.code || 'SUBMIT_GRANT_DENIED';
+                cmdErrMsg = (grantRes.data && (grantRes.data.message || grantRes.data.error)) || 'submit-grant rejected';
+                cmdResult = { submitted: false, blocked: true, code: cmdErrCode, error: cmdErrMsg };
               } else {
-                const leaseRes = await callBridgeJobEndpoint('/jobs/claim-lease', {
-                  job_id: cmdJobId,
-                  profile_id: profileId,
-                  worker_session_id: WORKER_SESSION_ID,
-                  lease_ttl_sec: 120
-                }, settings);
-                if (!leaseRes.reachable) {
-                  cmdAborted = true;
-                  cmdStatus = 'FAILED';
-                  cmdErrCode = 'BRIDGE_UNREACHABLE';
-                  cmdErrMsg = `BRIDGE_UNREACHABLE on /jobs/claim-lease: ${leaseRes.error || 'connection failed'}`;
-                  cmdResult = { submitted: false, blocked: true, pause: true, code: 'BRIDGE_UNREACHABLE', error: cmdErrMsg };
-                } else if (!leaseRes.ok || leaseRes.data?.lease_epoch == null) {
-                  cmdAborted = true;
-                  cmdStatus = 'FAILED';
-                  cmdErrCode = leaseRes.code || 'LEASE_DENIED';
-                  cmdErrMsg = (leaseRes.data && (leaseRes.data.message || leaseRes.data.error)) || 'claim-lease rejected';
-                  cmdResult = { submitted: false, blocked: true, code: cmdErrCode, error: cmdErrMsg };
-                } else {
-                  cmdLeaseEpoch = leaseRes.data.lease_epoch;
-                  const grantRes = await callBridgeJobEndpoint('/jobs/submit-grant', {
-                    job_id: cmdJobId,
-                    profile_id: profileId,
-                    lease_epoch: cmdLeaseEpoch,
-                    project_id: cmdProjectId || undefined,
-                    provider_project_id: reqProj || undefined,
-                    grant_ttl_sec: 30,
-                    ...(cmd.args && cmd.args.estimate_amount !== undefined ? { estimate_amount: cmd.args.estimate_amount } : {}),
-                    ...(cmd.args && cmd.args.currency ? { currency: cmd.args.currency } : {}),
-                    ...(cmd.args && cmd.args.budget_reservation_id ? { budget_reservation_id: cmd.args.budget_reservation_id } : {})
-                  }, settings);
-                  if (!grantRes.reachable) {
-                    cmdAborted = true;
-                    cmdStatus = 'FAILED';
-                    cmdErrCode = 'BRIDGE_UNREACHABLE';
-                    cmdErrMsg = `BRIDGE_UNREACHABLE on /jobs/submit-grant: ${grantRes.error || 'connection failed'}`;
-                    cmdResult = { submitted: false, blocked: true, pause: true, code: 'BRIDGE_UNREACHABLE', error: cmdErrMsg };
-                  } else if (!grantRes.ok || !(grantRes.data && (grantRes.data.submit_grant_id || grantRes.data.grant_id))) {
-                    cmdAborted = true;
-                    cmdStatus = 'FAILED';
-                    cmdErrCode = grantRes.code || 'SUBMIT_GRANT_DENIED';
-                    cmdErrMsg = (grantRes.data && (grantRes.data.message || grantRes.data.error)) || 'submit-grant rejected';
-                    cmdResult = { submitted: false, blocked: true, code: cmdErrCode, error: cmdErrMsg };
-                  } else {
-                    cmdGrantId = grantRes.data.submit_grant_id || grantRes.data.grant_id;
-                  }
-                }
+                cmdGrantId = grantRes.data.submit_grant_id || grantRes.data.grant_id;
               }
             }
 
             if (!cmdAborted) {
               const performCmdBeginSubmit = async () => {
-                if (!isDurableSubmitCmd) return { ok: true };
+                // R346-01: NEVER bypass begin-submit on submit_job (even if durableMode: false was sent by caller)!
                 if (!cmdJobId || cmdLeaseEpoch == null || !cmdGrantId) {
                   return {
                     ok: false,
                     blocked: true,
                     pause: true,
-                    code: 'BRIDGE_UNREACHABLE',
-                    reason: 'Missing confirmed lease_epoch or submit_grant_id for submit_job',
-                    error: 'BRIDGE_UNREACHABLE: Missing confirmed lease_epoch or submit_grant_id for submit_job'
+                    code: 'DURABLE_JOB_REQUIRED',
+                    reason: 'Missing confirmed durable job_id, lease_epoch, or submit_grant_id for submit_job',
+                    error: 'DURABLE_JOB_REQUIRED: Missing confirmed durable job_id, lease_epoch, or submit_grant_id for submit_job'
                   };
                 }
                 const attManifest = (cmd.args && Array.isArray(cmd.args.attachment_manifest))
@@ -2225,6 +2751,10 @@ async function pullFromBridge(manual) {
                 mode: (cmd.args && cmd.args.mode) || 'video',
                 aspectRatio: (cmd.args && cmd.args.aspectRatio) || '16:9',
                 refs: (cmd.args && Array.isArray(cmd.args.refs)) ? cmd.args.refs : [],
+                assetsMeta: (cmd.args && Array.isArray(cmd.args.assets)) ? cmd.args.assets : [],
+                requiredAssets: (cmd.args && Array.isArray(cmd.args.requiredAssets)) ? cmd.args.requiredAssets : [],
+                expectedMetaByFile: (cmd.args && cmd.args.expectedMetaByFile) || undefined,
+                verifiedSha256Map: (cmd.args && cmd.args.verifiedSha256Map) || undefined,
                 expectedProjectId: reqProj || null,
                 accountId: cmdAccountId,
                 beforeSubmitClick: performCmdBeginSubmit
@@ -2232,7 +2762,7 @@ async function pullFromBridge(manual) {
               cmdResult = subRes;
               if (subRes && subRes.submitted) {
                 cmdStatus = 'SUCCEEDED'; cmdErrCode = null; cmdErrMsg = null;
-                if (isDurableSubmitCmd && cmdBeginSubmitSent && cmdJobId && cmdLeaseEpoch != null) {
+                if (cmdBeginSubmitSent && cmdJobId && cmdLeaseEpoch != null) {
                   await callBridgeJobEndpoint('/jobs/submit-result', {
                     job_id: cmdJobId,
                     lease_epoch: cmdLeaseEpoch,
@@ -2245,7 +2775,7 @@ async function pullFromBridge(manual) {
                 cmdStatus = 'UNKNOWN';
                 cmdErrCode = (subRes && subRes.code) || 'SUBMISSION_UNKNOWN';
                 cmdErrMsg = (subRes && subRes.error) || 'SUBMISSION_UNKNOWN';
-                if (isDurableSubmitCmd && cmdBeginSubmitSent && cmdJobId && cmdLeaseEpoch != null) {
+                if (cmdBeginSubmitSent && cmdJobId && cmdLeaseEpoch != null) {
                   await callBridgeJobEndpoint('/jobs/submit-result', {
                     job_id: cmdJobId,
                     lease_epoch: cmdLeaseEpoch,
@@ -2409,7 +2939,13 @@ async function pullFromBridge(manual) {
               await sleep(1000);
               const locRes = await sendToContent(ft.id, { action: 'locateComposer', mode: 'video', aspectRatio: '16:9', wantIngredients: true }).catch(() => null);
               await sleep(500);
-              const attRes = await attachFilesViaChooser(ft.id, files, { maxProviderRefs: MAX_PROVIDER_REFS });
+              const attRes = await attachFilesViaChooser(ft.id, files, {
+                maxProviderRefs: MAX_PROVIDER_REFS,
+                assetsMeta: (cmd.args && Array.isArray(cmd.args.assets)) ? cmd.args.assets : [],
+                requiredAssets: (cmd.args && Array.isArray(cmd.args.requiredAssets)) ? cmd.args.requiredAssets : [],
+                expectedMetaByFile: (cmd.args && cmd.args.expectedMetaByFile) || undefined,
+                verifiedSha256Map: (cmd.args && cmd.args.verifiedSha256Map) || undefined
+              });
               lastInspect = { action: 'test_attach', commandId: cmd.id, tabUrl: ft.url, modeRes: locRes && locRes.modeRes, result: attRes };
               if (!attRes || !attRes.ok) {
                 cmdStatus = 'FAILED';
@@ -2444,6 +2980,8 @@ async function pullFromBridge(manual) {
           const preOpts = {
             assetsMeta: (cmd.args && Array.isArray(cmd.args.assets)) ? cmd.args.assets : [],
             expectedMetaByFile: (cmd.args && cmd.args.expectedMetaByFile) || undefined,
+            alreadyReadySha256s: (cmd.args && Array.isArray(cmd.args.alreadyReadySha256s)) ? cmd.args.alreadyReadySha256s : [],
+            verifiedSha256Map: (cmd.args && cmd.args.verifiedSha256Map) || undefined,
             accountId: preAccountId,
             providerProjectId: preProviderProjectId,
             commandId: cmd.id

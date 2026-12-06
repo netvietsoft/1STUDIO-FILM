@@ -397,13 +397,14 @@ export function decodeImageBinary(
     };
   }
 
-  // 2. JPEG: FF D8 ... SOF ... SOS (FF DA) + non-empty scan bytes ... EOI (FF D9) + real pixel decode (F14)
+  // 2. JPEG: FF D8 ... DQT (FF DB) ... SOF ... SOS (FF DA) + non-empty scan bytes ... EOI (FF D9) + real pixel decode (F14)
   if (buf[0] === 0xFF && buf[1] === 0xD8) {
     let offset = 2;
     let width = 0;
     let height = 0;
     let hasSof = false;
     let hasSos = false;
+    let hasDqt = false;
     const sofMarkers = new Set([0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF]);
 
     while (offset + 2 <= byte_size) {
@@ -422,6 +423,89 @@ export function decodeImageBinary(
       const segLen = buf.readUInt16BE(offset);
       if (segLen < 2 || offset + segLen > byte_size) {
         return { valid: false, code: 'JPEG_INVALID_SEGMENT_LENGTH', sha256, byte_size, format: 'jpeg', width, height };
+      }
+      if (marker === 0xDB) {
+        // DQT (Define Quantization Table, ITU-T T.81 B.2.4.1): 1+ valid 8-bit (64B) or 16-bit (128B) non-zero table before SOS
+        const segEnd = offset + segLen;
+        let qPos = offset + 2;
+        let tablesInSeg = 0;
+        while (qPos < segEnd) {
+          const pqTq = buf[qPos];
+          qPos += 1;
+          const pq = pqTq >> 4;
+          const tq = pqTq & 0x0F;
+          if ((pq !== 0 && pq !== 1) || tq > 3) {
+            return {
+              valid: false,
+              code: 'JPEG_INVALID_DQT',
+              reason: `JPEG invalid DQT header (Pq=${pq}, Tq=${tq})`,
+              sha256,
+              byte_size,
+              format: 'jpeg',
+              width,
+              height,
+            };
+          }
+          const tableBytes = pq === 0 ? 64 : 128;
+          if (qPos + tableBytes > segEnd) {
+            return {
+              valid: false,
+              code: 'JPEG_INVALID_DQT',
+              reason: 'JPEG DQT table payload truncated',
+              sha256,
+              byte_size,
+              format: 'jpeg',
+              width,
+              height,
+            };
+          }
+          if (pq === 0) {
+            for (let k = 0; k < 64; k += 1) {
+              if (buf[qPos + k] === 0) {
+                return {
+                  valid: false,
+                  code: 'JPEG_INVALID_DQT',
+                  reason: 'JPEG DQT table contains zero quantization value',
+                  sha256,
+                  byte_size,
+                  format: 'jpeg',
+                  width,
+                  height,
+                };
+              }
+            }
+          } else {
+            for (let k = 0; k < 64; k += 1) {
+              if (buf.readUInt16BE(qPos + k * 2) === 0) {
+                return {
+                  valid: false,
+                  code: 'JPEG_INVALID_DQT',
+                  reason: 'JPEG 16-bit DQT table contains zero quantization value',
+                  sha256,
+                  byte_size,
+                  format: 'jpeg',
+                  width,
+                  height,
+                };
+              }
+            }
+          }
+          qPos += tableBytes;
+          tablesInSeg += 1;
+        }
+        if (tablesInSeg < 1) {
+          return {
+            valid: false,
+            code: 'JPEG_INVALID_DQT',
+            reason: 'JPEG DQT segment contains no quantization tables',
+            sha256,
+            byte_size,
+            format: 'jpeg',
+            width,
+            height,
+          };
+        }
+        hasDqt = true;
       }
       if (sofMarkers.has(marker)) {
         if (segLen < 7) {
@@ -463,7 +547,7 @@ export function decodeImageBinary(
           blocked: Boolean(px.blocked),
           verdict: px.blocked ? 'BLOCKED' : 'FAIL',
           exit_code: px.blocked ? EXIT_CODES.BLOCKED : EXIT_CODES.FAIL,
-          code: px.blocked ? (px.code || 'TOOL_MISSING') : 'JPEG_DECODE_FAILED',
+          code: px.blocked ? (px.code || 'TOOL_MISSING') : (!hasDqt ? 'JPEG_MISSING_DQT' : 'JPEG_DECODE_FAILED'),
           reason: px.reason,
           sha256,
           byte_size,
@@ -474,6 +558,23 @@ export function decodeImageBinary(
         };
       }
       pixelDecodeVerified = px.checked;
+    }
+    // Fail-closed against AVI-MJPEG default-table spoof (SOI + SOF0 + SOS + garbage + EOI without DQT 0xFFDB)
+    if (!hasDqt) {
+      return {
+        valid: false,
+        blocked: false,
+        verdict: 'FAIL',
+        exit_code: EXIT_CODES.FAIL,
+        code: 'JPEG_MISSING_DQT',
+        reason: 'JPEG is missing required DQT (0xFFDB) quantization table marker before SOS',
+        sha256,
+        byte_size,
+        format: 'jpeg',
+        width,
+        height,
+        pixel_decode_verified: false,
+      };
     }
     return {
       valid: true,

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // AUTO-GENERATED FROM canonical bridge/flow-bridge.js by scripts/build-mcpb.cjs
 // DO NOT EDIT DIRECTLY — run: node TOOLS/ExtentionVideo/bridge/scripts/build-mcpb.cjs
-// canonical_sha256=4cd379e6047c6e5cb6e797c91d60ecf30a215d8486c67729466089f70d31dedb
-// source_commit=7b54ab878b270b5a1ba5bc2799340acf2cd3a999
-// build_id=mcpb-4cd379e6047c
+// canonical_sha256=62d34c4e754de32e8befec44e6ac848b4fbf816d55d9385348232bcab3a5a1bf
+// source_commit=34611942e661daaba23c9e31dcab579167726678
+// build_id=mcpb-62d34c4e754d
 // flow-bridge.js — Cầu nối 1STUDIO Film Core V3.1 (HTTP + MCP stdio → Extension "Claude to Flow").
 // Chạy đồng thời 2 vai:
 //   1. MCP server (stdio, JSON-RPC ndjson) — Claude Desktop / MCP client gọi tools.
@@ -98,6 +98,12 @@ function getRuntime() {
   const jobService = new JobService(db, { accountPolicy, assetService, costLedger });
   const reconcileService = new ReconcileService(db, jobService);
   _runtime = { db, accountPolicy, assetService, commandService, costLedger, jobService, reconcileService };
+  // V3.2 D03 (R346-06): Quarantine legacy incomplete QUEUED/CREATED batches immediately on runtime init
+  try {
+    quarantineIncompleteLegacyBatches(db, { actor: 'bridge_startup_quarantine' });
+  } catch (qErr) {
+    console.error('[flow-bridge] Startup legacy batch quarantine warning:', qErr && qErr.message);
+  }
   return _runtime;
 }
 
@@ -365,6 +371,153 @@ function tryResolveLocalProjectFile(rawPath) {
 }
 
 /**
+ * V3.2 D06 (RT-MAJ-02): Stage a local reference asset under a content-addressed filename
+ * `<stem>__sha256_<12hex><ext>` inside `os.tmpdir()/1studio-flow-stage/` (or caller stagingDir)
+ * after verifying the real on-disk SHA-256 bytes. Eliminates plain-filename gallery collisions!
+ */
+function stageContentAddressedAsset(filePath, sha256Hex = null, stagingDir = null) {
+  if (!filePath || typeof filePath !== 'string' || !String(filePath).trim()) {
+    throw new BridgeAppError(400, 'INVALID_ASSET_PATH', 'stageContentAddressedAsset requires a non-empty filePath');
+  }
+  const absPath = path.resolve(String(filePath).trim());
+  if (!fs.existsSync(absPath)) {
+    throw new BridgeAppError(404, 'ASSET_FILE_NOT_FOUND', `Asset file not found for staging: ${absPath}`);
+  }
+  const stat = fs.statSync(absPath);
+  if (!stat.isFile()) {
+    throw new BridgeAppError(400, 'INVALID_ASSET_PATH', `Asset path is not a regular file: ${absPath}`);
+  }
+
+  const hashed = hashFileSync(absPath);
+  const actualSha = String(hashed.sha256 || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(actualSha)) {
+    throw new BridgeAppError(500, 'ASSET_HASH_FAILED', `Failed to compute SHA-256 for ${absPath}`);
+  }
+
+  const expectedSha =
+    sha256Hex !== null && sha256Hex !== undefined && String(sha256Hex).trim()
+      ? String(sha256Hex).trim().toLowerCase()
+      : null;
+  if (expectedSha) {
+    if (!/^[a-f0-9]{64}$/.test(expectedSha)) {
+      throw new BridgeAppError(400, 'INVALID_SHA256', `Invalid sha256Hex provided for staging: ${sha256Hex}`);
+    }
+    if (actualSha !== expectedSha) {
+      throw new BridgeAppError(
+        409,
+        'ASSET_SHA256_MISMATCH',
+        `On-disk bytes for "${path.basename(absPath)}" (${actualSha.slice(0, 12)}) do not match expected sha256 (${expectedSha.slice(0, 12)})`,
+        { actual_sha256: actualSha, expected_sha256: expectedSha }
+      );
+    }
+  }
+
+  const origBase = path.basename(absPath);
+  const ext = path.extname(origBase);
+  const rawStem = ext ? origBase.slice(0, -ext.length) : origBase;
+  const cleanStem = rawStem.replace(/__(?:sha256|sha)_[a-f0-9]{8,64}$/i, '') || 'asset';
+  const sha12 = actualSha.slice(0, 12);
+  const stagedFilename = `${cleanStem}__sha256_${sha12}${ext}`;
+
+  const resolvedStageDir = path.resolve(
+    stagingDir && String(stagingDir).trim()
+      ? String(stagingDir).trim()
+      : path.join(os.tmpdir(), '1studio-flow-stage')
+  );
+  fs.mkdirSync(resolvedStageDir, { recursive: true });
+  const stagedFilePath = path.join(resolvedStageDir, stagedFilename);
+
+  let needsCopy = true;
+  if (fs.existsSync(stagedFilePath)) {
+    try {
+      const existingStat = fs.statSync(stagedFilePath);
+      if (existingStat.isFile() && existingStat.size === hashed.byte_size) {
+        const existingSha = hashFileSync(stagedFilePath).sha256;
+        if (existingSha === actualSha) {
+          needsCopy = false;
+        }
+      }
+    } catch {
+      needsCopy = true;
+    }
+  }
+  if (needsCopy) {
+    const tmpPath = `${stagedFilePath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+    try {
+      fs.copyFileSync(absPath, tmpPath);
+      try {
+        fs.renameSync(tmpPath, stagedFilePath);
+      } catch (renErr) {
+        // Handle concurrent copy race on Windows where another writer created the identical target simultaneously
+        if (fs.existsSync(stagedFilePath) && hashFileSync(stagedFilePath).sha256 === actualSha) {
+          try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+        } else {
+          throw renErr;
+        }
+      }
+    } catch (copyErr) {
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+      throw copyErr;
+    }
+  }
+
+  return {
+    ok: true,
+    stagedFilePath,
+    stagedFilename,
+    sha256: actualSha,
+    byte_size: hashed.byte_size,
+    originalFilePath: absPath,
+    stagingDir: resolvedStageDir,
+  };
+}
+
+/**
+ * V3.2 D06 (RT-MAJ-02): Build a scoped verifiedSha256Map from SQLite `asset_uploads`
+ * containing ONLY READY entries backed by real `provider_asset_id` or `upload_operation_id`.
+ */
+function buildVerifiedSha256Map(db, { provider = 'google-flow', account_id, provider_project_id, sha256s = [] } = {}) {
+  const out = {};
+  if (!db || !account_id || !provider_project_id) return out;
+  const cleanShas = [...new Set(
+    (Array.isArray(sha256s) ? sha256s : [])
+      .filter((s) => typeof s === 'string' && /^[a-f0-9]{64}$/i.test(s.trim()))
+      .map((s) => s.trim().toLowerCase())
+  )];
+  if (!cleanShas.length) return out;
+  const placeholders = cleanShas.map(() => '?').join(', ');
+  const rows = db.queryAll(
+    `SELECT asset_id, asset_revision, sha256, provider_asset_id, verification_level, evidence_locator, verified_at
+     FROM asset_uploads
+     WHERE provider = ?
+       AND account_id = ?
+       AND provider_project_id = ?
+       AND status = 'READY'
+       AND sha256 IN (${placeholders})`,
+    [String(provider), String(account_id), String(provider_project_id), ...cleanShas]
+  );
+  for (const row of rows) {
+    const sha = String(row.sha256 || '').trim().toLowerCase();
+    if (!sha) continue;
+    const opMatch = String(row.evidence_locator || '').match(/[?&#]op=([^&#]+)/i);
+    const uploadOpId = opMatch ? decodeURIComponent(opMatch[1]) : null;
+    if (!row.provider_asset_id && !uploadOpId) continue;
+    out[sha] = {
+      sha256: sha,
+      asset_id: row.asset_id,
+      asset_revision: Number(row.asset_revision),
+      provider_asset_id: row.provider_asset_id || null,
+      upload_operation_id: uploadOpId || null,
+      verification_level: row.verification_level || null,
+      evidence_locator: row.evidence_locator || null,
+      verified_at: row.verified_at || null,
+      status: 'READY',
+    };
+  }
+  return out;
+}
+
+/**
  * F04 — Record one or more asset upload receipts into SQLite `asset_uploads` and immediately
  * refresh all matching `WAIT_ASSETS` jobs to `READY` when 100% of their required assets are READY.
  */
@@ -397,10 +550,28 @@ function recordAssetUploadReceiptsAndRefresh(rawReceipts, defaults = {}) {
         ) || null;
     }
 
+    const status = String(raw.status || 'READY').toUpperCase();
+    const providerAssetId = raw.provider_asset_id || raw.providerAssetId || null;
+    const evidenceLocator = raw.evidence_locator || raw.evidenceLocator || null;
+    const verificationLevel = raw.verification_level || raw.verificationLevel || null;
+    const uploadOperationId = raw.upload_operation_id || raw.uploadOperationId || null;
+    const uploadedBytesVerified =
+      raw.uploaded_bytes_verified !== undefined
+        ? raw.uploaded_bytes_verified
+        : raw.uploadedBytesVerified !== undefined
+          ? raw.uploadedBytesVerified
+          : undefined;
+    const observedSha256 = raw.observed_sha256 || raw.observedSha256 || null;
+
     let assetId = raw.asset_id || raw.assetId || (cmdMeta && cmdMeta.asset_id) || null;
     let assetRevision =
       raw.asset_revision ?? raw.assetRevision ?? (cmdMeta ? cmdMeta.asset_revision : null);
-    let sha = raw.sha256 || (cmdMeta && cmdMeta.sha256) || null;
+    let sha =
+      raw.sha256 ||
+      observedSha256 ||
+      (status !== 'READY' ? raw.expected_sha256 || raw.expectedSha256 || null : null) ||
+      (cmdMeta && cmdMeta.sha256) ||
+      null;
 
     // Hash local file inside ALLOWED_PROJECTS_ROOT if sha256 not supplied in receipt
     if ((!sha || !assetId) && filePath) {
@@ -447,10 +618,6 @@ function recordAssetUploadReceiptsAndRefresh(rawReceipts, defaults = {}) {
       defaults.project_id ||
       null;
     const provider = String(raw.provider || defaults.provider || 'google-flow').trim() || 'google-flow';
-    const status = String(raw.status || 'READY').toUpperCase();
-    const providerAssetId = raw.provider_asset_id || raw.providerAssetId || null;
-    const evidenceLocator = raw.evidence_locator || raw.evidenceLocator || null;
-    const verificationLevel = raw.verification_level || raw.verificationLevel || null;
 
     const rec = assetService.recordUploadState({
       asset_id: assetId,
@@ -463,6 +630,9 @@ function recordAssetUploadReceiptsAndRefresh(rawReceipts, defaults = {}) {
       provider_asset_id: providerAssetId,
       verification_level: verificationLevel,
       evidence_locator: evidenceLocator,
+      upload_operation_id: uploadOperationId,
+      uploaded_bytes_verified: uploadedBytesVerified,
+      observed_sha256: observedSha256,
       error_code: raw.error_code || raw.errorCode || null,
       error_message: raw.error_message || raw.errorMessage || null,
       actor: raw.actor || defaults.actor || 'extension',
@@ -640,10 +810,11 @@ function submitScenesBatch(input, { actor = 'api', simulateMidBatchErrorAt = nul
     const dbJobCount = dbJobsRow ? Number(dbJobsRow.cnt) : 0;
     const expectedCount = prepared.prompts.length;
 
-    // F06 / MIN-03: Fail closed if an existing batch row is incomplete or stuck in PREPARING / CREATED!
+    // F06 / MIN-03 / R346-06: Fail closed if an existing batch row is incomplete, quarantined (BLOCKED), or stuck in PREPARING / CREATED!
     if (
       existingBatch.status === 'PREPARING' ||
       existingBatch.status === 'CREATED' ||
+      existingBatch.status === 'BLOCKED' ||
       storedJobIds.length !== expectedCount ||
       dbJobCount !== expectedCount
     ) {
@@ -733,6 +904,22 @@ function submitScenesBatch(input, { actor = 'api', simulateMidBatchErrorAt = nul
     jobIds.push(prepJob.job_id);
     if (Array.isArray(prepJob.ops) && prepJob.ops.length > 0) {
       allJobOps.push(...prepJob.ops);
+    }
+  }
+
+  // V3.2 D06 (RT-MAJ-02): Stage content-addressed copies after idempotency checks pass
+  // (NOT included in canonicalRefFingerprintsByShot / payloadHash so batch idempotency stays deterministic!)
+  for (const shotAssets of requiredAssetsByShot) {
+    for (const asset of shotAssets) {
+      if (asset && asset.local_path && asset.sha256) {
+        try {
+          const staged = stageContentAddressedAsset(asset.local_path, asset.sha256);
+          asset.stagedFilePath = staged.stagedFilePath;
+          asset.stagedFilename = staged.stagedFilename;
+        } catch {
+          // Non-fatal if local staging unavailable; extension falls back safely to real upload
+        }
+      }
     }
   }
 
@@ -845,7 +1032,7 @@ function submitScenesBatch(input, { actor = 'api', simulateMidBatchErrorAt = nul
 }
 
 function dispatchBridgeControl(input, { actor = 'api' } = {}) {
-  const { accountPolicy, assetService, commandService, jobService } = getRuntime();
+  const { db, accountPolicy, assetService, commandService, jobService } = getRuntime();
   const action = String((input && input.action) || '').trim();
   if (!VALID_COMMANDS.has(action)) {
     throw new BridgeAppError(400, 'INVALID_COMMAND_ACTION', 'action phải thuộc: ' + [...VALID_COMMANDS].join(' | '));
@@ -871,8 +1058,8 @@ function dispatchBridgeControl(input, { actor = 'api' } = {}) {
     (args && (args.providerProjectId || args.provider_project_id || args.projectId)) ||
     null;
 
-  // F04: Enrich preupload_assets command payload with authoritative asset metadata
-  // (asset_id, asset_revision, sha256, account_id, provider_project_id, filePath) when available.
+  // F04 + V3.2 D06 (RT-MAJ-02): Enrich preupload_assets command payload with authoritative asset metadata,
+  // content-addressed stagedFilePath (`<stem>__sha256_<12hex><ext>`), and scoped verifiedSha256Map.
   if (action === 'preupload_assets' && Array.isArray(args.files) && args.files.length > 0) {
     const existingAssets = Array.isArray(args.assets) ? args.assets : [];
     const enrichedAssets = [];
@@ -889,18 +1076,19 @@ function dispatchBridgeControl(input, { actor = 'api' } = {}) {
         ) || null;
       let assetId = (provided && provided.asset_id) || null;
       let assetRevision = provided && provided.asset_revision != null ? Number(provided.asset_revision) : null;
-      let sha = (provided && provided.sha256) || null;
+      let sha = (provided && provided.sha256) ? String(provided.sha256).trim().toLowerCase() : null;
+      let stagedFilePath = null;
+      let stagedFilename = null;
 
+      const localInfo = tryResolveLocalProjectFile(fileStr);
+      if (localInfo) {
+        const staged = stageContentAddressedAsset(localInfo.absPath, sha);
+        sha = staged.sha256;
+        stagedFilePath = staged.stagedFilePath;
+        stagedFilename = staged.stagedFilename;
+        if (!assetId) assetId = `ref_${sha256Hex(localInfo.relNorm).slice(0, 16)}`;
+      }
       if (!sha || !assetId || assetRevision == null) {
-        const localInfo = tryResolveLocalProjectFile(fileStr);
-        if (localInfo) {
-          try {
-            if (!sha) sha = hashFileSync(localInfo.absPath).sha256;
-            if (!assetId) assetId = `ref_${sha256Hex(localInfo.relNorm).slice(0, 16)}`;
-          } catch {
-            // keep best-effort metadata
-          }
-        }
         const reg = assetService.findRegisteredAsset({
           asset_id: assetId,
           asset_revision: assetRevision,
@@ -916,6 +1104,8 @@ function dispatchBridgeControl(input, { actor = 'api' } = {}) {
       enrichedAssets.push({
         filePath: fileStr,
         filename: fname,
+        stagedFilePath,
+        stagedFilename,
         asset_id: assetId,
         asset_revision: assetRevision,
         sha256: sha,
@@ -924,6 +1114,27 @@ function dispatchBridgeControl(input, { actor = 'api' } = {}) {
       });
     }
     args.assets = enrichedAssets;
+    // V3.2 D06 (R346-02 / RT-MAJ-02): Supply ONLY server-verified READY sha256s + verifiedSha256Map scoped
+    // to this exact (provider, account_id, provider_project_id) so extension NEVER skips changed bytes by filename!
+    const candidateShas = enrichedAssets.map((a) => a.sha256).filter(Boolean);
+    if (candidateShas.length > 0 && targetProjectId) {
+      if (typeof assetService.listReadySha256s === 'function') {
+        args.alreadyReadySha256s = assetService.listReadySha256s({
+          provider: 'google-flow',
+          account_id: targetAccountId,
+          provider_project_id: targetProjectId,
+          sha256s: candidateShas,
+        });
+      }
+      args.verifiedSha256Map = buildVerifiedSha256Map(db, {
+        provider: 'google-flow',
+        account_id: targetAccountId,
+        provider_project_id: targetProjectId,
+        sha256s: candidateShas,
+      });
+    } else if (!Array.isArray(args.alreadyReadySha256s)) {
+      args.alreadyReadySha256s = [];
+    }
   }
 
   // RT-02 / CRIT-03: Generation-triggering commands MUST respect shared account hold across HTTP & MCP!
@@ -937,6 +1148,139 @@ function dispatchBridgeControl(input, { actor = 'api' } = {}) {
         `Account "${targetAccountId}" is held (${hold.status}: ${hold.reason}); command "${action}" blocked.`,
         { hold, retryable: hold.status === 'ACTIVE' }
       );
+    }
+  }
+
+  // V3.2 D03 (R346-01): Every remote submit_job command MUST carry a durable jobId!
+  if (action === 'submit_job' && !targetJobId) {
+    throw new BridgeAppError(
+      400,
+      'DURABLE_JOB_REQUIRED',
+      'submit_job command requires durable args.jobId / args.job_id (non-durable submit bypass is forbidden)'
+    );
+  }
+
+  // V3.2 D06 (RT-MAJ-02): Enrich submit_job refs/requiredAssets with content-addressed stagedFilePath
+  // (`<stem>__sha256_<12hex><ext>`), sha256 metadata, and scoped verifiedSha256Map!
+  if (action === 'submit_job') {
+    const existingJob = targetJobId ? jobService.getJob(targetJobId) : null;
+    const jobReqAssets = existingJob && Array.isArray(existingJob.required_assets) ? existingJob.required_assets : [];
+    const rawRefs = Array.isArray(args.refs) ? args.refs.filter(Boolean) : [];
+    const existingAssets = Array.isArray(args.assets)
+      ? args.assets
+      : Array.isArray(args.requiredAssets)
+        ? args.requiredAssets
+        : [];
+    const refPaths = rawRefs.length > 0
+      ? rawRefs
+      : [
+          ...existingAssets.map((a) => a && (a.filePath || a.local_path)).filter(Boolean),
+          ...jobReqAssets.map((a) => a && (a.local_path || a.filePath)).filter(Boolean),
+        ];
+    if (refPaths.length > 0 || existingAssets.length > 0 || jobReqAssets.length > 0) {
+      const uniqueRefPaths = [...new Set(refPaths.map((p) => String(p)))];
+      const enrichedSubmitAssets = [];
+      const seenAssetKeys = new Set();
+
+      const resolveAndStageSubmitAsset = (fileStr, providedHint = null) => {
+        const fname = fileStr ? path.basename(fileStr) : (providedHint && providedHint.filename) || '';
+        const provided =
+          providedHint ||
+          existingAssets.find(
+            (a) =>
+              a &&
+              ((fileStr && (a.filePath === fileStr || a.local_path === fileStr)) ||
+                (fname && a.filename && String(a.filename).toLowerCase() === fname.toLowerCase()))
+          ) ||
+          jobReqAssets.find(
+            (a) =>
+              a &&
+              ((fileStr && (a.local_path === fileStr || a.filePath === fileStr)) ||
+                (fname && a.filename && String(a.filename).toLowerCase() === fname.toLowerCase()))
+          ) ||
+          null;
+        let assetId = (provided && provided.asset_id) || null;
+        let assetRevision = provided && provided.asset_revision != null ? Number(provided.asset_revision) : null;
+        let sha = (provided && provided.sha256) ? String(provided.sha256).trim().toLowerCase() : null;
+        let stagedFilePath = null;
+        let stagedFilename = null;
+
+        const localInfo = fileStr ? tryResolveLocalProjectFile(fileStr) : null;
+        if (localInfo) {
+          const staged = stageContentAddressedAsset(localInfo.absPath, sha);
+          sha = staged.sha256;
+          stagedFilePath = staged.stagedFilePath;
+          stagedFilename = staged.stagedFilename;
+          if (!assetId) assetId = `ref_${sha256Hex(localInfo.relNorm).slice(0, 16)}`;
+        }
+        if (sha || assetId) {
+          const reg = assetService.findRegisteredAsset({
+            asset_id: assetId,
+            asset_revision: assetRevision,
+            sha256: sha,
+            project_id:
+              args.internalProjectId ||
+              args.project_id ||
+              (existingJob && existingJob.project_id) ||
+              args.projectId ||
+              null,
+          });
+          if (reg) {
+            assetId = reg.asset_id;
+            assetRevision = Number(reg.asset_revision);
+            sha = reg.sha256;
+          }
+        }
+        const dedupeKey = fileStr || `${assetId || ''}:${sha || ''}:${fname}`;
+        if (seenAssetKeys.has(dedupeKey)) return;
+        seenAssetKeys.add(dedupeKey);
+        enrichedSubmitAssets.push({
+          filePath: fileStr || (provided && (provided.filePath || provided.local_path)) || null,
+          local_path: fileStr || (provided && (provided.local_path || provided.filePath)) || null,
+          filename: fname || null,
+          stagedFilePath,
+          stagedFilename,
+          asset_id: assetId,
+          asset_revision: assetRevision,
+          sha256: sha,
+          account_id: (provided && provided.account_id) || targetAccountId,
+          provider_project_id:
+            (provided && provided.provider_project_id) ||
+            targetProjectId ||
+            (existingJob && existingJob.provider_project_id) ||
+            null,
+        });
+      };
+
+      for (const fp of uniqueRefPaths) resolveAndStageSubmitAsset(fp, null);
+      for (const a of [...existingAssets, ...jobReqAssets]) {
+        if (a && typeof a === 'object') {
+          resolveAndStageSubmitAsset(a.filePath || a.local_path || null, a);
+        }
+      }
+
+      if (enrichedSubmitAssets.length > 0) {
+        args.assets = enrichedSubmitAssets;
+        args.requiredAssets = enrichedSubmitAssets;
+        const candidateShas = enrichedSubmitAssets.map((a) => a.sha256).filter(Boolean);
+        const effProj = targetProjectId || (existingJob && existingJob.provider_project_id) || null;
+        if (candidateShas.length > 0 && effProj) {
+          if (typeof assetService.listReadySha256s === 'function') {
+            args.alreadyReadySha256s = assetService.listReadySha256s({
+              provider: 'google-flow',
+              account_id: targetAccountId,
+              provider_project_id: effProj,
+              sha256s: candidateShas,
+            });
+          }
+          args.verifiedSha256Map = buildVerifiedSha256Map(db, {
+            provider: 'google-flow',
+            account_id: targetAccountId,
+            provider_project_id: effProj,
+            sha256s: candidateShas,
+          });
+        }
+      }
     }
   }
 
@@ -960,19 +1304,119 @@ function dispatchBridgeControl(input, { actor = 'api' } = {}) {
   return { ok: true, idempotent: !!enq.idempotent, command: enq.command };
 }
 
+/**
+ * V3.2 D03 (R346-06) — Validate that a QUEUED/CREATED batch has complete durable job manifests
+ * (`payload.jobIds.length === prompts.length > 0`) AND matching SQLite `generation_jobs` rows.
+ * Any legacy incomplete batch is AUTOMATICALLY QUARANTINED (`status = 'BLOCKED'` + audit event
+ * `LEGACY_INCOMPLETE_BATCH_QUARANTINED`) and NEVER served on `GET /pending`.
+ */
+function inspectAndQuarantineBatchIfIncomplete(db, batchRow, { actor = 'bridge_quarantine', source = 'pending_read' } = {}) {
+  let payload;
+  let payloadValidJson = true;
+  try {
+    payload = JSON.parse(batchRow.payload_json || '{}');
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      payload = {};
+      payloadValidJson = false;
+    }
+  } catch {
+    payload = {};
+    payloadValidJson = false;
+  }
+
+  const prompts = Array.isArray(payload.prompts) ? payload.prompts : [];
+  const storedJobIds = Array.isArray(payload.jobIds)
+    ? payload.jobIds.filter((jid) => typeof jid === 'string' && jid.trim())
+    : [];
+  const totalJobsCol = Math.max(0, Number(batchRow.total_jobs || 0));
+  const expectedCount = prompts.length > 0 ? prompts.length : totalJobsCol;
+
+  const dbJobsRow = db.queryOne('SELECT COUNT(*) AS cnt FROM generation_jobs WHERE batch_id = ?', [
+    batchRow.batch_id,
+  ]);
+  const dbJobCount = dbJobsRow ? Number(dbJobsRow.cnt) : 0;
+
+  const isComplete =
+    payloadValidJson &&
+    expectedCount > 0 &&
+    (prompts.length === 0 || (storedJobIds.length === prompts.length && dbJobCount === prompts.length)) &&
+    storedJobIds.length === expectedCount &&
+    dbJobCount === expectedCount &&
+    (totalJobsCol === 0 || prompts.length === 0 || totalJobsCol === prompts.length);
+
+  if (!isComplete) {
+    const nowIso = toIso();
+    const quarantineEv = db.buildLogEventOp({
+      event_type: 'LEGACY_INCOMPLETE_BATCH_QUARANTINED',
+      entity_type: 'batch',
+      entity_id: batchRow.batch_id,
+      from_state: batchRow.status,
+      to_state: 'BLOCKED',
+      actor,
+      reason: 'legacy_incomplete_batch_manifest_or_job_count_mismatch',
+      payload: {
+        batch_id: batchRow.batch_id,
+        idempotency_key: batchRow.idempotency_key || null,
+        source,
+        payload_valid_json: payloadValidJson,
+        prompts_count: prompts.length,
+        total_jobs_column: totalJobsCol,
+        expected_count: expectedCount,
+        stored_job_ids_count: storedJobIds.length,
+        db_jobs_count: dbJobCount,
+      },
+      now: nowIso,
+    });
+    db.tx([
+      {
+        mode: 'run',
+        sql: `UPDATE batches SET status = 'BLOCKED', updated_at = ? WHERE batch_id = ? AND status IN ('QUEUED', 'CREATED')`,
+        params: [nowIso, batchRow.batch_id],
+      },
+      quarantineEv.op,
+    ]);
+    console.error(
+      `[flow-bridge] QUARANTINED incomplete batch ${batchRow.batch_id} (${batchRow.status} -> BLOCKED; prompts=${prompts.length}, storedJobIds=${storedJobIds.length}, dbJobs=${dbJobCount})`
+    );
+    return {
+      valid: false,
+      quarantined: true,
+      batch_id: batchRow.batch_id,
+      event_id: quarantineEv.event_id,
+    };
+  }
+
+  if (!payload.id) payload.id = batchRow.batch_id;
+  return { valid: true, quarantined: false, payload };
+}
+
+function quarantineIncompleteLegacyBatches(dbOverride = null, { actor = 'bridge_startup_quarantine' } = {}) {
+  const db = dbOverride || getRuntime().db;
+  const rows = db.queryAll(`SELECT * FROM batches WHERE status IN ('QUEUED', 'CREATED') ORDER BY created_at ASC`);
+  const quarantined = [];
+  for (const r of rows) {
+    const res = inspectAndQuarantineBatchIfIncomplete(db, r, { actor, source: 'startup_sweep' });
+    if (res.quarantined) {
+      quarantined.push(res.batch_id);
+    }
+  }
+  return { ok: true, checked: rows.length, quarantined };
+}
+
 function getPendingBatchesFromDb() {
   const { db } = getRuntime();
   const rows = db.queryAll(`SELECT * FROM batches WHERE status = 'QUEUED' ORDER BY created_at ASC`);
   let defaultPending = null;
   const byProject = {};
   for (const r of rows) {
-    let payload;
-    try {
-      payload = JSON.parse(r.payload_json || '{}');
-    } catch {
-      payload = {};
+    const check = inspectAndQuarantineBatchIfIncomplete(db, r, {
+      actor: 'bridge_pending_guard',
+      source: 'get_pending',
+    });
+    if (!check.valid) {
+      continue; // Quarantined to BLOCKED — NEVER serve incomplete batch on GET /pending!
     }
-    if (!payload.id) payload.id = r.batch_id;
+    const payload = check.payload;
     if (r.provider_project_id) {
       // Strict FIFO (ORDER BY created_at ASC): never clobber an older queued batch for the same project (MAJ-04 #5)
       if (!byProject[r.provider_project_id]) {
@@ -1482,6 +1926,20 @@ const server = http.createServer(async (req, res) => {
                 provider_asset_id: itemProviderAssetId,
                 verification_level: (isObj && (fp.verification_level || fp.verificationLevel)) || null,
                 evidence_locator: itemEvidenceLocator,
+                upload_operation_id:
+                  (isObj && (fp.upload_operation_id || fp.uploadOperationId)) ||
+                  data.upload_operation_id ||
+                  data.uploadOperationId ||
+                  resObj.upload_operation_id ||
+                  resObj.uploadOperationId ||
+                  null,
+                uploaded_bytes_verified:
+                  isObj && fp.uploaded_bytes_verified !== undefined
+                    ? fp.uploaded_bytes_verified
+                    : isObj && fp.uploadedBytesVerified !== undefined
+                      ? fp.uploadedBytesVerified
+                      : undefined,
+                observed_sha256: (isObj && (fp.observed_sha256 || fp.observedSha256)) || null,
                 status: 'READY',
               };
             });
@@ -1806,6 +2264,11 @@ if (require.main === module) {
     }
   });
   server.listen(PORT, '127.0.0.1', () => {
+    try {
+      quarantineIncompleteLegacyBatches();
+    } catch (qErr) {
+      console.error('[flow-bridge] Startup legacy batch quarantine warning:', qErr && qErr.message);
+    }
     console.error(`[flow-bridge] HTTP V3.1 sẵn sàng: http://127.0.0.1:${PORT} (SQLite WAL: ${DB_PATH})`);
   });
 
@@ -1857,7 +2320,10 @@ module.exports = {
   TOOLS,
   VALID_COMMANDS,
   getRuntime,
+  stageContentAddressedAsset,
+  buildVerifiedSha256Map,
   submitScenesBatch,
+  quarantineIncompleteLegacyBatches,
   recordAssetUploadReceiptsAndRefresh,
   dispatchBridgeControl,
   getBridgeStatus,

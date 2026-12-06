@@ -7,6 +7,7 @@
  * Strict aggregation precedence: FAIL (2) > BLOCKED (4) > REVIEW (3) > PASS (0).
  * Delegates check aggregation & ReleaseManifest validation directly to TOOLS/film-core/contracts/index.mjs.
  */
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -21,7 +22,24 @@ import {
 } from '../contracts/index.mjs';
 import { ArtifactResolver, checkEvidenceFreshness } from './evidence/provenance.mjs';
 
-export const RELEASE_GATE_VERSION = 'film-core-release-gate/3.1.0';
+export const RELEASE_GATE_VERSION = 'film-core-release-gate/3.2.0';
+
+export const ALLOWED_APPROVAL_ACTOR_TYPES = Object.freeze([
+  'human',
+  'service',
+  'operator',
+  'admin',
+]);
+
+export const DEFAULT_TRUSTED_SERVICE_PRINCIPALS = Object.freeze([
+  'film-core-qa',
+  'qa-service',
+  'qc-engine',
+  'studio-service',
+  'agent-3',
+  'agent-13',
+  'system-qa',
+]);
 
 export const VERDICT_PRIORITY = Object.freeze({
   PASS: 0,
@@ -88,6 +106,70 @@ export function aggregateVerdicts(verdicts = [], options = {}) {
  *    (type === 'human_session', non-empty matching session_id on both approval & caller_identity,
  *    verified !== false); generic type === 'human' or untrusted auth_token_verified are rejected.
  */
+function verifyServiceApprovalHmac(approval, secret) {
+  if (!secret || typeof secret !== 'string' || secret.length < 16) return false;
+  const sig = approval?.hmac_signature || approval?.signature || null;
+  if (typeof sig !== 'string' || !/^[a-f0-9]{64}$/i.test(sig.trim())) return false;
+  const payload = {
+    approval_id: approval.approval_id || null,
+    actor_type: String(approval.actor_type || '').toLowerCase(),
+    actor_id: String(approval.actor_id || approval.approver_id || approval.actor_name || ''),
+    subject_hash:
+      approval.subject_hash ||
+      approval.target_hash ||
+      approval.artifact_hash ||
+      approval.take_sha256 ||
+      approval.master_sha256 ||
+      null,
+    episode_id: approval.episode_id || null,
+    shot_id: approval.shot_id || null,
+    take_id: approval.take_id || approval.subject_id || null,
+    policy_hash: approval.policy_hash || null,
+  };
+  const expectedHex = crypto
+    .createHmac('sha256', secret)
+    .update(computeCanonicalSha256(payload), 'utf8')
+    .digest('hex');
+  const providedBuf = Buffer.from(sig.trim().toLowerCase(), 'hex');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  return providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+function verifyApprovalInAuthoritativeStore(approval, approvalStore, { expectedSubjectHash = null } = {}) {
+  if (!approvalStore || !approval?.approval_id) return false;
+  const approvalId = String(approval.approval_id).trim();
+  if (!approvalId) return false;
+  let stored = null;
+  try {
+    if (typeof approvalStore.queryOne === 'function') {
+      stored = approvalStore.queryOne('SELECT * FROM approvals WHERE approval_id = ?', [approvalId]);
+    } else if (typeof approvalStore.get === 'function') {
+      stored = approvalStore.get(approvalId);
+    } else if (typeof approvalStore === 'object' && Object.prototype.hasOwnProperty.call(approvalStore, approvalId)) {
+      stored = approvalStore[approvalId];
+    }
+  } catch {
+    return false;
+  }
+  if (!stored || typeof stored !== 'object') return false;
+  const storedDecision = String(stored.decision || '').toUpperCase();
+  if (storedDecision !== 'APPROVED') return false;
+  const reqActorType = String(approval.actor_type || '').toLowerCase();
+  const reqActorId = String(approval.actor_id || approval.approver_id || approval.actor_name || '');
+  if (String(stored.actor_type || '').toLowerCase() !== reqActorType) return false;
+  if (String(stored.actor_id || '') !== reqActorId) return false;
+  const reqHash =
+    expectedSubjectHash ||
+    approval.subject_hash ||
+    approval.target_hash ||
+    approval.artifact_hash ||
+    approval.take_sha256 ||
+    approval.master_sha256 ||
+    null;
+  if (reqHash && String(stored.subject_hash || '') !== String(reqHash)) return false;
+  return true;
+}
+
 export function validateApprovalRecord(
   approval,
   {
@@ -95,7 +177,13 @@ export function validateApprovalRecord(
     expectedPolicyVersion = null,
     expectedPolicyHash = null,
     expectedEpisodeId = null,
+    expectedShotId = null,
+    expectedTakeId = null,
     requireStrictBinding = false,
+    requireVerifiedPrincipal = false,
+    trustedServicePrincipals = null,
+    approvalStore = null,
+    serviceApprovalHmacSecret = null,
     trustedAuthContext = null,
     verifiedSessionIds = null,
     allowInlineHumanSession = true,
@@ -217,6 +305,24 @@ export function validateApprovalRecord(
     }
   }
 
+  // Q346-03 #6.3: Strictly validate actor_type enum against ALLOWED_APPROVAL_ACTOR_TYPES (reject 'invented_role' etc.)
+  if (!ALLOWED_APPROVAL_ACTOR_TYPES.includes(actorType)) {
+    return {
+      valid: false,
+      forged: false,
+      rejected: false,
+      invalid_actor: true,
+      verdict: 'FAIL',
+      exit_code: EXIT_CODES.FAIL,
+      code: 'INVALID_APPROVAL_ACTOR_TYPE',
+      actor_type: actorType || null,
+      actor_id: actorId || null,
+      allowed_actor_types: ALLOWED_APPROVAL_ACTOR_TYPES,
+      real_caller_identity: realCallerIdentity,
+      reason: `Unrecognized approval actor_type "${actorType || ''}"; allowed: ${ALLOWED_APPROVAL_ACTOR_TYPES.join(', ')}`,
+    };
+  }
+
   const decision = String(approval.decision || approval.status || '').toUpperCase();
   if (decision === 'REJECTED') {
     return {
@@ -246,11 +352,54 @@ export function validateApprovalRecord(
     };
   }
 
+  // Q346-03 #6.3: Non-human (service/operator/admin) approvals require verified principal when enforced
+  let principalVerifiedVia = claimsHumanIdentity ? 'authenticated_human_session' : 'unconstrained';
+  if (!claimsHumanIdentity && actorType !== 'human' && requireVerifiedPrincipal) {
+    const trustedSet = new Set(DEFAULT_TRUSTED_SERVICE_PRINCIPALS);
+    if (trustedServicePrincipals instanceof Set) {
+      for (const p of trustedServicePrincipals) {
+        if (typeof p === 'string' && p.trim()) trustedSet.add(p.trim());
+      }
+    } else if (Array.isArray(trustedServicePrincipals)) {
+      for (const p of trustedServicePrincipals) {
+        if (typeof p === 'string' && p.trim()) trustedSet.add(p.trim());
+      }
+    }
+    const trimmedActorId = actorId.trim();
+    const inTrustedList = Boolean(trimmedActorId && trustedSet.has(trimmedActorId));
+    const inStore = verifyApprovalInAuthoritativeStore(approval, approvalStore, { expectedSubjectHash });
+    const validHmac = verifyServiceApprovalHmac(approval, serviceApprovalHmacSecret);
+
+    if (inStore) {
+      principalVerifiedVia = 'authoritative_approval_store';
+    } else if (validHmac) {
+      principalVerifiedVia = 'hmac_signed_service_approval';
+    } else if (inTrustedList) {
+      principalVerifiedVia = 'trusted_service_principal';
+    } else {
+      return {
+        valid: false,
+        forged: false,
+        rejected: false,
+        invalid_principal: true,
+        verdict: 'FAIL',
+        exit_code: EXIT_CODES.FAIL,
+        code: 'UNVERIFIED_APPROVAL_PRINCIPAL',
+        approval_id: approval.approval_id || null,
+        actor_type: actorType,
+        actor_id: trimmedActorId || null,
+        real_caller_identity: realCallerIdentity,
+        reason: `Unverified non-human approval principal "${trimmedActorId || ''}" (actor_type="${actorType}"); must be a recognized studio principal, recorded in authoritative approval store, or HMAC-signed`,
+      };
+    }
+  }
+
   if (expectedSubjectHash) {
     const subjectHash =
       approval.subject_hash ||
       approval.target_hash ||
       approval.artifact_hash ||
+      approval.take_sha256 ||
       approval.master_sha256 ||
       null;
     if (!subjectHash || subjectHash !== expectedSubjectHash) {
@@ -267,6 +416,57 @@ export function validateApprovalRecord(
         reason: 'Approval is bound to a different artifact hash (STALE)',
       };
     }
+  }
+
+  const providedShotId =
+    typeof approval.shot_id === 'string' && approval.shot_id.trim() !== ''
+      ? approval.shot_id.trim()
+      : null;
+  if (
+    expectedShotId &&
+    ((requireStrictBinding && !providedShotId) ||
+      (providedShotId && providedShotId !== String(expectedShotId)))
+  ) {
+    return {
+      valid: false,
+      forged: false,
+      rejected: false,
+      stale: true,
+      verdict: 'BLOCKED',
+      code: providedShotId ? 'APPROVAL_SHOT_ID_MISMATCH' : 'APPROVAL_MISSING_SHOT_ID',
+      expected_shot_id: expectedShotId,
+      actual_shot_id: providedShotId,
+      real_caller_identity: realCallerIdentity,
+      reason: providedShotId
+        ? `Approval is bound to shot "${providedShotId}", expected "${expectedShotId}"`
+        : `Approval is missing required shot_id binding (expected "${expectedShotId}")`,
+    };
+  }
+
+  const providedTakeId =
+    typeof (approval.take_id || approval.subject_id) === 'string' &&
+    String(approval.take_id || approval.subject_id).trim() !== ''
+      ? String(approval.take_id || approval.subject_id).trim()
+      : null;
+  if (
+    expectedTakeId &&
+    ((requireStrictBinding && !providedTakeId) ||
+      (providedTakeId && providedTakeId !== String(expectedTakeId)))
+  ) {
+    return {
+      valid: false,
+      forged: false,
+      rejected: false,
+      stale: true,
+      verdict: 'BLOCKED',
+      code: providedTakeId ? 'APPROVAL_TAKE_ID_MISMATCH' : 'APPROVAL_MISSING_TAKE_ID',
+      expected_take_id: expectedTakeId,
+      actual_take_id: providedTakeId,
+      real_caller_identity: realCallerIdentity,
+      reason: providedTakeId
+        ? `Approval is bound to take "${providedTakeId}", expected "${expectedTakeId}"`
+        : `Approval is missing required take_id binding (expected "${expectedTakeId}")`,
+    };
   }
 
   const providedEpisodeId =
@@ -370,11 +570,13 @@ export function validateApprovalRecord(
     approval_id: approval.approval_id || `apr_${crypto.randomUUID().slice(0, 8)}`,
     actor_type: actorType || 'service',
     actor_id: actorId || 'unknown',
+    principal_verified_via: principalVerifiedVia,
     is_authenticated_human: claimsHumanIdentity && authSource === 'authenticated_human_session',
     subject_hash:
       approval.subject_hash ||
       approval.target_hash ||
       approval.artifact_hash ||
+      approval.take_sha256 ||
       approval.master_sha256 ||
       null,
     real_caller_identity: realCallerIdentity,
@@ -519,10 +721,74 @@ function toResolverRef(art, fallbackId) {
   return ref;
 }
 
-function resolveArtifactStrict(art, fallbackId, { artifactResolver = null, baseDir = null, studioRoot = null, cacheDir = null, uriHandlers = null } = {}) {
-  const ref = toResolverRef(art, fallbackId);
+function lookupArtifactInRegistry(art, fallbackId, artifactRegistry) {
+  if (!artifactRegistry) return null;
+  const keys = [
+    art?.artifact_id,
+    art?.selected_take_id,
+    art?.take_id,
+    art?.sha256,
+    art?.artifact_sha256,
+    fallbackId,
+  ].filter((k) => typeof k === 'string' && k.trim().length > 0);
+
+  for (const k of keys) {
+    let found = null;
+    if (artifactRegistry instanceof Map && artifactRegistry.has(k)) {
+      found = artifactRegistry.get(k);
+    } else if (typeof artifactRegistry === 'object' && Object.prototype.hasOwnProperty.call(artifactRegistry, k)) {
+      found = artifactRegistry[k];
+    }
+    if (found) {
+      if (typeof found === 'string') return { local_path: found };
+      if (typeof found === 'object') return found;
+    }
+  }
+  return null;
+}
+
+function resolveArtifactStrict(
+  art,
+  fallbackId,
+  {
+    artifactResolver = null,
+    artifactRegistry = null,
+    baseDir = null,
+    studioRoot = null,
+    cacheDir = null,
+    uriHandlers = null,
+  } = {}
+) {
+  const regEntry = lookupArtifactInRegistry(art, fallbackId, artifactRegistry);
+  const merged = regEntry ? { ...regEntry, ...(art || {}) } : (art || {});
+  if (regEntry && !hasArtifactLocator(art) && hasArtifactLocator(regEntry)) {
+    if (!merged.local_path && regEntry.local_path) merged.local_path = regEntry.local_path;
+    if (!merged.relative_path && regEntry.relative_path) merged.relative_path = regEntry.relative_path;
+    if (!merged.logical_uri && regEntry.logical_uri) merged.logical_uri = regEntry.logical_uri;
+    if (!merged.artifact_uri && regEntry.artifact_uri) merged.artifact_uri = regEntry.artifact_uri;
+  }
+  const ref = toResolverRef(merged, fallbackId);
+
+  // Also allow cacheDir resolution by exact SHA-256 when locator is absent
+  if (!hasArtifactLocator(ref) && cacheDir && ref.sha256 && SHA256_HEX_RE.test(String(ref.sha256))) {
+    const cachedCandidate = path.join(path.resolve(cacheDir), String(ref.sha256));
+    if (fs.existsSync(cachedCandidate)) {
+      ref.local_path = cachedCandidate;
+    }
+  }
+
   if (artifactResolver && typeof artifactResolver.resolve === 'function') {
     return artifactResolver.resolve(ref);
+  }
+  if (!hasArtifactLocator(ref)) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exit_code: EXIT_CODES.BLOCKED,
+      code: 'ARTIFACT_LOCATOR_MISSING',
+      artifact_id: ref.artifact_id || fallbackId,
+      reason: `Artifact ${ref.artifact_id || fallbackId} has no local_path, relative_path, logical_uri, or cached bytes to verify`,
+    };
   }
   const primaryRoot = baseDir || studioRoot || process.cwd();
   const primaryResolver = new ArtifactResolver({
@@ -564,9 +830,131 @@ function isShotScopedCheckId(checkId) {
   return norm.startsWith('semantic.') || norm.startsWith('shot.') || norm.startsWith('take.');
 }
 
+function extractCheckApplicability(chk) {
+  if (chk && typeof chk.applicability === 'object' && chk.applicability !== null) {
+    return {
+      applicable: chk.applicability.applicable !== false,
+      reason: chk.applicability.reason ?? chk.applicability_reason ?? null,
+    };
+  }
+  if (typeof chk?.applicability === 'boolean') {
+    return {
+      applicable: chk.applicability,
+      reason: chk.applicability_reason ?? null,
+    };
+  }
+  return {
+    applicable: true,
+    reason: null,
+  };
+}
+
+function hasNonEmptyDialogueValue(val) {
+  if (typeof val === 'string') return val.trim().length > 0;
+  if (Array.isArray(val)) {
+    return val.some((item) => {
+      if (typeof item === 'string') return item.trim().length > 0;
+      if (item && typeof item === 'object') {
+        return Object.values(item).some((v) => typeof v === 'string' && v.trim().length > 0);
+      }
+      return Boolean(item);
+    });
+  }
+  if (val && typeof val === 'object') {
+    return Object.values(val).some((v) => typeof v === 'string' && v.trim().length > 0);
+  }
+  return false;
+}
+
+function shotDeclaresDialogue(shot) {
+  if (!shot || typeof shot !== 'object') return false;
+  if (shot.dialogue_required === true) return true;
+  if (hasNonEmptyDialogueValue(shot.expected_dialogue)) return true;
+  if (
+    Array.isArray(shot.expected_speakers) &&
+    shot.expected_speakers.some((x) => hasNonEmptyDialogueValue(x))
+  ) {
+    return true;
+  }
+  if (Array.isArray(shot.dialogue_lines) && shot.dialogue_lines.length > 0) return true;
+  if (hasNonEmptyDialogueValue(shot.dialogue)) return true;
+  const audioPol = String(shot.audio_policy || '').toLowerCase().trim();
+  if (audioPol === 'dialogue_required' || audioPol === 'dialogue') return true;
+  return false;
+}
+
+function isShotSilentIntentional(shot) {
+  if (!shot || typeof shot !== 'object') return false;
+  if (shotDeclaresDialogue(shot)) return false;
+  return String(shot.audio_policy || '').toLowerCase().trim() === 'silent_intentional';
+}
+
+/**
+ * Derive authoritative allowedNaCheckIds STRICTLY from trusted `policy` + `episodeManifest` (Q346-01, RT-CRIT-03, RT-R2-MAJ-01).
+ * NEVER reads `policy_allows_na` from untrusted QA checks!
+ * Fail-closed: `episodeManifest.audio_policy === 'silent_intentional'` NEVER authorizes global N/A on
+ * `semantic.dialogue_and_voice` if ANY shot (or the episode manifest) declares dialogue or if policy forbids it!
+ */
+function deriveAuthoritativeAllowedNaChecks(policy, episodeManifest, shots = []) {
+  const globalAllowed = new Set();
+  const perShotAllowed = new Map(); // shot_id -> Set<check_id>
+
+  const policyLists = [
+    policy?.na_allowed_checks,
+    policy?.pilot_rules?.na_allowed_checks,
+  ];
+  for (const list of policyLists) {
+    if (Array.isArray(list)) {
+      for (const id of list) {
+        if (typeof id === 'string' && id.trim()) {
+          globalAllowed.add(id.trim());
+        }
+      }
+    }
+  }
+
+  const policyAllowsSilentDialogueNa =
+    policy?.applicability_rules?.['semantic.dialogue_and_voice']?.allow_na_when_silent_intentional !== false &&
+    policy?.allow_na_when_silent_intentional !== false &&
+    policy?.allow_silent_intentional_dialogue_na !== false &&
+    policy?.pilot_rules?.allow_na_when_silent_intentional !== false &&
+    policy?.pilot_rules?.allow_silent_intentional_dialogue_na !== false;
+
+  const anyShotDeclaresDialogue = Array.isArray(shots) && shots.some((s) => shotDeclaresDialogue(s));
+  const episodeDeclaresDialogue = shotDeclaresDialogue(episodeManifest) || anyShotDeclaresDialogue;
+
+  const episodeSilent =
+    policyAllowsSilentDialogueNa &&
+    !episodeDeclaresDialogue &&
+    (String(episodeManifest?.audio_policy || '').toLowerCase().trim() === 'silent_intentional' ||
+      (shots.length > 0 && shots.every((s) => isShotSilentIntentional(s))));
+
+  if (episodeSilent) {
+    globalAllowed.add('semantic.dialogue_and_voice');
+  }
+
+  for (const s of shots) {
+    if (!s || !s.shot_id) continue;
+    const shotSet = new Set(globalAllowed);
+    if (policyAllowsSilentDialogueNa && isShotSilentIntentional(s)) {
+      shotSet.add('semantic.dialogue_and_voice');
+    }
+    perShotAllowed.set(s.shot_id, shotSet);
+  }
+
+  // Union of globally allowed + any check authorized on at least one genuinely silent shot
+  // (master-scoped and per-shot checks are strictly validated against globalAllowed / perShotAllowed!)
+  const aggregateAllowed = new Set(globalAllowed);
+  for (const sSet of perShotAllowed.values()) {
+    for (const id of sSet) aggregateAllowed.add(id);
+  }
+
+  return { globalAllowed, perShotAllowed, aggregateAllowed };
+}
+
 /**
  * Evaluate full release gate & produce immutable canonical ReleaseManifest (release-manifest.v1)
- * ONLY when ALL gates + object-bound QA provenance + verified artifact bytes + authenticated human approval PASS (QA-01..16, CRIT-01, CRIT-02, F02).
+ * ONLY when ALL gates + object-bound QA provenance + verified artifact bytes + authenticated human approval PASS (QA-01..16, CRIT-01, CRIT-02, F02, Q346-01..03).
  */
 export function evaluateReleaseGate({
   episodeManifest,
@@ -580,9 +968,13 @@ export function evaluateReleaseGate({
   currentProvenance = null,
   trustedAuthContext = null,
   verifiedSessionIds = null,
+  trustedServicePrincipals = null,
+  approvalStore = null,
+  serviceApprovalHmacSecret = null,
   allowInlineHumanSession = true,
   verifyArtifacts = undefined,
   artifactResolver = null,
+  artifactRegistry = null,
   baseDir = null,
   studioRoot = null,
   cacheDir = null,
@@ -635,14 +1027,13 @@ export function evaluateReleaseGate({
     reasonCodes.add('MISSING_MASTER_ARTIFACT_OR_HASH');
   }
 
-  const shouldVerifyMaster =
-    verifyArtifacts === true || (verifyArtifacts !== false && hasArtifactLocator(masterArtifact));
+  const shouldVerifyMaster = verifyArtifacts !== false;
   let resolvedMasterArtifact = null;
   if (masterShaValid && shouldVerifyMaster) {
     const resolved = resolveArtifactStrict(
       masterArtifact,
       masterArtifact.artifact_id || `master_${episodeId}`,
-      { artifactResolver, baseDir, studioRoot, cacheDir, uriHandlers }
+      { artifactResolver, artifactRegistry, baseDir, studioRoot, cacheDir, uriHandlers }
     );
     if (!resolved.ok) {
       const codes =
@@ -740,6 +1131,7 @@ export function evaluateReleaseGate({
   const shotsById = new Map();
   const shotsByTakeId = new Map();
   const selectedTakeRaw = [];
+  const selectedTakeConflicts = [];
   const unapprovedTakes = [];
   const missingTakes = [];
   const missingTakeApprovalIds = [];
@@ -747,7 +1139,23 @@ export function evaluateReleaseGate({
 
   for (const s of shots) {
     const shotId = s?.shot_id || 'UNKNOWN_SHOT';
-    const takeId = s?.take_id || s?.selected_take_id || null;
+    // Q346-03 #6.1: Canonical selected_take_id takes precedence; conflicting alias take_id MUST fail closed!
+    const canonicalSelectedTakeId =
+      typeof s?.selected_take_id === 'string' && s.selected_take_id.trim() !== ''
+        ? s.selected_take_id.trim()
+        : null;
+    const aliasTakeId =
+      typeof s?.take_id === 'string' && s.take_id.trim() !== ''
+        ? s.take_id.trim()
+        : null;
+    if (canonicalSelectedTakeId && aliasTakeId && canonicalSelectedTakeId !== aliasTakeId) {
+      selectedTakeConflicts.push({
+        shot_id: shotId,
+        selected_take_id: canonicalSelectedTakeId,
+        take_id: aliasTakeId,
+      });
+    }
+    const takeId = canonicalSelectedTakeId || aliasTakeId || null;
     const status = String(s?.approval_status || '').toUpperCase();
     const sha = s?.sha256 || s?.artifact_sha256 || null;
     const approvalEventId =
@@ -769,11 +1177,12 @@ export function evaluateReleaseGate({
       }
     }
 
-    if (verifyArtifacts !== false && hasArtifactLocator(s)) {
+    // Q346-03 #6.2: Mandatory real bytes resolution for EVERY selected take when verifyArtifacts !== false!
+    if (verifyArtifacts !== false && takeId && sha && SHA256_HEX_RE.test(sha)) {
       const takeRes = resolveArtifactStrict(
         s,
-        s?.artifact_id || `art_${shotId}_${takeId || 'unknown'}`,
-        { artifactResolver, baseDir, studioRoot, cacheDir, uriHandlers }
+        s?.artifact_id || `art_${shotId}_${takeId}`,
+        { artifactResolver, artifactRegistry, baseDir, studioRoot, cacheDir, uriHandlers }
       );
       if (!takeRes.ok) {
         unresolvedTakeArtifacts.push({
@@ -795,6 +1204,28 @@ export function evaluateReleaseGate({
       approval_event_id: approvalEventId,
       qc_revision: Number.isInteger(s?.qc_revision) ? s.qc_revision : 0,
     });
+  }
+
+  if (selectedTakeConflicts.length > 0) {
+    allChecks.push(
+      makeGateCheck({
+        runId,
+        episodeId,
+        checkId: 'takes.selected_take_id_conflict',
+        verdict: 'BLOCKED',
+        reasonCodes: ['SELECTED_TAKE_ID_CONFLICT'],
+        policyVersion,
+        policyHash,
+        masterSha,
+        startedAt: nowIso,
+        finishedAt: nowIso,
+        extra: {
+          conflicts: selectedTakeConflicts,
+          reason: 'Manifest shot declares conflicting selected_take_id and legacy take_id alias',
+        },
+      })
+    );
+    reasonCodes.add('SELECTED_TAKE_ID_CONFLICT');
   }
 
   if (missingTakes.length > 0) {
@@ -877,20 +1308,217 @@ export function evaluateReleaseGate({
     for (const c of takeCodes) reasonCodes.add(c);
   }
 
-  // 4. Validate provided QA checks for strict object/episode/policy/take/hash binding & provenance (F02)
+  // 4. Validate provided QA checks: Trusted N/A authority (Q346-01), full QAResult contract validation (Q346-02 #5.2),
+  // strict object/episode/policy/take/hash/EDL binding (F02, Q346-02 #5.3), & per-take coverage tracking (Q346-02 #5.1)
+  const allowedNaInfo = deriveAuthoritativeAllowedNaChecks(policy, episodeManifest, shots);
   const rawQaList = Array.isArray(qaChecks) ? qaChecks : [];
   let allChecksProvenanceVerified = rawQaList.length > 0;
   const qaBindingFailures = [];
+  const missingProvenanceChecks = [];
+  const edlHashDriftDetails = [];
+  const coveredShotCheckKeys = new Set(); // `${checkId}::${shotId}::${takeId}`
+
+  // Authoritative EDL hash resolution & internal consistency check (Q346-02 #5.3)
+  const edlObjHash = edl?.edl_hash || edl?.timeline_hash || null;
+  const manifestEdlHash = episodeManifest?.edl_hash || episodeManifest?.timeline_hash || null;
+  if (edlObjHash && manifestEdlHash && String(edlObjHash) !== String(manifestEdlHash)) {
+    edlHashDriftDetails.push({
+      source: 'edl_vs_episode_manifest',
+      edl_hash: edlObjHash,
+      manifest_edl_hash: manifestEdlHash,
+    });
+  }
+  const inputEdlHash = edlObjHash || manifestEdlHash || null;
+  if (inputEdlHash && !SHA256_HEX_RE.test(String(inputEdlHash))) {
+    edlHashDriftDetails.push({
+      source: 'invalid_edl_hash_format',
+      provided: String(inputEdlHash),
+    });
+  }
 
   for (let idx = 0; idx < rawQaList.length; idx += 1) {
     const chk = rawQaList[idx];
     if (!chk || typeof chk !== 'object' || !chk.check_id) {
       allChecksProvenanceVerified = false;
-      qaBindingFailures.push({ index: idx, check_id: null, codes: ['QA_CHECK_SCHEMA_INVALID'] });
+      qaBindingFailures.push({ index: idx, check_id: null, codes: ['QA_RESULT_SCHEMA_INVALID'] });
+      allChecks.push(
+        makeGateCheck({
+          runId,
+          episodeId,
+          checkId: `qa.schema.invalid_${idx}`,
+          verdict: 'BLOCKED',
+          reasonCodes: ['QA_RESULT_SCHEMA_INVALID'],
+          policyVersion,
+          policyHash,
+          masterSha,
+          startedAt: nowIso,
+          finishedAt: nowIso,
+          extra: { index: idx, reason: 'QA check entry must be an object with non-empty check_id' },
+        })
+      );
+      reasonCodes.add('QA_RESULT_SCHEMA_INVALID');
       continue;
     }
 
     const chkReasons = [];
+    const chkShotId =
+      typeof (chk.shot_id ?? chk.subject?.shot_id) === 'string' && String(chk.shot_id ?? chk.subject?.shot_id).trim() !== ''
+        ? String(chk.shot_id ?? chk.subject?.shot_id).trim()
+        : null;
+    const chkTakeId =
+      typeof (chk.take_id ?? chk.subject?.take_id) === 'string' && String(chk.take_id ?? chk.subject?.take_id).trim() !== ''
+        ? String(chk.take_id ?? chk.subject?.take_id).trim()
+        : null;
+
+    // 4.0 Q346-01: Trusted N/A Authority & FAIL/ERROR masking guard
+    const chkApp = extractCheckApplicability(chk);
+    const rawVerdictUpper = typeof chk.verdict === 'string' ? chk.verdict.toUpperCase() : null;
+    const rawExecStatusUpper = typeof chk.execution_status === 'string' ? chk.execution_status.toUpperCase() : 'COMPLETED';
+    let isAuthorizedNa = false;
+    let naRejected = false;
+    let checkForAggregation = chk;
+
+    if (!chkApp.applicable) {
+      const hasNonEmptyReason = typeof chkApp.reason === 'string' && chkApp.reason.trim().length > 0;
+      const isFailureMaskedAsNa =
+        rawVerdictUpper === 'FAIL' ||
+        rawVerdictUpper === 'ERROR' ||
+        rawExecStatusUpper === 'ERROR';
+
+      if (isFailureMaskedAsNa) {
+        // NEVER allow FAIL or ERROR checks to be stripped/masked via applicability=false!
+        naRejected = true;
+        const failMaskCodes = Array.from(
+          new Set(['NA_MASKING_FAILURE_FORBIDDEN', ...(Array.isArray(chk.reason_codes) ? chk.reason_codes : [])])
+        );
+        allChecks.push(
+          makeGateCheck({
+            runId,
+            episodeId,
+            checkId: `qa.na_masking_guard.${chk.check_id}`,
+            verdict: 'FAIL',
+            reasonCodes: failMaskCodes,
+            policyVersion,
+            policyHash,
+            masterSha,
+            startedAt: nowIso,
+            finishedAt: nowIso,
+            extra: {
+              target_check_id: chk.check_id,
+              original_verdict: chk.verdict,
+              original_execution_status: chk.execution_status,
+              reason: 'A FAIL or ERROR check MUST NEVER be masked as Not Applicable (N/A)',
+            },
+          })
+        );
+        for (const c of failMaskCodes) reasonCodes.add(c);
+        checkForAggregation = {
+          ...chk,
+          applicability: true,
+          policy_allows_na: false,
+          verdict: rawVerdictUpper === 'FAIL' ? 'FAIL' : chk.verdict,
+          reason_codes: failMaskCodes,
+        };
+      } else {
+        // Authoritative N/A decision derived strictly from trusted policy + episodeManifest!
+        // Master-scoped checks MUST be globally authorized (cannot borrow a single silent shot's per-shot N/A).
+        const chkScopeForNa = String(chk.scope || chk.subject?.scope || '').toLowerCase().trim();
+        if (chkScopeForNa === 'master') {
+          isAuthorizedNa = allowedNaInfo.globalAllowed.has(chk.check_id);
+        } else if (allowedNaInfo.globalAllowed.has(chk.check_id)) {
+          isAuthorizedNa = true;
+        } else if (chkShotId && allowedNaInfo.perShotAllowed.has(chkShotId)) {
+          isAuthorizedNa = allowedNaInfo.perShotAllowed.get(chkShotId).has(chk.check_id);
+        }
+
+        const hasDisallowedNonNullVerdict = chk.verdict !== null && chk.verdict !== undefined;
+        if (!isAuthorizedNa || !hasNonEmptyReason || hasDisallowedNonNullVerdict) {
+          naRejected = true;
+          const naCode = !hasNonEmptyReason
+            ? 'INVALID_NA_MISSING_REASON'
+            : hasDisallowedNonNullVerdict
+              ? 'INVALID_NA_NON_NULL_VERDICT'
+              : 'UNAUTHORIZED_NA_CLAIM';
+          allChecks.push(
+            makeGateCheck({
+              runId,
+              episodeId,
+              checkId: `qa.na_authority.${chk.check_id}`,
+              verdict: 'BLOCKED',
+              reasonCodes: [naCode],
+              policyVersion,
+              policyHash,
+              masterSha,
+              startedAt: nowIso,
+              finishedAt: nowIso,
+              extra: {
+                target_check_id: chk.check_id,
+                shot_id: chkShotId,
+                take_id: chkTakeId,
+                applicability_reason: chkApp.reason,
+                client_claimed_policy_allows_na: Boolean(chk.policy_allows_na || chk.applicability?.policy_allows_na),
+                reason: `Check "${chk.check_id}" is not authoritatively permitted to be N/A under trusted policy/manifest`,
+              },
+            })
+          );
+          reasonCodes.add(naCode);
+          // Sanitize untrusted policy_allows_na=true so downstream aggregation CANNOT skip this check!
+          checkForAggregation = {
+            ...chk,
+            policy_allows_na: false,
+            ...(typeof chk.applicability === 'object' && chk.applicability !== null
+              ? { applicability: { ...chk.applicability, policy_allows_na: false } }
+              : {}),
+          };
+        } else {
+          // Authoritatively authorized N/A
+          checkForAggregation = {
+            ...chk,
+            policy_allows_na: true,
+            ...(typeof chk.applicability === 'object' && chk.applicability !== null
+              ? { applicability: { ...chk.applicability, policy_allows_na: true } }
+              : {}),
+          };
+        }
+      }
+    }
+
+    // 4.1 Q346-02 #5.2: Schema-validate EVERY input QAResult BEFORE binding/aggregation!
+    const schemaInput =
+      !chkApp.applicable && isAuthorizedNa && !naRejected
+        ? checkForAggregation
+        : chk;
+    const schemaValidation = validateV31Contract('qa-result', schemaInput);
+    if (!schemaValidation.ok) {
+      allChecksProvenanceVerified = false;
+      qaBindingFailures.push({
+        index: idx,
+        check_id: chk.check_id,
+        codes: ['QA_RESULT_SCHEMA_INVALID'],
+        errors: schemaValidation.errors,
+      });
+      allChecks.push(
+        makeGateCheck({
+          runId,
+          episodeId,
+          checkId: `qa.schema.${chk.check_id}`,
+          verdict: 'BLOCKED',
+          reasonCodes: ['QA_RESULT_SCHEMA_INVALID'],
+          policyVersion,
+          policyHash,
+          masterSha,
+          startedAt: nowIso,
+          finishedAt: nowIso,
+          extra: {
+            target_check_id: chk.check_id,
+            shot_id: chkShotId,
+            take_id: chkTakeId,
+            schema_errors: schemaValidation.errors,
+          },
+        })
+      );
+      reasonCodes.add('QA_RESULT_SCHEMA_INVALID');
+    }
 
     // 4a. Episode binding
     const chkEpisodeId = chk.episode_id ?? chk.subject?.episode_id ?? null;
@@ -910,15 +1538,23 @@ export function evaluateReleaseGate({
       chkReasons.push('QA_POLICY_MISMATCH');
     }
 
+    // 4b.2 Q346-02 #5.3: EDL / timeline hash drift binding
+    const chkEdlHash =
+      chk.edl_hash ||
+      chk.timeline_hash ||
+      chk.provenance?.edl_hash ||
+      chk.provenance?.timeline_hash ||
+      null;
+    if (inputEdlHash && chkEdlHash && String(chkEdlHash) !== String(inputEdlHash)) {
+      chkReasons.push('EDL_HASH_MISMATCH');
+      edlHashDriftDetails.push({
+        check_id: chk.check_id,
+        expected_edl_hash: inputEdlHash,
+        check_edl_hash: String(chkEdlHash),
+      });
+    }
+
     // 4c. Target binding: Master-scoped checks ALWAYS verify masterSha; shot-scoped checks ALWAYS verify shotEntry.sha (CRIT-01)
-    const chkShotId =
-      typeof (chk.shot_id ?? chk.subject?.shot_id) === 'string' && String(chk.shot_id ?? chk.subject?.shot_id).trim() !== ''
-        ? String(chk.shot_id ?? chk.subject?.shot_id).trim()
-        : null;
-    const chkTakeId =
-      typeof (chk.take_id ?? chk.subject?.take_id) === 'string' && String(chk.take_id ?? chk.subject?.take_id).trim() !== ''
-        ? String(chk.take_id ?? chk.subject?.take_id).trim()
-        : null;
     const explicitSubjectHash =
       chk.subject_hash ||
       chk.artifact_sha256 ||
@@ -982,7 +1618,7 @@ export function evaluateReleaseGate({
         }
       }
     } else {
-      // Master-scoped QA check (technical.*, continuity.*, or any non-shot-scoped required check)
+      // Master-scoped QA check (technical.*, continuity.*, or master-scoped semantic check)
       // MUST ALWAYS verify masterSha binding — adding shot_id/take_id can NEVER bypass master hash binding!
       const isContinuityCheck = String(chk.check_id || '').toLowerCase().startsWith('continuity.');
       const explicitOk = !explicitSubjectHash || String(explicitSubjectHash) === masterSha;
@@ -1004,7 +1640,7 @@ export function evaluateReleaseGate({
       }
     }
 
-    // 4d. Detector & run provenance completeness (for freshness verification)
+    // 4d. Detector & run provenance completeness (Q346-02 #5.3)
     const hasRunId = typeof chk.run_id === 'string' && chk.run_id.trim().length > 0;
     const hasDetectorVersion =
       typeof chk.detector_version === 'string' && chk.detector_version.trim().length > 0;
@@ -1013,12 +1649,57 @@ export function evaluateReleaseGate({
       String(chk.evidence_freshness || '').toUpperCase() === 'STALE' ||
       String(chk.freshness || '').toUpperCase() === 'STALE';
 
+    if (!hasRunId || !hasDetectorVersion) {
+      missingProvenanceChecks.push({
+        index: idx,
+        check_id: chk.check_id,
+        missing_run_id: !hasRunId,
+        missing_detector_version: !hasDetectorVersion,
+      });
+    }
+
     if (chkReasons.length > 0 || !hasRunId || !hasDetectorVersion || isExplicitlyStale) {
       allChecksProvenanceVerified = false;
     }
 
-    // Push original check so FAIL/STALE/ERROR/PENDING/invalid-NA are always preserved by aggregateContractVerdicts
-    allChecks.push(chk);
+    // 4e. Q346-02 #5.1: Track valid per-take coverage for shot-scoped checks
+    const isValidExecutedOrAuthorizedNa =
+      schemaValidation.ok &&
+      chkReasons.length === 0 &&
+      !naRejected &&
+      ((chkApp.applicable && rawExecStatusUpper === 'COMPLETED' && rawVerdictUpper !== null && Object.prototype.hasOwnProperty.call(VERDICT_PRIORITY, rawVerdictUpper)) ||
+        (!chkApp.applicable && isAuthorizedNa));
+
+    if (isValidExecutedOrAuthorizedNa && isShotScopedCheckId(chk.check_id)) {
+      if (allowShotTakeScope && chkShotId && chkTakeId) {
+        coveredShotCheckKeys.add(`${chk.check_id}::${chkShotId}::${chkTakeId}`);
+      } else {
+        const chkScope = String(chk.scope || chk.subject?.scope || '').toLowerCase().trim();
+        const coveredShotIds = Array.isArray(chk.covered_shot_ids) ? chk.covered_shot_ids : null;
+        const coveredTakeIds = Array.isArray(chk.covered_take_ids) ? chk.covered_take_ids : null;
+        if (chkScope === 'master' && coveredShotIds) {
+          const shotIdSet = new Set(coveredShotIds.map(String));
+          const takeIdSet = coveredTakeIds ? new Set(coveredTakeIds.map(String)) : null;
+          const allManifestShotsCovered =
+            selectedTakeRaw.length > 0 &&
+            selectedTakeRaw.every(
+              (t) =>
+                t.shot_id &&
+                t.take_id &&
+                shotIdSet.has(t.shot_id) &&
+                (!takeIdSet || takeIdSet.has(t.take_id))
+            );
+          if (allManifestShotsCovered) {
+            for (const t of selectedTakeRaw) {
+              coveredShotCheckKeys.add(`${chk.check_id}::${t.shot_id}::${t.take_id}`);
+            }
+          }
+        }
+      }
+    }
+
+    // Push sanitized check so FAIL/STALE/ERROR/PENDING/invalid-NA are ALWAYS preserved in report diagnostics & aggregation!
+    allChecks.push(checkForAggregation);
     for (const rc of (chk.reason_codes || [])) reasonCodes.add(rc);
 
     if (chkReasons.length > 0) {
@@ -1054,7 +1735,50 @@ export function evaluateReleaseGate({
     }
   }
 
-  // 5. Check evidence freshness (F02: NEVER silently default FRESH without verified provenance!)
+  // 4f. Q346-02 #5.1: Enforce per-take QA coverage for EVERY shot-scoped required check!
+  const requireHumanMaster = policy.pilot_rules?.require_human_master_approval !== false;
+  const requiredCheckIds = Array.isArray(policy.required_checks)
+    ? policy.required_checks.filter((id) => requireHumanMaster || id !== 'approval.pilot_human_master_review')
+    : [];
+
+  const requiredShotScopedChecks = requiredCheckIds.filter((id) => isShotScopedCheckId(id));
+  const missingShotQaCoverage = [];
+  for (const reqCheckId of requiredShotScopedChecks) {
+    for (const t of selectedTakeRaw) {
+      if (!t.shot_id || !t.take_id) continue;
+      const covKey = `${reqCheckId}::${t.shot_id}::${t.take_id}`;
+      if (!coveredShotCheckKeys.has(covKey)) {
+        missingShotQaCoverage.push({
+          check_id: reqCheckId,
+          shot_id: t.shot_id,
+          take_id: t.take_id,
+        });
+      }
+    }
+  }
+  if (missingShotQaCoverage.length > 0) {
+    allChecks.push(
+      makeGateCheck({
+        runId,
+        episodeId,
+        checkId: 'qa.coverage.per_take',
+        verdict: 'BLOCKED',
+        reasonCodes: ['MISSING_SHOT_QA_COVERAGE'],
+        policyVersion,
+        policyHash,
+        masterSha,
+        startedAt: nowIso,
+        finishedAt: nowIso,
+        extra: {
+          missing_coverage: missingShotQaCoverage,
+          reason: 'Every selected take in episodeManifest.shots must be covered by all required shot-scoped QA checks (or an authoritative master-scoped check listing all covered_shot_ids)',
+        },
+      })
+    );
+    reasonCodes.add('MISSING_SHOT_QA_COVERAGE');
+  }
+
+  // 5. Check evidence freshness (F02, Q346-02 #5.3: NEVER silently default FRESH or bypass missing check run/detector provenance!)
   let freshnessReport = {
     freshness: 'STALE',
     is_stale: true,
@@ -1086,15 +1810,12 @@ export function evaluateReleaseGate({
         provided: currentProvenance.policy_hash,
       });
     }
-    if (
-      edl?.edl_hash &&
-      currentProvenance.edl_hash &&
-      currentProvenance.edl_hash !== edl.edl_hash
-    ) {
+    const curProvEdl = currentProvenance.edl_hash || currentProvenance.timeline_hash || null;
+    if (inputEdlHash && curProvEdl && String(curProvEdl) !== String(inputEdlHash)) {
       targetDriftReasons.push({
-        code: 'CURRENT_PROVENANCE_EDL_HASH_MISMATCH',
-        expected: edl.edl_hash,
-        provided: currentProvenance.edl_hash,
+        code: 'EDL_HASH_MISMATCH',
+        expected: inputEdlHash,
+        provided: curProvEdl,
       });
     }
 
@@ -1102,6 +1823,9 @@ export function evaluateReleaseGate({
       ...currentProvenance,
       ...(masterShaValid && !currentProvenance.master_sha256 ? { master_sha256: masterSha } : {}),
       ...(!currentProvenance.policy_hash ? { policy_hash: policyHash } : {}),
+      ...(inputEdlHash && !currentProvenance.edl_hash && !currentProvenance.timeline_hash
+        ? { edl_hash: inputEdlHash }
+        : {}),
     };
     freshnessReport = checkEvidenceFreshness(priorQaRun, effectiveCurrent);
     if (targetDriftReasons.length > 0) {
@@ -1140,7 +1864,7 @@ export function evaluateReleaseGate({
       );
       for (const rc of staleCodes) reasonCodes.add(rc);
     }
-  } else if (allChecksProvenanceVerified && qaBindingFailures.length === 0) {
+  } else if (allChecksProvenanceVerified && qaBindingFailures.length === 0 && edlHashDriftDetails.length === 0) {
     freshnessReport = {
       freshness: 'FRESH',
       is_stale: false,
@@ -1185,6 +1909,81 @@ export function evaluateReleaseGate({
     reasonCodes.add('STALE_QA_EVIDENCE');
   }
 
+  // Q346-02 #5.3: ALWAYS block when ANY check is missing run_id or detector_version, EVEN IF priorQaRun/currentProvenance match!
+  if (missingProvenanceChecks.length > 0) {
+    freshnessReport = {
+      ...freshnessReport,
+      freshness: 'STALE',
+      is_stale: true,
+      stale_reasons: [
+        ...(freshnessReport.stale_reasons || []),
+        {
+          code: 'MISSING_CHECK_RUN_OR_DETECTOR_PROVENANCE',
+          checks: missingProvenanceChecks,
+        },
+      ],
+    };
+    allChecks.push(
+      makeGateCheck({
+        runId,
+        episodeId,
+        checkId: 'evidence.check_provenance_completeness',
+        verdict: 'BLOCKED',
+        reasonCodes: ['MISSING_CHECK_RUN_OR_DETECTOR_PROVENANCE', 'STALE_QA_EVIDENCE'],
+        policyVersion,
+        policyHash,
+        masterSha,
+        startedAt: nowIso,
+        finishedAt: nowIso,
+        evidenceFreshness: 'STALE',
+        extra: {
+          stale: true,
+          missing_provenance_checks: missingProvenanceChecks,
+          reason: 'Every QA check MUST carry non-empty run_id and detector_version; priorQaRun/currentProvenance cannot hide missing per-check provenance',
+        },
+      })
+    );
+    reasonCodes.add('MISSING_CHECK_RUN_OR_DETECTOR_PROVENANCE');
+    reasonCodes.add('STALE_QA_EVIDENCE');
+  }
+
+  // Q346-02 #5.3: EDL hash drift ALWAYS marks STALE and BLOCKED!
+  if (edlHashDriftDetails.length > 0) {
+    freshnessReport = {
+      ...freshnessReport,
+      freshness: 'STALE',
+      is_stale: true,
+      stale_reasons: [
+        ...(freshnessReport.stale_reasons || []),
+        {
+          code: 'EDL_HASH_MISMATCH',
+          details: edlHashDriftDetails,
+        },
+      ],
+    };
+    allChecks.push(
+      makeGateCheck({
+        runId,
+        episodeId,
+        checkId: 'evidence.edl_hash_binding',
+        verdict: 'BLOCKED',
+        reasonCodes: ['EDL_HASH_MISMATCH', 'STALE_QA_EVIDENCE'],
+        policyVersion,
+        policyHash,
+        masterSha,
+        startedAt: nowIso,
+        finishedAt: nowIso,
+        evidenceFreshness: 'STALE',
+        extra: {
+          stale: true,
+          edl_drift: edlHashDriftDetails,
+        },
+      })
+    );
+    reasonCodes.add('EDL_HASH_MISMATCH');
+    reasonCodes.add('STALE_QA_EVIDENCE');
+  }
+
   // 6. Validate master & take approvals through Anti-Spoof Guard (QA-12, CRIT-01, F02), REJECTED veto, & Pilot Human Master Review (QA-15)
   const validHumanMasterApprovals = [];
   const validApprovals = [];
@@ -1211,6 +2010,10 @@ export function evaluateReleaseGate({
       expectedPolicyHash: policyHash,
       expectedEpisodeId: episodeId,
       requireStrictBinding: true,
+      requireVerifiedPrincipal: true,
+      trustedServicePrincipals,
+      approvalStore,
+      serviceApprovalHmacSecret,
       trustedAuthContext,
       verifiedSessionIds,
       allowInlineHumanSession,
@@ -1235,6 +2038,23 @@ export function evaluateReleaseGate({
         })
       );
       reasonCodes.add('FORGED_HUMAN_APPROVAL');
+    } else if (res.invalid_actor || res.invalid_principal) {
+      allChecks.push(
+        makeGateCheck({
+          runId,
+          episodeId,
+          checkId: 'approval.master_authority_guard',
+          verdict: 'FAIL',
+          reasonCodes: [res.code],
+          policyVersion,
+          policyHash,
+          masterSha,
+          startedAt: nowIso,
+          finishedAt: nowIso,
+          extra: { actor_type: res.actor_type, actor_id: res.actor_id, reason: res.reason },
+        })
+      );
+      reasonCodes.add(res.code);
     } else if (res.rejected) {
       rejectedDetected = true;
       allChecks.push(
@@ -1288,7 +2108,7 @@ export function evaluateReleaseGate({
     suppliedTakeApprovals.push(tApr);
   }
 
-  // 6b. Verify take approval records & ensure NO selected take invents, duplicates, or borrows an approval ID (F02, CRIT-02)
+  // 6b. Verify take approval records with strict binding, actor enum & principal verification (F02, CRIT-02, Q346-03 #6.3)
   const validTakeApprovalsById = new Map();
   const duplicateSuppliedTakeApprovalIds = new Set();
   for (const tApr of suppliedTakeApprovals) {
@@ -1298,11 +2118,20 @@ export function evaluateReleaseGate({
         : null;
     const matchedShot = tId ? shotsByTakeId.get(tId) : (tApr?.shot_id ? shotsById.get(tApr.shot_id) : null);
     const expectedTakeSha = matchedShot?.sha || null;
+    const expectedShotIdForTake = matchedShot?.shot?.shot_id || null;
+    const expectedTakeIdForTake = matchedShot?.takeId || null;
     const tRes = validateApprovalRecord(tApr, {
       expectedSubjectHash: expectedTakeSha,
       expectedPolicyVersion: policyVersion,
       expectedPolicyHash: policyHash,
       expectedEpisodeId: episodeId,
+      expectedShotId: expectedShotIdForTake,
+      expectedTakeId: expectedTakeIdForTake,
+      requireStrictBinding: true,
+      requireVerifiedPrincipal: true,
+      trustedServicePrincipals,
+      approvalStore,
+      serviceApprovalHmacSecret,
       trustedAuthContext,
       verifiedSessionIds,
       allowInlineHumanSession,
@@ -1327,6 +2156,29 @@ export function evaluateReleaseGate({
         })
       );
       reasonCodes.add('FORGED_HUMAN_APPROVAL');
+    } else if (tRes.invalid_actor || tRes.invalid_principal) {
+      allChecks.push(
+        makeGateCheck({
+          runId,
+          episodeId,
+          checkId: 'approval.take_authority_guard',
+          verdict: 'FAIL',
+          reasonCodes: [tRes.code],
+          policyVersion,
+          policyHash,
+          masterSha,
+          startedAt: nowIso,
+          finishedAt: nowIso,
+          extra: {
+            approval_id: tRes.approval_id || tApr?.approval_id || null,
+            take_id: tId,
+            actor_type: tRes.actor_type,
+            actor_id: tRes.actor_id,
+            reason: tRes.reason,
+          },
+        })
+      );
+      reasonCodes.add(tRes.code);
     } else if (tRes.rejected) {
       rejectedDetected = true;
       allChecks.push(
@@ -1428,7 +2280,7 @@ export function evaluateReleaseGate({
           rec.raw.take_sha256 ||
           null;
         const takeIdOk = Boolean(rawTakeId && rawTakeId === t.take_id);
-        const shotIdOk = !rawShotId || rawShotId === t.shot_id;
+        const shotIdOk = Boolean(rawShotId && rawShotId === t.shot_id);
         const hashOk = Boolean(rawTakeHash && SHA256_HEX_RE.test(String(rawTakeHash)) && String(rawTakeHash) === String(t.sha256));
         if (!takeIdOk || !shotIdOk || !hashOk) {
           mismatchedTakeApprovalRecords.push({
@@ -1441,7 +2293,7 @@ export function evaluateReleaseGate({
             actual_take_id: rawTakeId,
             expected_shot_id: t.shot_id,
             actual_shot_id: rawShotId,
-            reason: 'Take approval record MUST strictly bind non-empty take_id, matching shot_id (if present), and matching subject_hash',
+            reason: 'Take approval record MUST strictly bind non-empty take_id, non-empty matching shot_id, and matching subject_hash',
           });
         }
       }
@@ -1503,7 +2355,6 @@ export function evaluateReleaseGate({
     reasonCodes.add('TAKE_APPROVAL_BINDING_MISMATCH');
   }
 
-  const requireHumanMaster = policy.pilot_rules?.require_human_master_approval !== false;
   if (requireHumanMaster && !forgedDetected && !rejectedDetected) {
     if (validHumanMasterApprovals.length > 0) {
       allChecks.push(
@@ -1541,14 +2392,15 @@ export function evaluateReleaseGate({
     }
   }
 
-  // 7. Canonical V3.1 Aggregation via contracts/index.mjs (FAIL > BLOCKED > REVIEW > PASS)
-  // Catches missing required checks, STALE checks, PENDING/RUNNING/ERROR checks, and forbidden N/A skips!
-  const requiredCheckIds = Array.isArray(policy.required_checks)
-    ? policy.required_checks.filter((id) => requireHumanMaster || id !== 'approval.pilot_human_master_review')
-    : [];
+  // 7. Canonical V3.1/V3.2 Aggregation via contracts/index.mjs (FAIL > BLOCKED > REVIEW > PASS)
+  // Q346-01: Passes authoritative allowedNaCheckIds derived strictly from trusted policy + episodeManifest!
+  const allowedNaCheckIds = Array.from(allowedNaInfo.aggregateAllowed);
 
   const contractAgg = aggregateContractVerdicts(allChecks, {
     requiredCheckIds,
+    allowedNaCheckIds,
+    strictAuthoritativeNa: true,
+    trustCheckPolicyAllowsNa: false,
     treatStaleAsBlocked: true,
   });
 
@@ -1713,6 +2565,9 @@ export function evaluateReleaseGate({
         ? 'RELEASE_GATE_PASS'
         : (Array.from(reasonCodes)[0] || `RELEASE_GATE_${aggregateVerdict}`),
     master_artifact_verified: Boolean(resolvedMasterArtifact),
+    take_artifacts_verified: verifyArtifacts !== false && unresolvedTakeArtifacts.length === 0 && missingTakes.length === 0,
+    allowed_na_check_ids: allowedNaCheckIds,
+    not_applicable_checks: contractAgg.not_applicable_checks || [],
     publish_authorized: false, // Release PASS != external channel publish authorization (Section 6.4)
     shot_counters: shotCounters,
     checks: allChecks,

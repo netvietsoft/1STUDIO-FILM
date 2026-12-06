@@ -247,6 +247,7 @@ function loadBackgroundVm({
   uploadScenario = null,
   sendMessageImpl = null,
   onDebuggerCommand = null,
+  executeScriptImpl = null,
 } = {}) {
   const storage = { ...initialStorage };
   const tabs = initialTabs.map((t) => ({ ...t }));
@@ -381,7 +382,12 @@ function loadBackgroundVm({
       },
     },
     scripting: {
-      executeScript: async ({ func }) => {
+      executeScript: async (details) => {
+        if (typeof executeScriptImpl === 'function') {
+          const custom = await executeScriptImpl(details);
+          if (custom !== undefined) return custom;
+        }
+        const { func } = details || {};
         const src = String(func || '');
         if (src.includes('readyTexts') && src.includes('uploadingTexts')) {
           const snap = uploadScenario && typeof uploadScenario.scanSnapshot === 'function'
@@ -2022,6 +2028,24 @@ describe('V3.1.1 Hardening Locks — Runtime, Bridge, Extension & Finance (F04�
       assert.equal(enqPreupload.status, 200);
       const preuploadCmdId = enqPreupload.json.command.command_id;
 
+      // Negative control (V3.2 D06 / R346-02): filename-only receipt lacking provider_asset_id, upload_operation_id, or sha256 proof MUST be rejected 400 BYTE_VERIFICATION_REQUIRED!
+      const cmdResUnverified = await httpRequestJson(port, 'POST', '/assets/upload-receipt', {
+        headers: authHeaders,
+        body: {
+          asset_id: reqAssetA.asset_id,
+          asset_revision: reqAssetA.asset_revision,
+          sha256: shaA,
+          account_id: 'acct_f04_a',
+          provider_project_id: 'flow_f04_a',
+          provider: 'google-flow',
+          status: 'READY',
+          verification_level: 'dom_gallery_verified',
+          evidence_locator: 'dom://flow/flow_f04_a/uploads/bruno_f04_cmd_result.png',
+        },
+      });
+      assert.equal(cmdResUnverified.status, 400, `Expected 400 BYTE_VERIFICATION_REQUIRED for filename-only receipt, got ${cmdResUnverified.status}: ${JSON.stringify(cmdResUnverified.json)}`);
+      assert.equal(cmdResUnverified.json?.errors?.[0]?.code || cmdResUnverified.json?.code, 'BYTE_VERIFICATION_REQUIRED');
+
       const cmdResA = await httpRequestJson(port, 'POST', '/command-result', {
         headers: authHeaders,
         body: {
@@ -2037,12 +2061,15 @@ describe('V3.1.1 Hardening Locks — Runtime, Bridge, Extension & Finance (F04�
                 asset_id: reqAssetA.asset_id,
                 asset_revision: reqAssetA.asset_revision,
                 sha256: shaA,
+                observed_sha256: shaA,
                 provider: 'google-flow',
                 account_id: 'acct_f04_a',
                 provider_project_id: 'flow_f04_a',
                 status: 'READY',
-                verification_level: 'dom_gallery_verified',
-                evidence_locator: 'dom://flow/flow_f04_a/uploads/bruno_f04_cmd_result.png',
+                upload_operation_id: 'upop_f04_cmd_a_001',
+                uploaded_bytes_verified: true,
+                verification_level: 'upload_op_byte_verified',
+                evidence_locator: `dom://flow/flow_f04_a/uploads/bruno_f04_cmd_result.png?op=upop_f04_cmd_a_001&sha256=${shaA.slice(0, 12)}`,
               },
             ],
           },
@@ -2468,7 +2495,7 @@ describe('V3.1.1 Hardening Locks — Runtime, Bridge, Extension & Finance (F04�
     }
   });
 
-  test('V311-F08: Account max_concurrency=1 counts BOTH SUBMITTED & UNKNOWN across profiles until released by OUTPUT_READY or REVIEW_REQUIRED', () => {
+  test('V311-F08: Account max_concurrency=1 holds slot across SUBMITTED, UNKNOWN, AND REVIEW_REQUIRED until terminal reconciliation (OUTPUT_READY or CANCEL_CONFIRMED_NOT_SUBMITTED)', () => {
     const fx = createRuntimeFixture();
     const t0 = Date.parse('2026-12-06T19:00:00Z');
     fx.accountPolicy.upsertAccount({
@@ -2553,16 +2580,34 @@ describe('V3.1.1 Hardening Locks — Runtime, Bridge, Extension & Finance (F04�
     assert.equal(claimWhileUnknown.ok, false, 'Job B in UNKNOWN MUST still hold account concurrency slot');
     assert.equal(claimWhileUnknown.code, ERROR_CODES.RATE_LIMITED);
 
-    // 4. Reconcile Job B -> REVIEW_REQUIRED -> slot released -> Profile A claims Job C cleanly!
+    // 4. V3.2 D05 (R346-03): Reconcile Job B -> REVIEW_REQUIRED MUST RETAIN slot (Profile A stays RATE_LIMITED)!
     const recB = fx.reconcileService.reconcileUnknownJob({
       job_id: jobB.job_id,
       providerEvidence: [],
       now: t0 + 12_000,
     });
     assert.equal(recB.resolution, 'REVIEW_REQUIRED');
+    assert.equal(recB.slot_retained, true);
 
-    const claimAfterRelease = fx.jobService.claimLease({ job_id: jobC.job_id, profile_id: 'prof_A', now: t0 + 13_000 });
-    assert.equal(claimAfterRelease.ok, true, 'Slot MUST be released once UNKNOWN moves to REVIEW_REQUIRED');
+    const claimWhileReviewRequired = fx.jobService.claimLease({ job_id: jobC.job_id, profile_id: 'prof_A', now: t0 + 12_500 });
+    assert.equal(claimWhileReviewRequired.ok, false, 'Job B in REVIEW_REQUIRED MUST retain account concurrency slot');
+    assert.equal(claimWhileReviewRequired.code, ERROR_CODES.RATE_LIMITED);
+
+    // 5. Terminal audited resolution (CANCEL_CONFIRMED_NOT_SUBMITTED with evidence_ref) releases slot -> Profile A claims Job C!
+    const resolveB = fx.reconcileService.resolveReviewRequired({
+      job_id: jobB.job_id,
+      decision: 'CANCEL_CONFIRMED_NOT_SUBMITTED',
+      actor: 'qa_operator',
+      reason: 'Confirmed in provider dashboard that job B was never submitted',
+      evidence_ref: 'ev_f08_provider_not_submitted_001',
+      now: t0 + 13_000,
+    });
+    assert.equal(resolveB.ok, true, `resolveReviewRequired failed: ${JSON.stringify(resolveB)}`);
+    assert.equal(resolveB.slot_released, true);
+    assert.equal(resolveB.job.status, 'CANCELLED');
+
+    const claimAfterRelease = fx.jobService.claimLease({ job_id: jobC.job_id, profile_id: 'prof_A', now: t0 + 13_500 });
+    assert.equal(claimAfterRelease.ok, true, 'Slot MUST be released once REVIEW_REQUIRED resolves terminally');
   });
 
   test('V311-F09: Credits-only ACTUAL preserves USD reservation exposure against hard cap AND live bridge requestSubmitGrant enforces budget hard-cap with real budget_reservation_id & HTTP 402', async () => {
@@ -2983,7 +3028,9 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Runtime, Bridge & Extensi
     const authHeaders = { 'X-Studio-Bridge-Token': token };
 
     const pngB = path.join(dir, 'ref_r1_maj02.png');
-    fs.writeFileSync(pngB, makeValidTestPngBuffer(8, 8, 0x63));
+    const pngBBuf = makeValidTestPngBuffer(8, 8, 0x63);
+    fs.writeFileSync(pngB, pngBBuf);
+    const shaB = crypto.createHash('sha256').update(pngBBuf).digest('hex');
 
     const srv = await spawnBridgeServer(MCPB_BRIDGE, {
       port,
@@ -3041,7 +3088,39 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Runtime, Bridge & Extensi
       const jobStillWaiting = await httpRequestJson(port, 'GET', `/jobs/${encodeURIComponent(jobId)}`);
       assert.equal(jobStillWaiting.json.job.status, 'WAIT_ASSETS');
 
-      // Now submit legacy result.ready: [pngB] WITH real evidence_ref -> transitions WAIT_ASSETS -> READY!
+      // V3.2 D06 (R346-02): Legacy result.ready: [pngB] with filename-only evidence_ref lacking hash/op proof MUST be rejected BYTE_VERIFICATION_REQUIRED!
+      const cmdUnverified = await httpRequestJson(port, 'POST', '/command', {
+        headers: authHeaders,
+        body: {
+          action: 'preupload_assets',
+          target_profile_id: 'prof_m02',
+          target_account_id: 'acct_r1_m02',
+          target_project_id: 'flow_r1_m02',
+          args: { files: [pngB], projectId: 'flow_r1_m02', accountId: 'acct_r1_m02' },
+        },
+      });
+      assert.equal(cmdUnverified.status, 200);
+      const unverifiedEvRes = await httpRequestJson(port, 'POST', '/command-result', {
+        headers: authHeaders,
+        body: {
+          command_id: cmdUnverified.json.command.command_id,
+          profile_id: 'prof_m02',
+          status: 'SUCCEEDED',
+          evidence_ref: 'dom://flow/flow_r1_m02/gallery/verified-ref-001',
+          result: { ok: true, ready: [pngB] },
+        },
+      });
+      assert.equal(unverifiedEvRes.status, 200);
+      assert.equal(unverifiedEvRes.json.asset_uploads_recorded?.length || 0, 0);
+      assert.ok(
+        Array.isArray(unverifiedEvRes.json.asset_upload_errors) &&
+          unverifiedEvRes.json.asset_upload_errors.some((e) => e.code === 'BYTE_VERIFICATION_REQUIRED'),
+        `Expected BYTE_VERIFICATION_REQUIRED for filename-only evidence_ref, got ${JSON.stringify(unverifiedEvRes.json)}`
+      );
+      const jobStillWaitingUnverified = await httpRequestJson(port, 'GET', `/jobs/${encodeURIComponent(jobId)}`);
+      assert.equal(jobStillWaitingUnverified.json.job.status, 'WAIT_ASSETS');
+
+      // Now submit legacy result.ready: [pngB] WITH byte-verified hash+op bound evidence_ref -> transitions WAIT_ASSETS -> READY!
       const cmd2 = await httpRequestJson(port, 'POST', '/command', {
         headers: authHeaders,
         body: {
@@ -3060,7 +3139,7 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Runtime, Bridge & Extensi
           command_id: cmd2.json.command.command_id,
           profile_id: 'prof_m02',
           status: 'SUCCEEDED',
-          evidence_ref: 'dom://flow/flow_r1_m02/gallery/verified-ref-001',
+          evidence_ref: `dom://flow/flow_r1_m02/gallery/verified-ref-001?op=upop_r1_m02_001&sha256=${shaB.slice(0, 12)}`,
           result: { ok: true, ready: [pngB] },
         },
       });
@@ -3247,5 +3326,1018 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Runtime, Bridge & Extensi
     assert.equal(sHappy.providerClicks, 1);
     assert.deepEqual(sHappy.lifecycleCalls, ['claim-lease', 'submit-grant', 'begin-submit', 'submit-result']);
     assert.equal(sHappy.cmdResult?.status, 'SUCCEEDED');
+  });
+});
+
+describe('V3.2 Runtime, Bridge, Extension & Finance Hardening Locks (D03..D06 / R346-01..06)', () => {
+  test('V32-D03-R346-01: Extension VM AND live bridge block submit_job missing jobId with DURABLE_JOB_REQUIRED (0 clicks), and durableMode=false cannot bypass admission', async () => {
+    // 1. Extension background.js VM: submit_job missing jobId -> FAILED / DURABLE_JOB_REQUIRED, 0 provider clicks, 0 lifecycle calls
+    const runVmSubmit = async (cmdArgs, { denyGrant = false } = {}) => {
+      let delivered = false;
+      let providerClicks = 0;
+      const lifecycleCalls = [];
+      const cmdResults = [];
+      const vmBg = loadBackgroundVm({
+        initialTabs: [
+          { id: 801, url: 'https://flow.google.com/project/flow_r346_01', status: 'complete', active: true, windowId: 1 },
+        ],
+        initialStorage: {
+          settings: { bridgeEnabled: true, bridgeUrl: 'http://127.0.0.1:18765', bridgeToken: 'tok_r346_01' },
+        },
+        fetchImpl: async (url, opts) => {
+          const u = String(url);
+          if (u.includes('/pending')) {
+            if (!delivered) {
+              delivered = true;
+              return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                  empty: true,
+                  command: {
+                    id: 'cmd_r346_01',
+                    command_id: 'cmd_r346_01',
+                    action: 'submit_job',
+                    target_project_id: 'flow_r346_01',
+                    target_account_id: 'acct_r346_01',
+                    args: cmdArgs,
+                  },
+                }),
+              };
+            }
+            return { ok: true, status: 200, json: async () => ({ empty: true }) };
+          }
+          if (u.includes('/holds')) return { ok: true, status: 200, json: async () => ({ ok: true, holds: [] }) };
+          if (u.includes('/jobs/claim-lease')) {
+            lifecycleCalls.push('/jobs/claim-lease');
+            return { ok: true, status: 200, json: async () => ({ ok: true, lease_epoch: 1 }) };
+          }
+          if (u.includes('/jobs/submit-grant')) {
+            lifecycleCalls.push('/jobs/submit-grant');
+            if (denyGrant) {
+              return { ok: false, status: 402, json: async () => ({ ok: false, code: 'BUDGET_EXCEEDED' }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true, submit_grant_id: 'sg_r346_01' }) };
+          }
+          if (u.includes('/jobs/begin-submit')) {
+            lifecycleCalls.push('/jobs/begin-submit');
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          }
+          if (u.includes('/jobs/submit-result')) {
+            lifecycleCalls.push('/jobs/submit-result');
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          }
+          if (u.includes('/command-result')) {
+            cmdResults.push(JSON.parse(opts.body));
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          }
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        },
+        sendMessageImpl: async (_tabId, msg) => {
+          if (!msg) return { ok: true };
+          if (msg.action === 'locateComposer') return { ok: true, rect: { x: 100, y: 100 } };
+          if (msg.action === 'focusCheck') return { focused: true };
+          if (msg.action === 'measureResidue') return { residue: '' };
+          if (msg.action === 'verifyComposer') return { ok: true };
+          if (msg.action === 'locateSubmit') return { ok: true, rect: { x: 777, y: 777 } };
+          if (msg.action === 'composerStatus') return { text: '' };
+          if (msg.action === 'inspectComposerAttachments') return { alerts: [] };
+          if (msg.action === 'fillPrompt') {
+            providerClicks += 1;
+            return { submitted: true };
+          }
+          return { ok: true };
+        },
+        onDebuggerCommand: (method, params) => {
+          if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed' && params.x === 777 && params.y === 777) {
+            providerClicks += 1;
+          }
+        },
+      });
+
+      await vmBg.exports.pullFromBridge(true);
+      return {
+        providerClicks,
+        lifecycleCalls,
+        cmdResult: cmdResults.find((r) => (r.command_id || r.commandId) === 'cmd_r346_01') || null,
+      };
+    };
+
+    const missingJobIdRes = await runVmSubmit({
+      projectId: 'flow_r346_01',
+      accountId: 'acct_r346_01',
+      mode: 'video',
+      prompt: 'Bypass attempt without jobId, dialogue only, no background music',
+    });
+    assert.equal(missingJobIdRes.providerClicks, 0, 'Missing jobId MUST produce 0 provider clicks');
+    assert.deepEqual(missingJobIdRes.lifecycleCalls, []);
+    assert.equal(missingJobIdRes.cmdResult?.status, 'FAILED');
+    assert.equal(missingJobIdRes.cmdResult?.error_code, 'DURABLE_JOB_REQUIRED');
+
+    // Attempt to disable durable mode via args.durableMode = false MUST still run claim-lease & submit-grant!
+    const falseFlagDenied = await runVmSubmit(
+      {
+        jobId: 'job_r346_01_false_flag',
+        durableMode: false,
+        projectId: 'flow_r346_01',
+        accountId: 'acct_r346_01',
+        mode: 'video',
+        prompt: 'Durable flag bypass attempt, dialogue only, no background music',
+      },
+      { denyGrant: true }
+    );
+    assert.equal(falseFlagDenied.providerClicks, 0);
+    assert.deepEqual(falseFlagDenied.lifecycleCalls, ['/jobs/claim-lease', '/jobs/submit-grant']);
+    assert.equal(falseFlagDenied.cmdResult?.status, 'FAILED');
+    assert.equal(falseFlagDenied.cmdResult?.error_code, 'BUDGET_EXCEEDED');
+
+    // 2. Live bridge POST /command with action=submit_job lacking jobId MUST reject 400 DURABLE_JOB_REQUIRED
+    const dir = makeTempDir('film-core-v32-r346-01-');
+    const port = await getFreePort();
+    const token = 'tok_v32_r346_01';
+    const srv = await spawnBridgeServer(MCPB_BRIDGE, {
+      port,
+      dbPath: path.join(dir, 'r346_01.sqlite'),
+      corpusPath: path.join(dir, 'corpus.jsonl'),
+      token,
+      projectsRoot: dir,
+    });
+    try {
+      const enqNoJob = await httpRequestJson(port, 'POST', '/command', {
+        headers: { 'X-Studio-Bridge-Token': token },
+        body: {
+          action: 'submit_job',
+          target_profile_id: 'prof_r346_01',
+          target_account_id: 'acct_r346_01',
+          target_project_id: 'flow_r346_01',
+          args: { prompt: 'No jobId here, no background music', projectId: 'flow_r346_01' },
+        },
+      });
+      assert.equal(enqNoJob.status, 400, `Expected 400 DURABLE_JOB_REQUIRED from bridge, got ${enqNoJob.status}: ${JSON.stringify(enqNoJob.json)}`);
+      assert.equal(enqNoJob.json?.code, 'DURABLE_JOB_REQUIRED');
+    } finally {
+      await killChildAndWait(srv.child);
+    }
+  });
+
+  test('V32-D03-R346-06: Legacy QUEUED incomplete batches lacking matching job_ids are quarantined (BLOCKED + LEGACY_INCOMPLETE_BATCH_QUARANTINED) BOTH at startup AND on GET /pending', async () => {
+    const dir = makeTempDir('film-core-v32-r346-06-');
+    const dbPath = path.join(dir, 'r346_06.sqlite');
+    const corpusPath = path.join(dir, 'corpus.jsonl');
+    const token = 'tok_v32_r346_06';
+    const authHeaders = { 'X-Studio-Bridge-Token': token };
+
+    // Pre-seed SQLite with a legacy incomplete QUEUED batch BEFORE starting the bridge server
+    const seedDb = new FilmCoreDb({ dbPath, migrationsDir: MIGRATIONS_DIR });
+    seedDb.migrate();
+    const nowIso = new Date().toISOString();
+    seedDb.run(
+      `INSERT INTO projects (project_id, title, status, config_json, created_at, updated_at)
+       VALUES ('proj_r346_06', 'R346-06 Quarantine Test', 'active', '{}', ?, ?)`,
+      [nowIso, nowIso]
+    );
+    seedDb.run(
+      `INSERT INTO accounts (account_id, provider, label, status, max_concurrency, min_spacing_sec, created_at, updated_at)
+       VALUES ('acct_r346_06', 'google-flow', 'R346-06 Account', 'active', 2, 0, ?, ?)`,
+      [nowIso, nowIso]
+    );
+    seedDb.run(
+      `INSERT INTO batches (batch_id, project_id, provider_project_id, account_id, idempotency_key, payload_hash, mode, status, total_jobs, payload_json, created_at, updated_at)
+       VALUES ('b_legacy_startup', 'proj_r346_06', 'flow_r346_legacy_start', 'acct_r346_06', 'idem_legacy_start', 'hash_start', 'video', 'QUEUED', 2, '{"prompts":["p1","p2"],"jobIds":[]}', ?, ?)`,
+      [nowIso, nowIso]
+    );
+
+    const port = await getFreePort();
+    const srv = await spawnBridgeServer(MCPB_BRIDGE, {
+      port,
+      dbPath,
+      corpusPath,
+      token,
+      projectsRoot: dir,
+    });
+    try {
+      // 1. Startup quarantine MUST have already moved b_legacy_startup -> BLOCKED + logged audit event
+      const startupRow = seedDb.queryOne('SELECT status FROM batches WHERE batch_id = ?', ['b_legacy_startup']);
+      assert.equal(startupRow?.status, 'BLOCKED', 'Startup scan MUST quarantine legacy incomplete QUEUED batch to BLOCKED');
+      const startupEv = seedDb.queryOne(
+        `SELECT event_type FROM events WHERE entity_id = ? AND event_type = 'LEGACY_INCOMPLETE_BATCH_QUARANTINED'`,
+        ['b_legacy_startup']
+      );
+      assert.ok(startupEv, 'Startup quarantine MUST emit LEGACY_INCOMPLETE_BATCH_QUARANTINED audit event');
+
+      // 2. Insert a second legacy incomplete QUEUED batch while bridge is running, plus push a valid batch
+      seedDb.run(
+        `INSERT INTO batches (batch_id, project_id, provider_project_id, account_id, idempotency_key, payload_hash, mode, status, total_jobs, payload_json, created_at, updated_at)
+         VALUES ('b_legacy_runtime', 'proj_r346_06', 'flow_r346_legacy_rt', 'acct_r346_06', 'idem_legacy_rt', 'hash_rt', 'video', 'QUEUED', 1, '{"prompts":["p1"],"jobIds":["missing_job_id"]}', ?, ?)`,
+        [nowIso, nowIso]
+      );
+      const validPush = await httpRequestJson(port, 'POST', '/push', {
+        headers: authHeaders,
+        body: {
+          mode: 'image',
+          prompts: ['SHOT_001: Valid R346-06 batch'],
+          projectId: 'proj_r346_06',
+          providerProjectId: 'flow_r346_valid',
+          accountId: 'acct_r346_06',
+          idempotencyKey: 'idem_r346_06_valid',
+        },
+      });
+      assert.equal(validPush.status, 200);
+
+      // 3. GET /pending MUST quarantine b_legacy_runtime -> BLOCKED and serve ONLY flow_r346_valid!
+      const pendingRes = await httpRequestJson(port, 'GET', '/pending?profileId=prof_r346_06', {
+        headers: authHeaders,
+      });
+      assert.equal(pendingRes.status, 200);
+      const servedProjects = Object.keys(pendingRes.json?.batchesByProject || {});
+      assert.deepEqual(servedProjects, ['flow_r346_valid'], `Expected ONLY valid project in batchesByProject, got ${JSON.stringify(pendingRes.json)}`);
+      const validBatch = pendingRes.json.batchesByProject.flow_r346_valid;
+      assert.ok(Array.isArray(validBatch?.jobIds) && validBatch.jobIds.length === 1);
+
+      const rtRow = seedDb.queryOne('SELECT status FROM batches WHERE batch_id = ?', ['b_legacy_runtime']);
+      assert.equal(rtRow?.status, 'BLOCKED', 'GET /pending MUST quarantine runtime-discovered incomplete batch to BLOCKED');
+      const rtEv = seedDb.queryOne(
+        `SELECT event_type FROM events WHERE entity_id = ? AND event_type = 'LEGACY_INCOMPLETE_BATCH_QUARANTINED'`,
+        ['b_legacy_runtime']
+      );
+      assert.ok(rtEv, 'GET /pending quarantine MUST emit LEGACY_INCOMPLETE_BATCH_QUARANTINED audit event');
+    } finally {
+      await killChildAndWait(srv.child);
+    }
+  });
+
+  test('V32-D04-R346-04: PENDING/PARTIAL/INCREMENTAL ACTUALs NEVER close reservation or inflate verified counts; only FINAL/CUMULATIVE settles atomically without double-counting', () => {
+    const fx = createRuntimeFixture();
+    const ledger = new CostLedgerService(fx.db);
+    ledger.setBudgetPolicy({
+      project_id: 'proj_r346_04',
+      episode_id: 'EP_R346_04',
+      currency: 'USD',
+      hard_cap_amount: 100.0,
+      unknown_exposure_estimate: 20.0,
+    });
+
+    // Reserve $20 against $100 hard cap
+    const r1 = ledger.reserveForJob({
+      project_id: 'proj_r346_04',
+      episode_id: 'EP_R346_04',
+      shot_id: 'SHOT_001',
+      idempotency_key: 'idem_r346_04_resv1',
+      estimate_amount: 20.0,
+      currency: 'USD',
+    });
+    assert.equal(r1.ok, true);
+    const resvId = r1.cost_event.cost_event_id;
+
+    // 1. ACTUAL $8 with reconciliation_status='PENDING' -> does NOT close reservation, NOT in actual_verified, verified_attempts=0, blocks $90 reserve!
+    const actPending = ledger.recordActualOrAdjustment({
+      idempotency_key: 'idem_r346_04_pending',
+      adjustment_of_event_id: resvId,
+      actual_amount: 8.0,
+      currency: 'USD',
+      reconciliation_status: 'PENDING',
+    });
+    assert.equal(actPending.ok, true);
+    assert.equal(actPending.settlement_finality, 'PENDING');
+    assert.equal(actPending.is_final_settlement, false);
+
+    const repPending = ledger.getEpisodeCostReport({ project_id: 'proj_r346_04', episode_id: 'EP_R346_04' });
+    assert.equal(repPending.actual_verified_by_currency.USD || 0, 0, 'PENDING actual MUST NOT enter actual_verified_by_currency');
+    assert.equal(repPending.verified_attempts_count, 0);
+    assert.equal(repPending.cost_coverage_pct, 0);
+    assert.equal(repPending.total_projected_by_currency.USD, 20.0);
+
+    const overCapPending = ledger.reserveForJob({
+      project_id: 'proj_r346_04',
+      episode_id: 'EP_R346_04',
+      shot_id: 'SHOT_002',
+      idempotency_key: 'idem_r346_04_overcap_pending',
+      estimate_amount: 90.0,
+      currency: 'USD',
+    });
+    assert.equal(overCapPending.ok, false);
+    assert.equal(overCapPending.status, 402);
+    assert.equal(overCapPending.code, ERROR_CODES.BUDGET_EXCEEDED);
+
+    // 2. ACTUAL $8 with reconciliation_status='PARTIAL' & settlement_mode='INCREMENTAL' -> keeps $12 pending_estimates, verified_attempts still 0, blocks $90 reserve!
+    const actPartial = ledger.recordActualOrAdjustment({
+      idempotency_key: 'idem_r346_04_partial',
+      adjustment_of_event_id: resvId,
+      actual_amount: 8.0,
+      currency: 'USD',
+      reconciliation_status: 'PARTIAL',
+      settlement_mode: 'INCREMENTAL',
+    });
+    assert.equal(actPartial.ok, true);
+    assert.equal(actPartial.settlement_finality, 'PARTIAL');
+    assert.equal(actPartial.is_final_settlement, false);
+
+    const repPartial = ledger.getEpisodeCostReport({ project_id: 'proj_r346_04', episode_id: 'EP_R346_04' });
+    assert.equal(repPartial.actual_verified_by_currency.USD, 8.0);
+    assert.equal(repPartial.pending_estimates_by_currency.USD, 12.0);
+    assert.equal(repPartial.total_projected_by_currency.USD, 20.0);
+    assert.equal(repPartial.verified_attempts_count, 0, 'PARTIAL settlement MUST NOT increment verified_attempts_count');
+
+    const overCapPartial = ledger.reserveForJob({
+      project_id: 'proj_r346_04',
+      episode_id: 'EP_R346_04',
+      shot_id: 'SHOT_002',
+      idempotency_key: 'idem_r346_04_overcap_partial',
+      estimate_amount: 90.0,
+      currency: 'USD',
+    });
+    assert.equal(overCapPartial.ok, false);
+    assert.equal(overCapPartial.status, 402);
+    assert.equal(overCapPartial.code, ERROR_CODES.BUDGET_EXCEEDED);
+
+    // 3. ACTUAL $25 with reconciliation_status='FINAL' & settlement_mode='CUMULATIVE' -> closes reservation, exact total=$25 (NO double-count $33!), verified_attempts=1, coverage=100%
+    const actFinal = ledger.recordActualOrAdjustment({
+      idempotency_key: 'idem_r346_04_final_cum',
+      adjustment_of_event_id: resvId,
+      actual_amount: 25.0,
+      currency: 'USD',
+      reconciliation_status: 'FINAL',
+      settlement_mode: 'CUMULATIVE',
+    });
+    assert.equal(actFinal.ok, true);
+    assert.equal(actFinal.settlement_finality, 'FINAL');
+    assert.equal(actFinal.is_final_settlement, true);
+
+    const repFinal = ledger.getEpisodeCostReport({ project_id: 'proj_r346_04', episode_id: 'EP_R346_04' });
+    assert.equal(repFinal.actual_verified_by_currency.USD, 25.0, 'CUMULATIVE FINAL must replace prior partial (no double-count $33)');
+    assert.equal(repFinal.pending_estimates_by_currency.USD || 0, 0);
+    assert.equal(repFinal.total_projected_by_currency.USD, 25.0);
+    assert.equal(repFinal.verified_attempts_count, 1);
+    assert.equal(repFinal.cost_coverage_pct, 100);
+
+    // After final $25 settlement on $100 cap, $75 remaining is allowed while $76 is blocked
+    const allow75 = ledger.reserveForJob({
+      project_id: 'proj_r346_04',
+      episode_id: 'EP_R346_04',
+      shot_id: 'SHOT_003',
+      idempotency_key: 'idem_r346_04_allow75',
+      estimate_amount: 75.0,
+      currency: 'USD',
+    });
+    assert.equal(allow75.ok, true);
+  });
+
+  test('V32-D04-R346-05: Auto-reserve NEVER reuses a RELEASEd reservation; beginSubmit atomically re-validates open reservation; releaseReservation blocks spoofed job_status against SQLite', () => {
+    const fx = createRuntimeFixture();
+    const ledger = new CostLedgerService(fx.db);
+    const budgetedJobs = new JobService(fx.db, {
+      accountPolicy: fx.accountPolicy,
+      assetService: fx.assetService,
+      costLedger: ledger,
+    });
+    const t0 = Date.parse('2026-12-06T20:00:00Z');
+    ledger.setBudgetPolicy({
+      project_id: 'proj_r346_05',
+      episode_id: 'EP_R346_05',
+      currency: 'USD',
+      hard_cap_amount: 50.0,
+      unknown_exposure_estimate: 5.0,
+    });
+
+    // 1. Pre-create and RELEASE the exact auto-reserve idempotency key (`submit_resv:<job_id>:<generation_intent_id>`)
+    const jobA = budgetedJobs.createJob({
+      project_id: 'proj_r346_05',
+      episode_id: 'EP_R346_05',
+      provider_project_id: 'flow_r346_05',
+      account_id: 'acct_r346_05',
+      shot_id: 'SHOT_001',
+      prompt: 'R346-05 auto-reserve reuse test, no background music',
+      idempotency_key: 'idem_r346_05_jobA',
+      now: t0,
+    }).job;
+
+    const autoKey = `submit_resv:${jobA.job_id}:${jobA.generation_intent_id}`;
+    const preResv = ledger.reserveForJob({
+      project_id: 'proj_r346_05',
+      episode_id: 'EP_R346_05',
+      shot_id: 'SHOT_001',
+      job_id: jobA.job_id,
+      idempotency_key: autoKey,
+      estimate_amount: 5.0,
+      currency: 'USD',
+      now: t0 + 1000,
+    });
+    assert.equal(preResv.ok, true);
+    const relPre = ledger.releaseReservation({
+      reservation_event_id: preResv.cost_event.cost_event_id,
+      idempotency_key: 'idem_r346_05_release_auto',
+      job_status: 'READY',
+      now: t0 + 2000,
+    });
+    assert.equal(relPre.ok, true);
+
+    const leaseA = budgetedJobs.claimLease({ job_id: jobA.job_id, profile_id: 'prof_r346_05', now: t0 + 3000 });
+    assert.equal(leaseA.ok, true);
+
+    // Explicit closed reservation -> 409 RESERVATION_ALREADY_CLOSED
+    const explicitClosed = budgetedJobs.requestSubmitGrant({
+      job_id: jobA.job_id,
+      profile_id: 'prof_r346_05',
+      lease_epoch: leaseA.lease_epoch,
+      budget_reservation_id: preResv.cost_event.cost_event_id,
+      now: t0 + 4000,
+    });
+    assert.equal(explicitClosed.ok, false);
+    assert.equal(explicitClosed.status, 409);
+    assert.equal(explicitClosed.code, 'RESERVATION_ALREADY_CLOSED');
+
+    // Auto-reserve replay of the same released idempotency_key -> 409 RESERVATION_ALREADY_CLOSED (NEVER silently reuses!)
+    const autoClosed = budgetedJobs.requestSubmitGrant({
+      job_id: jobA.job_id,
+      profile_id: 'prof_r346_05',
+      lease_epoch: leaseA.lease_epoch,
+      estimate_amount: 5.0,
+      currency: 'USD',
+      now: t0 + 5000,
+    });
+    assert.equal(autoClosed.ok, false);
+    assert.equal(autoClosed.status, 409);
+    assert.equal(autoClosed.code, 'RESERVATION_ALREADY_CLOSED');
+
+    // 2. Reservation released BETWEEN requestSubmitGrant and beginSubmit -> beginSubmit rejects 409 RESERVATION_ALREADY_CLOSED (job stays LEASED!)
+    const jobB = budgetedJobs.createJob({
+      project_id: 'proj_r346_05',
+      episode_id: 'EP_R346_05',
+      provider_project_id: 'flow_r346_05',
+      account_id: 'acct_r346_05_b',
+      shot_id: 'SHOT_002',
+      prompt: 'R346-05 beginSubmit TOCTOU test, no background music',
+      idempotency_key: 'idem_r346_05_jobB',
+      now: t0 + 6000,
+    }).job;
+    const leaseB = budgetedJobs.claimLease({ job_id: jobB.job_id, profile_id: 'prof_r346_05_b', now: t0 + 7000 });
+    assert.equal(leaseB.ok, true);
+    const grantB = budgetedJobs.requestSubmitGrant({
+      job_id: jobB.job_id,
+      profile_id: 'prof_r346_05_b',
+      lease_epoch: leaseB.lease_epoch,
+      estimate_amount: 5.0,
+      currency: 'USD',
+      now: t0 + 8000,
+    });
+    assert.equal(grantB.ok, true);
+    assert.ok(grantB.budget_reservation_id);
+
+    // Release reservation while jobB is still LEASED (before beginSubmit)
+    const relBetween = ledger.releaseReservation({
+      reservation_event_id: grantB.budget_reservation_id,
+      idempotency_key: 'idem_r346_05_rel_between',
+      job_status: 'LEASED',
+      now: t0 + 8500,
+    });
+    assert.equal(relBetween.ok, true);
+
+    const beginBlocked = budgetedJobs.beginSubmit({
+      job_id: jobB.job_id,
+      profile_id: 'prof_r346_05_b',
+      lease_epoch: leaseB.lease_epoch,
+      submit_grant_id: grantB.submit_grant_id,
+      now: t0 + 9000,
+    });
+    assert.equal(beginBlocked.ok, false, 'beginSubmit MUST reject if reservation was released after grant');
+    assert.equal(beginBlocked.status, 409);
+    assert.equal(beginBlocked.code, 'RESERVATION_ALREADY_CLOSED');
+    assert.equal(budgetedJobs.getJob(jobB.job_id).status, 'LEASED');
+
+    // 3. Spoofed releaseReservation({ job_status: 'CANCELLED' }) while SQLite generation_jobs.status is SUBMITTING -> 409 RECONCILE_REQUIRED_BEFORE_RELEASE
+    const jobC = budgetedJobs.createJob({
+      project_id: 'proj_r346_05',
+      episode_id: 'EP_R346_05',
+      provider_project_id: 'flow_r346_05',
+      account_id: 'acct_r346_05_c',
+      shot_id: 'SHOT_003',
+      prompt: 'R346-05 spoofed release test, no background music',
+      idempotency_key: 'idem_r346_05_jobC',
+      now: t0 + 10_000,
+    }).job;
+    const leaseC = budgetedJobs.claimLease({ job_id: jobC.job_id, profile_id: 'prof_r346_05_c', now: t0 + 11_000 });
+    const grantC = budgetedJobs.requestSubmitGrant({
+      job_id: jobC.job_id,
+      profile_id: 'prof_r346_05_c',
+      lease_epoch: leaseC.lease_epoch,
+      estimate_amount: 5.0,
+      currency: 'USD',
+      now: t0 + 12_000,
+    });
+    assert.equal(grantC.ok, true);
+    const beginC = budgetedJobs.beginSubmit({
+      job_id: jobC.job_id,
+      profile_id: 'prof_r346_05_c',
+      lease_epoch: leaseC.lease_epoch,
+      submit_grant_id: grantC.submit_grant_id,
+      now: t0 + 13_000,
+    });
+    assert.equal(beginC.ok, true);
+    assert.equal(beginC.job.status, 'SUBMITTING');
+
+    const spoofedRel = ledger.releaseReservation({
+      reservation_event_id: grantC.budget_reservation_id,
+      idempotency_key: 'idem_r346_05_spoof_rel',
+      job_status: 'CANCELLED', // Caller lies while SQLite says SUBMITTING!
+      now: t0 + 14_000,
+    });
+    assert.equal(spoofedRel.ok, false);
+    assert.equal(spoofedRel.status, 409);
+    assert.equal(spoofedRel.code, ERROR_CODES.RECONCILE_REQUIRED_BEFORE_RELEASE);
+  });
+
+  test('V32-D05-R346-03: REVIEW_REQUIRED retains account concurrency slot across BOTH resolution paths (LINK_EXISTING -> OUTPUT_READY & CANCEL_CONFIRMED_NOT_SUBMITTED)', () => {
+    const fx = createRuntimeFixture();
+    const t0 = Date.parse('2026-12-06T21:00:00Z');
+    fx.accountPolicy.upsertAccount({
+      account_id: 'acct_r346_03',
+      max_concurrency: 1,
+      min_spacing_sec: 0,
+      now: t0,
+    });
+
+    const moveToReviewRequired = (shotId, idemKey, offsetMs) => {
+      const job = fx.jobService.createJob({
+        project_id: 'proj_r346_03',
+        provider_project_id: 'flow_r346_03',
+        account_id: 'acct_r346_03',
+        shot_id: shotId,
+        prompt: `R346-03 ${shotId}, no background music`,
+        idempotency_key: idemKey,
+        now: t0 + offsetMs,
+      }).job;
+      const l = fx.jobService.claimLease({ job_id: job.job_id, profile_id: 'prof_1', now: t0 + offsetMs + 100 });
+      assert.equal(l.ok, true);
+      const g = fx.jobService.requestSubmitGrant({ job_id: job.job_id, profile_id: 'prof_1', lease_epoch: l.lease_epoch, now: t0 + offsetMs + 200 });
+      assert.equal(g.ok, true);
+      const b = fx.jobService.beginSubmit({ job_id: job.job_id, profile_id: 'prof_1', lease_epoch: l.lease_epoch, submit_grant_id: g.submit_grant_id, now: t0 + offsetMs + 300 });
+      assert.equal(b.ok, true);
+      const u = fx.jobService.recordSubmitResult({ job_id: job.job_id, lease_epoch: l.lease_epoch, outcome: 'TIMEOUT', now: t0 + offsetMs + 400 });
+      assert.equal(u.job.status, 'UNKNOWN');
+      const r = fx.reconcileService.reconcileUnknownJob({ job_id: job.job_id, providerEvidence: [], now: t0 + offsetMs + 500 });
+      assert.equal(r.resolution, 'REVIEW_REQUIRED');
+      assert.equal(r.slot_retained, true);
+      return job;
+    };
+
+    const job1 = moveToReviewRequired('SHOT_001', 'idem_r346_03_1', 0);
+    const job2 = fx.jobService.createJob({
+      project_id: 'proj_r346_03',
+      provider_project_id: 'flow_r346_03',
+      account_id: 'acct_r346_03',
+      shot_id: 'SHOT_002',
+      prompt: 'R346-03 SHOT_002 blocked while job1 in REVIEW_REQUIRED, no background music',
+      idempotency_key: 'idem_r346_03_2',
+      now: t0 + 1000,
+    }).job;
+
+    // Blocked while job1 is REVIEW_REQUIRED
+    const blocked1 = fx.jobService.claimLease({ job_id: job2.job_id, profile_id: 'prof_2', now: t0 + 2000 });
+    assert.equal(blocked1.ok, false);
+    assert.equal(blocked1.code, ERROR_CODES.RATE_LIMITED);
+
+    // Path 1: LINK_EXISTING -> OUTPUT_READY releases slot!
+    const linkDone = fx.reconcileService.resolveReviewRequired({
+      job_id: job1.job_id,
+      decision: 'LINK_EXISTING',
+      provider_operation_id: 'op_r346_03_found_done',
+      target_status: 'OUTPUT_READY',
+      actor: 'tony',
+      reason: 'Found finished clip in provider gallery',
+      evidence_ref: 'ev_r346_03_output_ready',
+      now: t0 + 3000,
+    });
+    assert.equal(linkDone.ok, true);
+    assert.equal(linkDone.slot_released, true);
+    assert.equal(linkDone.job.status, 'OUTPUT_READY');
+
+    // Now job2 can claim lease and move to REVIEW_REQUIRED
+    const l2 = fx.jobService.claimLease({ job_id: job2.job_id, profile_id: 'prof_2', now: t0 + 4000 });
+    assert.equal(l2.ok, true);
+    const g2 = fx.jobService.requestSubmitGrant({ job_id: job2.job_id, profile_id: 'prof_2', lease_epoch: l2.lease_epoch, now: t0 + 4100 });
+    const b2 = fx.jobService.beginSubmit({ job_id: job2.job_id, profile_id: 'prof_2', lease_epoch: l2.lease_epoch, submit_grant_id: g2.submit_grant_id, now: t0 + 4200 });
+    assert.equal(b2.ok, true);
+    fx.jobService.recordSubmitResult({ job_id: job2.job_id, lease_epoch: l2.lease_epoch, outcome: 'TIMEOUT', now: t0 + 4300 });
+    fx.reconcileService.reconcileUnknownJob({ job_id: job2.job_id, providerEvidence: [], now: t0 + 4400 });
+
+    const job3 = fx.jobService.createJob({
+      project_id: 'proj_r346_03',
+      provider_project_id: 'flow_r346_03',
+      account_id: 'acct_r346_03',
+      shot_id: 'SHOT_003',
+      prompt: 'R346-03 SHOT_003 waiting for CANCEL_CONFIRMED_NOT_SUBMITTED, no background music',
+      idempotency_key: 'idem_r346_03_3',
+      now: t0 + 4500,
+    }).job;
+    const blocked2 = fx.jobService.claimLease({ job_id: job3.job_id, profile_id: 'prof_3', now: t0 + 5000 });
+    assert.equal(blocked2.ok, false);
+    assert.equal(blocked2.code, ERROR_CODES.RATE_LIMITED);
+
+    // Missing evidence_ref on CANCEL_CONFIRMED_NOT_SUBMITTED -> 400 EVIDENCE_REF_REQUIRED
+    const cancelNoEv = fx.reconcileService.resolveReviewRequired({
+      job_id: job2.job_id,
+      decision: 'CANCEL_CONFIRMED_NOT_SUBMITTED',
+      actor: 'tony',
+      reason: 'Missing evidence check',
+      now: t0 + 5500,
+    });
+    assert.equal(cancelNoEv.ok, false);
+    assert.equal(cancelNoEv.status, 400);
+    assert.equal(cancelNoEv.code, 'EVIDENCE_REF_REQUIRED');
+
+    // Path 2: CANCEL_CONFIRMED_NOT_SUBMITTED with evidence_ref -> releases slot!
+    const cancelOk = fx.reconcileService.resolveReviewRequired({
+      job_id: job2.job_id,
+      decision: 'CANCEL_CONFIRMED_NOT_SUBMITTED',
+      actor: 'tony',
+      reason: 'Verified zero provider operations in audit log',
+      evidence_ref: 'ev_r346_03_not_submitted',
+      now: t0 + 6000,
+    });
+    assert.equal(cancelOk.ok, true);
+    assert.equal(cancelOk.slot_released, true);
+    assert.equal(cancelOk.job.status, 'CANCELLED');
+
+    const unblocked3 = fx.jobService.claimLease({ job_id: job3.job_id, profile_id: 'prof_3', now: t0 + 7000 });
+    assert.equal(unblocked3.ok, true);
+  });
+
+  test('V32-D06-R346-02: Same filename with new SHA-256 NEVER reuses old gallery receipt in extension VM; AssetService rejects filename_only_unverified with 400 BYTE_VERIFICATION_REQUIRED', async () => {
+    const dir = makeTempDir('film-core-v32-r346-02-');
+    const refPath = path.join(dir, 'ref.png');
+    const bytesV1 = makeValidTestPngBuffer(8, 8, 0x11);
+    const bytesV2 = makeValidTestPngBuffer(8, 8, 0x99);
+    const shaV1 = crypto.createHash('sha256').update(bytesV1).digest('hex');
+    const shaV2 = crypto.createHash('sha256').update(bytesV2).digest('hex');
+    assert.notEqual(shaV1, shaV2);
+    fs.writeFileSync(refPath, bytesV2);
+
+    // 1. Extension VM: gallery already displays plain "ref.png" (from old image V1),
+    //    we pass expected shaV2 (NOT in alreadyReadySha256s):
+    //    (a) When chooser trap fails (DOM.setFileInputFiles never runs) -> MUST emit status='REVIEW_REQUIRED', verification_level='filename_only_unverified', uploaded_bytes_verified=false, sha256=null!
+    const vmTrapFail = loadBackgroundVm({
+      initialTabs: [
+        { id: 861, url: 'https://flow.google.com/project/flow_r346_02', status: 'complete', active: true, windowId: 1 },
+      ],
+      uploadScenario: {
+        scanSnapshot: () => ({ readyTexts: ['ref.png'], uploadingTexts: [], failedTexts: [] }),
+        trapResult: () => ({ ok: false, error: 'chooser_trap_unavailable' }),
+      },
+      sendMessageImpl: async (_tabId, msg) => {
+        if (msg?.action === 'openAddPopover') return { ok: true };
+        if (msg?.action === 'clickUploadTile') return { ok: true };
+        if (msg?.action === 'closeAddPopoverIfOpen') return { ok: true };
+        return { ok: true };
+      },
+    });
+    const trapRes = await vmTrapFail.exports.preuploadAssetsBatch(861, [refPath], {
+      accountId: 'acct_r346_02',
+      providerProjectId: 'flow_r346_02',
+      alreadyReadySha256s: [shaV1], // Only OLD shaV1 was ready on server!
+      assetsMeta: [{ filePath: refPath, filename: 'ref.png', asset_id: 'proj:ref.png', asset_revision: 2, sha256: shaV2 }],
+    });
+    assert.equal(vmTrapFail.state.setFileInputCalls.length, 0);
+    const trapReceipt = (trapRes.uploadedAssets || []).find((a) => a.filename === 'ref.png');
+    assert.ok(trapReceipt, `Expected unverified receipt in trap-fail case, got ${JSON.stringify(trapRes)}`);
+    assert.equal(trapReceipt.status, 'REVIEW_REQUIRED');
+    assert.equal(trapReceipt.verification_level, 'filename_only_unverified');
+    assert.equal(trapReceipt.uploaded_bytes_verified, false);
+    assert.equal(trapReceipt.sha256, null, 'Unverified filename-only receipt MUST NOT claim expected sha256');
+
+    //    (b) When chooser trap succeeds -> MUST NOT skip upload for same filename with new shaV2; DOM.setFileInputFiles runs once and emits byte-verified receipt!
+    const vmRealUpload = loadBackgroundVm({
+      initialTabs: [
+        { id: 862, url: 'https://flow.google.com/project/flow_r346_02', status: 'complete', active: true, windowId: 1 },
+      ],
+      uploadScenario: {
+        scanSnapshot: () => ({ readyTexts: ['ref.png'], uploadingTexts: [], failedTexts: [] }),
+        trapResult: () => ({ ok: true, isMultiple: false }),
+      },
+      sendMessageImpl: async (_tabId, msg) => {
+        if (msg?.action === 'openAddPopover') return { ok: true };
+        if (msg?.action === 'clickUploadTile') return { ok: true };
+        if (msg?.action === 'closeAddPopoverIfOpen') return { ok: true };
+        return { ok: true };
+      },
+    });
+    const realRes = await vmRealUpload.exports.preuploadAssetsBatch(862, [refPath], {
+      accountId: 'acct_r346_02',
+      providerProjectId: 'flow_r346_02',
+      alreadyReadySha256s: [shaV1],
+      assetsMeta: [{ filePath: refPath, filename: 'ref.png', asset_id: 'proj:ref.png', asset_revision: 2, sha256: shaV2 }],
+    });
+    assert.equal(vmRealUpload.state.setFileInputCalls.length, 1, 'New sha256 with same filename MUST execute real DOM.setFileInputFiles upload');
+    const realReceipt = (realRes.uploadedAssets || []).find((a) => a.filename === 'ref.png');
+    assert.ok(realReceipt);
+    assert.equal(realReceipt.status, 'READY');
+    assert.equal(realReceipt.uploaded_bytes_verified, true);
+    assert.equal(realReceipt.observed_sha256, shaV2);
+    assert.ok(String(realReceipt.upload_operation_id || '').startsWith('upop_'));
+
+    // 2. AssetService.recordUploadState directly rejects filename_only_unverified & generic filename-only locator with 400 BYTE_VERIFICATION_REQUIRED
+    const fx = createRuntimeFixture();
+    const reg = fx.assetService.registerAssetVersion({
+      project_id: 'proj_r346_02',
+      asset_id: 'proj_r346_02:ref.png',
+      filePath: refPath,
+    });
+    assert.equal(reg.ok, true);
+
+    const rejUnverified = fx.assetService.recordUploadState({
+      asset_id: reg.asset.asset_id,
+      asset_revision: reg.asset.asset_revision,
+      sha256: shaV2,
+      account_id: 'acct_r346_02',
+      provider_project_id: 'flow_r346_02',
+      status: 'READY',
+      verification_level: 'filename_only_unverified',
+      uploaded_bytes_verified: false,
+      evidence_locator: 'dom://flow/flow_r346_02/uploads/ref.png',
+    });
+    assert.equal(rejUnverified.ok, false);
+    assert.equal(rejUnverified.status, 400);
+    assert.equal(rejUnverified.code, 'BYTE_VERIFICATION_REQUIRED');
+
+    const rejGenericLocator = fx.assetService.recordUploadState({
+      asset_id: reg.asset.asset_id,
+      asset_revision: reg.asset.asset_revision,
+      sha256: shaV2,
+      account_id: 'acct_r346_02',
+      provider_project_id: 'flow_r346_02',
+      status: 'READY',
+      verification_level: 'dom_gallery_verified',
+      evidence_locator: 'dom://flow/flow_r346_02/uploads/ref.png#cmd=cmd_123',
+    });
+    assert.equal(rejGenericLocator.ok, false);
+    assert.equal(rejGenericLocator.status, 400);
+    assert.equal(rejGenericLocator.code, 'BYTE_VERIFICATION_REQUIRED');
+
+    // Positive control: real byte-verified receipt from extension VM succeeds!
+    const okRec = fx.assetService.recordUploadState({
+      asset_id: reg.asset.asset_id,
+      asset_revision: reg.asset.asset_revision,
+      sha256: shaV2,
+      observed_sha256: realReceipt.observed_sha256,
+      account_id: 'acct_r346_02',
+      provider_project_id: 'flow_r346_02',
+      status: 'READY',
+      upload_operation_id: realReceipt.upload_operation_id,
+      uploaded_bytes_verified: realReceipt.uploaded_bytes_verified,
+      verification_level: realReceipt.verification_level,
+      evidence_locator: realReceipt.evidence_locator,
+    });
+    assert.equal(okRec.ok, true, `Expected byte-verified receipt to record READY, got ${JSON.stringify(okRec)}`);
+    assert.equal(okRec.upload.status, 'READY');
+  });
+
+  test('RT-CRIT-04: On $3.00 reservation, ACTUAL $1.00 with settlement_finality PENDING|PARTIAL|INCREMENTAL or settlement_mode=INCREMENTAL (without is_final) keeps reservation OPEN (verified_attempts=0, blocks over-cap 402); invalid reconciliation_status / settlement_finality return 400', () => {
+    const fx = createRuntimeFixture();
+    const ledger = new CostLedgerService(fx.db);
+    ledger.setBudgetPolicy({
+      project_id: 'proj_rt_crit04',
+      episode_id: 'EP_RT_CRIT04',
+      currency: 'USD',
+      hard_cap_amount: 5.0,
+      unknown_exposure_estimate: 1.0,
+    });
+
+    // Reserve $3.00 on a $5.00 hard cap (leaves $2.00 headroom while OPEN; if falsely closed at $1.00, $3.00 would pass!)
+    const resv = ledger.reserveForJob({
+      project_id: 'proj_rt_crit04',
+      episode_id: 'EP_RT_CRIT04',
+      shot_id: 'SHOT_001',
+      idempotency_key: 'idem_rt_crit04_resv3',
+      estimate_amount: 3.0,
+      currency: 'USD',
+    });
+    assert.equal(resv.ok, true);
+    const resvId = resv.cost_event.cost_event_id;
+
+    // 1. Invalid reconciliation_status='INCREMENTAL' -> 400 INVALID_RECONCILIATION_STATUS
+    const badRecStatus = ledger.recordActualOrAdjustment({
+      idempotency_key: 'idem_rt_crit04_bad_rec',
+      adjustment_of_event_id: resvId,
+      actual_amount: 1.0,
+      currency: 'USD',
+      reconciliation_status: 'INCREMENTAL',
+    });
+    assert.equal(badRecStatus.ok, false);
+    assert.equal(badRecStatus.status, 400);
+    assert.equal(badRecStatus.code, 'INVALID_RECONCILIATION_STATUS');
+
+    // 2. Unknown settlement_finality -> 400 INVALID_SETTLEMENT_FINALITY
+    const badFinality = ledger.recordActualOrAdjustment({
+      idempotency_key: 'idem_rt_crit04_bad_fin',
+      adjustment_of_event_id: resvId,
+      actual_amount: 1.0,
+      currency: 'USD',
+      settlement_finality: 'BOGUS_FINALITY',
+    });
+    assert.equal(badFinality.ok, false);
+    assert.equal(badFinality.status, 400);
+    assert.equal(badFinality.code, 'INVALID_SETTLEMENT_FINALITY');
+
+    // 3. Test PENDING, PARTIAL, INCREMENTAL settlement_finality AND settlement_mode='INCREMENTAL' (without is_final:true)
+    const nonFinalCases = [
+      { key: 'pending', payload: { settlement_finality: 'PENDING' } },
+      { key: 'partial', payload: { settlement_finality: 'PARTIAL' } },
+      { key: 'incremental_fin', payload: { settlement_finality: 'INCREMENTAL' } },
+      { key: 'incremental_mode', payload: { reconciliation_status: 'RECONCILED', settlement_mode: 'INCREMENTAL' } },
+    ];
+
+    for (const tc of nonFinalCases) {
+      const act = ledger.recordActualOrAdjustment({
+        idempotency_key: `idem_rt_crit04_${tc.key}`,
+        adjustment_of_event_id: resvId,
+        actual_amount: 1.0,
+        currency: 'USD',
+        ...tc.payload,
+      });
+      assert.equal(act.ok, true, `Case ${tc.key} failed: ${JSON.stringify(act)}`);
+      assert.equal(act.is_final_settlement, false, `Case ${tc.key} MUST NOT finalize reservation`);
+
+      const rep = ledger.getEpisodeCostReport({ project_id: 'proj_rt_crit04', episode_id: 'EP_RT_CRIT04' });
+      assert.equal(rep.verified_attempts_count, 0, `Case ${tc.key} MUST keep verified_attempts_count === 0`);
+
+      // Over-cap check: $3.00 new reserve MUST be blocked with 402 BUDGET_EXCEEDED while reservation remains OPEN!
+      const overCap = ledger.reserveForJob({
+        project_id: 'proj_rt_crit04',
+        episode_id: 'EP_RT_CRIT04',
+        shot_id: 'SHOT_OVERCAP',
+        idempotency_key: `idem_rt_crit04_overcap_${tc.key}`,
+        estimate_amount: 3.0,
+        currency: 'USD',
+      });
+      assert.equal(overCap.ok, false, `Case ${tc.key} MUST keep reservation OPEN so over-cap $3.00 reserve is blocked`);
+      assert.equal(overCap.status, 402);
+      assert.equal(overCap.code, ERROR_CODES.BUDGET_EXCEEDED);
+    }
+
+    // 4. Positive control: FINAL CUMULATIVE $1.00 closes reservation atomically, unlocking $4.00 remaining headroom
+    const finalAct = ledger.recordActualOrAdjustment({
+      idempotency_key: 'idem_rt_crit04_final_cum',
+      adjustment_of_event_id: resvId,
+      actual_amount: 1.0,
+      currency: 'USD',
+      settlement_finality: 'FINAL',
+      settlement_mode: 'CUMULATIVE',
+    });
+    assert.equal(finalAct.ok, true);
+    assert.equal(finalAct.is_final_settlement, true);
+    const repFinal = ledger.getEpisodeCostReport({ project_id: 'proj_rt_crit04', episode_id: 'EP_RT_CRIT04' });
+    assert.equal(repFinal.verified_attempts_count, 1);
+    assert.equal(repFinal.actual_verified_by_currency.USD, 1.0);
+
+    const afterFinalOk = ledger.reserveForJob({
+      project_id: 'proj_rt_crit04',
+      episode_id: 'EP_RT_CRIT04',
+      shot_id: 'SHOT_AFTER_FINAL',
+      idempotency_key: 'idem_rt_crit04_after_final_ok',
+      estimate_amount: 3.0,
+      currency: 'USD',
+    });
+    assert.equal(afterFinalOk.ok, true);
+  });
+
+  test('RT-MAJ-02: stageContentAddressedAsset generates __sha256_<12hex> & blocks 409 ASSET_SHA256_MISMATCH; background.js attachFilesViaChooser NEVER returns cached:true for plain hero.png lacking SHA-256 and fails closed to filename_only_unverified / REVIEW_REQUIRED', async () => {
+    const dir = makeTempDir('film-core-rt-maj02-');
+    const stageDir = path.join(dir, 'stage');
+    const heroPath = path.join(dir, 'hero.png');
+    const heroBytes = makeValidTestPngBuffer(8, 8, 0x5a);
+    const heroSha = crypto.createHash('sha256').update(heroBytes).digest('hex');
+    const wrongSha = crypto.createHash('sha256').update(Buffer.from('different-image-bytes')).digest('hex');
+    fs.writeFileSync(heroPath, heroBytes);
+
+    // 1. Real flow-bridge.js stageContentAddressedAsset
+    const { stageContentAddressedAsset } = require(CANONICAL_BRIDGE);
+    assert.equal(typeof stageContentAddressedAsset, 'function');
+
+    const staged = stageContentAddressedAsset(heroPath, heroSha, stageDir);
+    assert.equal(staged.ok, true);
+    assert.equal(staged.sha256, heroSha);
+    assert.equal(staged.stagedFilename, `hero__sha256_${heroSha.slice(0, 12)}.png`);
+    assert.ok(fs.existsSync(staged.stagedFilePath), 'Staged content-addressed file must exist on disk');
+    assert.equal(
+      crypto.createHash('sha256').update(fs.readFileSync(staged.stagedFilePath)).digest('hex'),
+      heroSha
+    );
+
+    // Mismatched SHA-256 -> throws 409 ASSET_SHA256_MISMATCH
+    assert.throws(
+      () => stageContentAddressedAsset(heroPath, wrongSha, stageDir),
+      (err) => err && err.status === 409 && err.code === 'ASSET_SHA256_MISMATCH'
+    );
+
+    // 2. background.js attachFilesViaChooser:
+    //    (a) Plain hero.png lacking SHA-256 (no assetsMeta, upload trap unavailable) -> MUST NEVER return cached:true!
+    const vmPlainNoSha = loadBackgroundVm({
+      initialTabs: [
+        { id: 901, url: 'https://flow.google.com/project/flow_rt_maj02', status: 'complete', active: true, windowId: 1 },
+      ],
+      sendMessageImpl: async (_tabId, msg) => {
+        if (msg?.action === 'inspectComposerAttachments') return { count: 0, errorCount: 0 };
+        return { ok: true };
+      },
+      executeScriptImpl: async ({ func }) => {
+        const src = String(func || '');
+        if (src.includes('no_upload_btn')) return [{ result: { ok: false, error: 'no_upload_btn' } }];
+        return [{ result: null }];
+      },
+    });
+    const resPlainNoSha = await vmPlainNoSha.exports.attachFilesViaChooser(901, [heroPath], {});
+    assert.equal(resPlainNoSha.ok, false);
+    assert.equal(resPlainNoSha.cached, false);
+    assert.equal(resPlainNoSha.uploaded_bytes_verified, false);
+    assert.equal(resPlainNoSha.steps.some((s) => s.cached === true), false);
+
+    //    (b) hero.png with expected SHA-256 where gallery only has plain unverified hero.png -> returns filename_only_unverified / REVIEW_REQUIRED (never cached:true!)
+    const vmPlainGalleryOnly = loadBackgroundVm({
+      initialTabs: [
+        { id: 902, url: 'https://flow.google.com/project/flow_rt_maj02', status: 'complete', active: true, windowId: 1 },
+      ],
+      sendMessageImpl: async (_tabId, msg) => {
+        if (msg?.action === 'inspectComposerAttachments') return { count: 0, errorCount: 0 };
+        return { ok: true };
+      },
+      executeScriptImpl: async ({ func }) => {
+        const src = String(func || '');
+        if (src.includes('plain_filename_unverified_skipped')) {
+          return [{ result: { found: false, plainFilenameCandidate: 'hero.png', reason: 'plain_filename_unverified_skipped', sample: ['hero.png'] } }];
+        }
+        if (src.includes('no_upload_btn')) {
+          return [{ result: { ok: false, error: 'no_upload_btn' } }];
+        }
+        return [{ result: null }];
+      },
+    });
+    const resPlainGallery = await vmPlainGalleryOnly.exports.attachFilesViaChooser(902, [heroPath], {
+      assetsMeta: [{ filePath: heroPath, filename: 'hero.png', sha256: heroSha, stagedFilePath: staged.stagedFilePath }],
+    });
+    assert.equal(resPlainGallery.ok, false);
+    assert.equal(resPlainGallery.code, 'BYTE_VERIFICATION_REQUIRED');
+    assert.equal(resPlainGallery.status, 'REVIEW_REQUIRED');
+    assert.equal(resPlainGallery.verification_level, 'filename_only_unverified');
+    assert.equal(resPlainGallery.cached, false);
+    assert.equal(resPlainGallery.uploaded_bytes_verified, false);
+
+    //    (c) Defense-in-depth: even if picker claims found=true on plain "hero.png" (without __sha256_<12hex> & not in verifiedSha256Map), attachFilesViaChooser STILL blocks with REVIEW_REQUIRED / filename_only_unverified!
+    let snapCalls = 0;
+    const vmSpoofedPlainPick = loadBackgroundVm({
+      initialTabs: [
+        { id: 903, url: 'https://flow.google.com/project/flow_rt_maj02', status: 'complete', active: true, windowId: 1 },
+      ],
+      sendMessageImpl: async (_tabId, msg) => {
+        if (msg?.action === 'inspectComposerAttachments') {
+          snapCalls += 1;
+          return { count: snapCalls >= 2 ? 1 : 0, errorCount: 0 };
+        }
+        return { ok: true };
+      },
+      executeScriptImpl: async ({ func }) => {
+        const src = String(func || '');
+        if (src.includes('plain_filename_unverified_skipped')) {
+          return [{ result: { found: true, pickedText: 'hero.png', clickedAdd: true, matchedBy: 'plain_filename' } }];
+        }
+        return [{ result: null }];
+      },
+    });
+    const resSpoofedPlain = await vmSpoofedPlainPick.exports.attachFilesViaChooser(903, [heroPath], {
+      assetsMeta: [{ filePath: heroPath, filename: 'hero.png', sha256: heroSha }],
+    });
+    assert.equal(resSpoofedPlain.ok, false);
+    assert.equal(resSpoofedPlain.code, 'BYTE_VERIFICATION_REQUIRED');
+    assert.equal(resSpoofedPlain.status, 'REVIEW_REQUIRED');
+    assert.equal(resSpoofedPlain.verification_level, 'filename_only_unverified');
+    assert.equal(resSpoofedPlain.cached, false);
+    assert.equal(resSpoofedPlain.uploaded_bytes_verified, false);
+
+    //    (d) Positive control: gallery option matching exact content-addressed `__sha256_<12hex>` authorizes verified cache hit!
+    let snapOkCalls = 0;
+    const vmContentAddressedHit = loadBackgroundVm({
+      initialTabs: [
+        { id: 904, url: 'https://flow.google.com/project/flow_rt_maj02', status: 'complete', active: true, windowId: 1 },
+      ],
+      sendMessageImpl: async (_tabId, msg) => {
+        if (msg?.action === 'inspectComposerAttachments') {
+          snapOkCalls += 1;
+          return { count: snapOkCalls >= 2 ? 1 : 0, errorCount: 0 };
+        }
+        return { ok: true };
+      },
+      executeScriptImpl: async ({ func }) => {
+        const src = String(func || '');
+        if (src.includes('plain_filename_unverified_skipped')) {
+          return [{ result: { found: true, pickedText: staged.stagedFilename, clickedAdd: true, matchedBy: 'content_addressed_sha256' } }];
+        }
+        return [{ result: null }];
+      },
+    });
+    const resVerifiedHit = await vmContentAddressedHit.exports.attachFilesViaChooser(904, [heroPath], {
+      assetsMeta: [{ filePath: heroPath, filename: 'hero.png', sha256: heroSha, stagedFilePath: staged.stagedFilePath }],
+    });
+    assert.equal(resVerifiedHit.ok, true);
+    assert.equal(resVerifiedHit.steps[0].cached, true);
+    assert.equal(resVerifiedHit.steps[0].uploaded_bytes_verified, true);
+    assert.equal(resVerifiedHit.steps[0].verification_level, 'content_addressed_gallery_verified');
   });
 });

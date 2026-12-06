@@ -18,7 +18,7 @@ import { EXIT_CODES, sha256Canonical } from '../runtime/doctor.mjs';
 import { sha256File } from './media-validator.mjs';
 import { framesToSamples } from './edl-compiler.mjs';
 
-export const NLE_EXPORTER_VERSION = 'film-core-nle-export/3.1.0';
+export const NLE_EXPORTER_VERSION = 'film-core-nle-export/3.2.0';
 
 const NATIVE_FCP7_TRANSITIONS = Object.freeze({
   dissolve: { name: 'Cross Dissolve', effectid: 'Cross Dissolve', category: 'Dissolve' },
@@ -164,6 +164,8 @@ export function exportNlePackage({
   writeFiles = true,
   verifySourceHashes = true,
   stemsSeparated = null,
+  stemsMixedIntoMaster = null,
+  masterStemsEquivalent = null,
   busProvenance = null,
 } = {}) {
   if (!edl || !Array.isArray(edl.shots) || edl.shots.length === 0) {
@@ -398,6 +400,18 @@ export function exportNlePackage({
   const { stems: normalizedStems, missingStems } = normalizeStems(stems, edl, baseDir);
   const audioTrackNodes = [];
 
+  // D09: When bus stems (Bus1_Dialogue / Bus2_Ambience / Bus3_Music) are present alongside
+  // FINAL_REFERENCE_MIX.wav, emit <enabled>FALSE</enabled> on the reference track so Premiere Pro /
+  // DaVinci Resolve NEVER play double audio!
+  const hasBusStemsPresent = normalizedStems.some(
+    (s) =>
+      s.present &&
+      (s.role === 'dialogue' ||
+        s.role === 'ambience' ||
+        s.role === 'music' ||
+        /^Bus[123]_/i.test(String(s.name || '')))
+  );
+
   for (let idx = 0; idx < normalizedStems.length; idx += 1) {
     const st = normalizedStems[idx];
     if (!st.present) continue;
@@ -405,12 +419,16 @@ export function exportNlePackage({
     const fileId = `file_a_${idx + 1}`;
     const fileName = st.relative_path ? path.basename(st.relative_path) : `${st.name}.wav`;
     const pathUrl = toPortablePathUrl(st.relative_path, fileName);
+    const isReferenceMixTrack =
+      st.role === 'reference_mix' || /FINAL_REFERENCE_MIX/i.test(String(st.name || ''));
+    const disableReferenceTrack = Boolean(isReferenceMixTrack && hasBusStemsPresent);
 
     relinkEntries.push({
       id: fileId,
       kind: 'audio_stem',
       name: st.name,
       role: st.role,
+      enabled_in_nle: !disableReferenceTrack,
       gain_stage: st.gain_stage,
       dialogue_clean_verified: st.dialogue_clean_verified,
       provenance: st.provenance || null,
@@ -419,9 +437,12 @@ export function exportNlePackage({
       sha256: st.sha256,
     });
 
-    audioTrackNodes.push(`        <track>
+    const trackEnabledXml = disableReferenceTrack ? '\n          <enabled>FALSE</enabled>' : '';
+    const clipEnabledXml = disableReferenceTrack ? '\n            <enabled>FALSE</enabled>' : '';
+
+    audioTrackNodes.push(`        <track>${trackEnabledXml}
           <clipitem id="${xmlEsc(clipId)}">
-            <name>${xmlEsc(st.name)}</name>
+            <name>${xmlEsc(st.name)}</name>${clipEnabledXml}
             <duration>${edl.total_frames}</duration>
             <rate><timebase>${timebase}</timebase><ntsc>${ntscTag}</ntsc></rate>
             <start>0</start>
@@ -504,6 +525,9 @@ ${audioTrackNodes.join('\n')}
     unsupported_effects: unsupportedEffects,
     stems: normalizedStems,
     stems_separated: stemsSeparated,
+    stems_mixed_into_master: stemsMixedIntoMaster,
+    master_stems_equivalent: masterStemsEquivalent,
+    reference_track_disabled_in_xml: hasBusStemsPresent && normalizedStems.some((s) => s.present && s.role === 'reference_mix'),
     bus_provenance: busProvenance,
     missing_standard_stems: missingStems,
     master_reference: masterRefMeta,

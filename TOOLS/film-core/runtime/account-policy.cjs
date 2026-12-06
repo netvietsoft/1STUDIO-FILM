@@ -19,24 +19,27 @@ const { ERROR_CODES, toIso, toMs } = require('./db.cjs');
 const ALLOWED_CLEAR_ROLES = Object.freeze(new Set(['operator', 'admin', 'human_pin']));
 const ALLOWED_HOLD_SCOPES = Object.freeze(new Set(['account', 'provider', 'project']));
 
-// F08 — Canonical account concurrency states:
+// F08 / V3.2 D05 (R346-03) — Canonical account concurrency states:
 // `max_concurrency` bounds total active + unreconciled provider operations per `account_id`
-// across all profiles sharing that account (including SUBMITTED operations in flight at the
-// provider and UNKNOWN operations awaiting reconciliation). A slot is released ONLY when
-// monitoring or reconciliation transitions a job to OUTPUT_READY, REVIEW_REQUIRED,
-// CANCELLED, BLOCKED, or RETRYABLE.
+// across all profiles sharing that account — INCLUDING `SUBMITTED`, `UNKNOWN`, AND `REVIEW_REQUIRED`!
+// Moving `UNKNOWN -> REVIEW_REQUIRED` with empty/ambiguous evidence (`reconciled: false`) does NOT
+// prove the external provider stopped running. A slot is released ONLY when monitoring, reconciliation,
+// or audited operator resolution transitions a job to a confirmed terminal or non-active state
+// (`OUTPUT_READY`, `CANCELLED`, `BLOCKED`, or `RETRYABLE`).
 const ACTIVE_CONCURRENCY_STATES = Object.freeze([
   'LEASED',
   'SUBMITTING',
   'SUBMITTED',
   'GENERATING',
   'UNKNOWN',
+  'REVIEW_REQUIRED',
 ]);
 const ACTIVE_NON_LEASED_CONCURRENCY_STATES = Object.freeze([
   'SUBMITTING',
   'SUBMITTED',
   'GENERATING',
   'UNKNOWN',
+  'REVIEW_REQUIRED',
 ]);
 
 class AccountPolicyService {
@@ -519,8 +522,8 @@ class AccountPolicyService {
       };
     }
 
-    // 2. Account concurrency across ALL profiles sharing account_id (RT-13 / F08)
-    // Counts active + unreconciled provider operations (LEASED, SUBMITTING, SUBMITTED, GENERATING, UNKNOWN).
+    // 2. Account concurrency across ALL profiles sharing account_id (RT-13 / F08 / R346-03)
+    // Counts active + unreconciled provider operations (LEASED, SUBMITTING, SUBMITTED, GENERATING, UNKNOWN, REVIEW_REQUIRED).
     const acct = this.getAccount(id) || { max_concurrency: 1, min_spacing_sec: 45, last_submit_at: null };
     const maxConcurrency = Math.max(1, Number(acct.max_concurrency) || 1);
     const minSpacingSec = Math.max(0, Number(acct.min_spacing_sec ?? 45));

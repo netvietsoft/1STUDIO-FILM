@@ -41,6 +41,7 @@
 | ACQ-20261205-033 | STANDARD | ARCHITECTURE | filmos/sop-v3-runtime-scale-s0 | `1STUDIO FilmOS SOP V3.0` Scale Gate S0 Foundation: 12 zero-dep runtime engines, 24 JSON Schema v3 contracts, 9 fail-closed gates (`GATE_A..I`), CrashSafe WAL + Idempotency + MoneyGate, 5-layer QC (19 `FC_*`, 100-pt Rubric, 2-strike `L1–L7`), Knowledge Factory SQLite WAL FTS5 + 3-mirror SHA-256 sync & 43/43 independent Red-Team verified offline suite (`T01–T25` + `K01–K06` + `H01–H03` + `RT01–RT07`) | 2026-12-05 | ceo-1company |
 | ACQ-20261206-034 | STANDARD | ARCHITECTURE | film-core/v31-sqlite-qa-nle-series | `1STUDIO-FILM V3.1` Unified Single-Host `TOOLS/film-core/` (`OFFLINE_VERIFIED`, `121/121 PASS`): SQLite `3.50.4` WAL `PRAGMA synchronous=FULL` (22 bảng, `BEGIN IMMEDIATE`, `conn.backup()` hot backup/restore), 8 JSON Schema Draft-07 + `validateV31Contract`, Lease/SubmitGrant/`UNKNOWN` Reconcile/Account Hold xuyên HTTP+MCP+`mcpb`, Atomic Cost Ledger Hard-Cap (`null` unknown, tách currency/credit), Out-of-Band HMAC Anti-Spoof Release Gate, Real PNG CRC32+zlib & Full-Decode Media Validator, Rational-FPS EDL + `<transitionitem>` NLE XML (`0`-frame drift), Unified `technical.py` Detector, `SHOT_005` 6-Pips Regression Fixture, Versioned Series/WorldState & `verify.mjs --profile film` | 2026-12-06 | ceo-1company |
 | ACQ-20261206-035 | STANDARD | ARCHITECTURE | film-core/v311-hardening-clean-ci | `1STUDIO-FILM V3.1.1` Cross-Module Integration Hardening & Clean-Checkout CI (`OFFLINE_VERIFIED`, `141/141 PASS` Workspace + Clean Git Checkout): Immutable CLI `--policy`, Strict Master/Shot QA & Per-Take Approval Provenance, Out-of-Band Voice Listening Auth, Verified `preupload -> WAIT_ASSETS -> READY` Receipts, Offline Bridge `BRIDGE_UNREACHABLE` Pause, Single-Tx Atomic Batch+Jobs & Byte-Fingerprinted Idempotency, `SUBMITTED`/`UNKNOWN` Concurrency Slots, Synchronous CJS/ESM `CostLedgerService` Hard-Cap Wired into `requestSubmitGrant` (Preserving Credits-Only Money Exposure), Real FFmpeg `xfade`/`acrossfade` Render + Rebased Conformed/Original NLE XML, Atomic SQLite `SeriesManager` CAS, Fail-Closed WebP/JPEG FFmpeg Pixel Decode & `.github/workflows/film-core-ci.yml` (`Node 20/24`) | 2026-12-06 | ceo-1company |
+| ACQ-20261206-036 | STANDARD | ARCHITECTURE | film-core/v32-v33-vision-studio-novel | `1STUDIO-FILM V3.2 / V3.3` Full Fail-Closed Hardening (`D01–D10` + `JPEG_MISSING_DQT`), `$0` Vision/Audio/3-Bus/ContactSheet/Calibration, Novel-to-Film Pipeline & Light-First Web Studio Control Room (`OFFLINE_VERIFIED`, `174/174 PASS` Workspace + Clean Checkout, Agent 13 Round 3 `0 CRITICAL / 0 MAJOR`, Hallmark `sloplint 0 FAIL / 0 WARN`): 21 Unified CLI Commands, Authoritative Fail-Closed N/A + Full Schema/Per-Take/Take-Bytes/Principal Gate, Content-Addressed `__sha256_<12hex>` Upload Staging, Fail-Closed `settlement_finality` Allowlist, FFmpeg 7/8 CFR `xfade`, Real 3-Bus Sidechain Mixer + XML `<enabled>FALSE</enabled>`, Atomic Single-Tx Series CAS & Immutable Revisions, Dynamic Divisor Contact Sheets (`0` empty cells), Corpus v2 30/20 Calibration, Novel-to-Film `adaptation-v1` + Selective Rebase, and SQLite-Unified Light-First Web Studio with Out-of-Band HMAC + `X-Studio-CSRF` + Token Guard + Pinned Extension CORS | 2026-12-06 | ceo-1company |
 
 ---
 
@@ -1850,3 +1851,43 @@ Không thay thế cho pilot live 3 tập (`U19`), kiểm mở XML trong Premiere
 ### Links
 - Related ERR-ID: `ERR-20261206-033`
 - Files: `.github/workflows/film-core-ci.yml`, `scripts/audit-local-media.mjs`, `TOOLS/film-core/finance/cost-ledger-core.cjs`, `TOOLS/film-core/quality/release-gate.mjs`, `TOOLS/film-core/postprod/render.mjs`, `TOOLS/film-core/series/index.mjs`, `PHAN-BIEN/PHAN_BIEN_V311_HARDENING.md`, `AGENT-BAO-CAO/Agent_13-V311_REVIEWER_bao-cao.md`
+
+
+---
+
+## ACQ-20261206-036 — Nền Tảng `1STUDIO-FILM V3.2 / V3.3` (`D01–D10` Fail-Closed Hardening, `$0` Vision/Audio/3-Bus/ContactSheet/Calibration, Novel-to-Film Pipeline & Light-First Web Studio Control Room)
+
+- Status: STANDARD
+- Category: ARCHITECTURE
+- Component/Module: `TOOLS/film-core/{contracts,quality,postprod,runtime,finance,series,adaptation,cli.mjs}`, `TOOLS/preprod-gate.cjs`, `TOOLS/ExtentionVideo/{bridge,extension,studio}`, `.github/workflows/film-core-ci.yml`, `tests/`
+- Created at: 2026-12-06
+- Updated at: 2026-12-06
+- Owner/Agent: `ceo-1company`
+- Tags: `film-core`, `v3.2`, `v3.3`, `d01-d10`, `vision-qa`, `audio-fft-bgm`, `3-bus-mixer`, `dynamic-divisor-tiling`, `calibration-v2`, `novel-to-film`, `web-studio-light-first`, `hmac-csrf`
+- Supersedes: None
+- Superseded by: None
+
+### Distilled knowledge
+1. **Khóa Fail-Closed Toàn Diện `D01–D10` (Release Gate, Runtime, Finance, Media & Series):**
+   - **Authoritative N/A & Schema/Provenance (`D01`/`D02`):** `aggregateVerdicts` mặc định fail-closed (không tin `policy_allows_na: true` từ input); `deriveAuthoritativeAllowedNaChecks` chỉ mở N/A cho `semantic.dialogue_and_voice` khi policy cho phép (`5` cờ đồng bộ) và 0 shot khai thoại (`dialogue`, `dialogue_required`, `expected_dialogue`, `expected_speakers`, `dialogue_lines`); mọi `QAResult` bắt buộc qua `validateV31Contract('qa-result', ...)`, phủ semantic từng selected take, đủ `run_id`/`detector_version`, kiểm `edl_hash` drift, chặn xung đột `selected_take_id`/`take_id`, xác minh bytes thật của mọi take trên đĩa, và ép enum/principal/strict scope binding cho mọi take approval.
+   - **Runtime, Content-Addressed Uploads & Settlement Finality (`D03–D06`):** Cấm `submit_job` thiếu `jobId` (`DURABLE_JOB_REQUIRED`) và tự cách ly legacy incomplete `QUEUED` batch (`BLOCKED`); `REVIEW_REQUIRED` giữ slot concurrency cho tới terminal (`OUTPUT_READY` hoặc `CANCEL_CONFIRMED_NOT_SUBMITTED`); stage ảnh upload content-addressed `<stem>__sha256_<12hex><ext>` + cấm plain-filename gallery cache hit trong `background.js` & `asset-service.cjs` (`400 BYTE_VERIFICATION_REQUIRED`); `CostLedgerService` ép allowlist `reconciliation_status` & `settlement_finality` fail-closed (`PENDING`/`PARTIAL`/`INCREMENTAL` luôn giữ mở reservation & `verified_attempts_count = 0`).
+   - **Pixel Decode, FFmpeg 7/8 `xfade`, 3-Bus Mix & Atomic Series (`D07–D10`):** Cả `preprod-gate.cjs` và `media-validator.mjs` bắt buộc `DQT (0xFFDB)` chuẩn ITU-T T.81 B.2.4.1 + pixel decode FFmpeg (chặn giả WebP/JPEG/PNG); `render.mjs` đặt `fps=${fpsStr},settb=AVTB` SAU `setpts=PTS-STARTPTS` và sau mỗi `xfade`/`concat` để chạy xanh trên cả FFmpeg 7.1.5 Debian và FFmpeg 8.x; `audio-mixer.mjs` trộn thật 3 bus (`Dialogue`/`Ambience`/`Music`, sidechain ducking, `-14 LUFS`, exact-sample pre-AAC `FINAL_REFERENCE_MIX.wav` + XML `<enabled>FALSE</enabled>`); `SeriesManager` gom `recordObservedCandidate` vào 1 transaction `BEGIN IMMEDIATE` CAS và `INSERT` revision bất biến trong `updateEpisode`.
+2. **Gói Tính Năng V3.2 `$0` Offline + Novel-to-Film Pipeline (21 Lệnh Unified CLI):**
+   - `vision-qa` (`frame-extractor.py` + `vision-observer.mjs` với `local_deterministic` `$0` + pluggable `vlm_http` khóa chặt `frame_sha256` 64-hex), `audio-qa` (`audio-analyzer.py` real PCM + NumPy/pure-Python radix-2 FFT bắt `FC_UNWANTED_BGM`, optional local Whisper/subtitle-all tắt mặc định offline CI), `contact-sheet` (`contact-sheet.py` Dynamic Divisor Tiling `cols * rows === N`, `0` ô trống cho mọi `N`), `calibrate` (`calibration.mjs` corpus v2 gắn `(episode_id, shot_id, take_id, output_sha256)`, chia 30/20 chống rò rỉ, `calibration_ready = false` khi `N < 50`).
+   - Novel-to-Film (`adaptation-v1.schema.json` + `adaptation/index.mjs`): `source-import` (chặn rights `UNKNOWN`/`REVOKED`), `story-analyze` (`StoryGraph` + tách `KnowledgeFact` nhân vật vs khán giả), `adaptation-plan` (`CLOSE` chặn unapproved `CUT` mandatory beat, `BALANCED`, `FREE`), `screenplay-compile` (Fountain + `ScenePlans` + `ShotPlans`), `source-rebase` (đánh `STALE` có chọn lọc theo SHA-256 span).
+3. **Web Studio Control Room V3.3 Light-First Bảo Mật Chuẩn Production (`TOOLS/ExtentionVideo/studio/`):**
+   - Hợp nhất trực tiếp vào `FilmCoreDb` SQLite WAL (25 bảng, 0 npm deps), 5 view Light-First Editorial (`sloplint: 0 FAIL, 0 REFLEX, 0 WARN`), không `defaultLoopbackSession`, bảo vệ `STUDIO_AUTH_TOKEN` trên cả `GET /` & `/api/v31/auth/session` (`401` + `token_authenticated`), yêu cầu `Cookie` + `X-Studio-CSRF` hoặc out-of-band HMAC `auth_session_proof`, chặn mọi `actor_type !== 'human'` (`403`), cấm override `policy` & `verifyArtifacts: false` (`403`), không backfill `NULL` DB approvals, media sandbox chống traversal & symlink/junction (`403`), và CORS ghim Chrome Extension ID (`STUDIO_ALLOWED_EXTENSION_IDS`).
+
+### When to use
+Mọi phiên vận hành, hậu kỳ, review đạo diễn, chuyển thể truyện sang phim và kiểm thử CI của `1STUDIO-FILM` từ V3.2/V3.3 trở đi.
+
+### When not to use
+Không tuyên bố `PILOT_ACCEPTED`, `LIVE_VERIFIED`, `NLE_VERIFIED` hoặc `macOS SUPPORTED` chỉ từ kiểm định offline; giữ tách biệt ranh giới với pilot live 3 tập (`U19`), mở kiểm XML thật trong Premiere/Resolve và kiểm thử macOS thật.
+
+### Evidence / Verification
+- **Agent 13 độc lập ký Round 3: `VERIFIED_OFFLINE_ACCEPTED`** (`0 CRITICAL`, `0 MAJOR`, `1` advisory `MINOR` `RT-MIN-02`) tại `PHAN-BIEN/PHAN_BIEN_V32_V33_HARDENING.md` và `AGENT-BAO-CAO/Agent_13-V32_V33_REVIEWER_bao-cao.md`.
+- **`174 / 174 PASS` (`30 suites`, `0 FAIL`, `0 SKIP`, `FLOW_ENFORCE_MONEY_GATE=1`)** trên CẢ Workspace lẫn **100% Clean Git Checkout Simulation** (514 tệp, 0 `.mp4`/`.sqlite*`/`corpus.jsonl`/`RESOURES/`/`Tailieunangcap/`), **Playwright Headless Chromium** Desktop `1440x900` & Mobile `390x844` (5/5 tabs, real `X-Studio-CSRF` Human Pin signing & Release Gate click, 0 errors, 0 overflow), **`sloplint: 0 FAIL, 0 REFLEX, 0 WARN`**, `8/8` cổng repo `EXIT 0`, chi phí **`$0`**.
+
+### Links
+- Related ERR-ID: `ERR-20261206-034`
+- Files: `TOOLS/film-core/cli.mjs`, `TOOLS/film-core/contracts/adaptation-v1.schema.json`, `TOOLS/film-core/adaptation/index.mjs`, `TOOLS/film-core/quality/vision/vision-observer.mjs`, `TOOLS/film-core/quality/audio/audio-analyzer.py`, `TOOLS/film-core/quality/evidence/contact-sheet.py`, `TOOLS/film-core/quality/calibration.mjs`, `TOOLS/film-core/postprod/audio-mixer.mjs`, `TOOLS/ExtentionVideo/studio/server/index.js`, `PHAN-BIEN/PHAN_BIEN_V32_V33_HARDENING.md`, `AGENT-BAO-CAO/Agent_13-V32_V33_REVIEWER_bao-cao.md`

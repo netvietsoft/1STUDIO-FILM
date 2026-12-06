@@ -28,6 +28,7 @@ import {
 import { compileEdl, framesToSamples } from '../../TOOLS/film-core/postprod/edl-compiler.mjs';
 import { exportNlePackage } from '../../TOOLS/film-core/postprod/nle-export.mjs';
 import { conformAndRenderLocal } from '../../TOOLS/film-core/postprod/render.mjs';
+import { mixThreeBusAudio, probeWavSampleCount } from '../../TOOLS/film-core/postprod/audio-mixer.mjs';
 import { ArtifactResolver, loadPolicyWithHash, sha256Hex } from '../../TOOLS/film-core/quality/evidence/provenance.mjs';
 import { evaluateReleaseGate } from '../../TOOLS/film-core/quality/release-gate.mjs';
 import { SeriesManager, computeRetakeStateDiff, importLegacyEp01 } from '../../TOOLS/film-core/series/index.mjs';
@@ -2349,5 +2350,516 @@ describe('V3.1.1 Hardening Locks — Postprod, Series & Media (F10–F14)', () =
     assert.equal(resPngOk.verdict, 'PASS');
     assert.equal(resPngOk.exit_code, 0);
     assert.equal(resPngOk.pixel_decode_verified, true);
+  });
+});
+
+describe('V3.2 Postprod, Preprod Pixel Gate, 3-Bus Mixer & Series CAS Locks (D07..D10 + V32-03)', () => {
+  // Helper: decode mono float64 PCM from any WAV/MP4 via FFmpeg and measure exact single-frequency DFT magnitude (Goertzel)
+  function decodeMonoPcm16(mediaPath, sampleRate = 48000) {
+    const raw = execFileSync(
+      'ffmpeg',
+      ['-v', 'error', '-i', mediaPath, '-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 's16le', 'pipe:1'],
+      { windowsHide: true, maxBuffer: 50 * 1024 * 1024 }
+    );
+    const n = Math.floor(raw.length / 2);
+    const out = new Float64Array(n);
+    for (let i = 0; i < n; i += 1) {
+      out[i] = raw.readInt16LE(i * 2) / 32768.0;
+    }
+    return out;
+  }
+
+  function dftToneMagnitude(samples, freqHz, sampleRate = 48000, startIdx = 0, endIdx = samples.length) {
+    const start = Math.max(0, Math.min(samples.length, startIdx));
+    const end = Math.max(start + 1, Math.min(samples.length, endIdx));
+    const n = end - start;
+    const w = (2 * Math.PI * freqHz) / sampleRate;
+    let re = 0;
+    let im = 0;
+    for (let i = start; i < end; i += 1) {
+      const angle = w * (i - start);
+      const v = samples[i];
+      re += v * Math.cos(angle);
+      im -= v * Math.sin(angle);
+    }
+    return (2.0 * Math.hypot(re, im)) / n;
+  }
+
+  function probeCenterPixelRgbAtFrame(videoPath, frameIndex) {
+    const raw = execFileSync(
+      'ffmpeg',
+      [
+        '-v', 'error',
+        '-i', videoPath,
+        '-vf', `select=eq(n\\,${frameIndex}),format=rgb24,crop=1:1:160:90`,
+        '-frames:v', '1',
+        '-f', 'rawvideo',
+        '-pix_fmt', 'rgb24',
+        'pipe:1',
+      ],
+      { windowsHide: true }
+    );
+    assert.equal(raw.length, 3, `Expected 3 RGB bytes for frame ${frameIndex}, got ${raw.length}`);
+    return [raw[0], raw[1], raw[2]];
+  }
+
+  function probeFrameCount(videoPath) {
+    const out = execFileSync(
+      'ffprobe',
+      ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', videoPath],
+      { encoding: 'utf8', windowsHide: true }
+    ).trim();
+    return Number(out);
+  }
+
+  test('V32-D07-PREPROD-PIXEL: preprod-gate.cjs rejects fake 6KB RIFF/WEBP/VP8X, header-only JPEG & CRC-corrupt PNG (FAIL exit 2 PREPROD_INVALID_IMAGE_ASSET), and PASSES real decoded PNG/JPEG/WebP', () => {
+    const projDir = makeSubDir('v32_d07_preprod_pixel');
+    const init = preprodGate.initPreprodWorkspace(projDir, {
+      title: 'D07 Pixel Decode Preprod Gate',
+      targetDurationSec: 30,
+      characters: ['bruno'],
+      backgrounds: ['garden'],
+    });
+    assert.equal(init.ok, true);
+
+    const validPng = createValidPngBuffer(96, 96, { noise: true });
+    assert.ok(validPng.length >= 5000);
+
+    const imgTargets = [
+      'assets/characters/bruno/turnaround_360/bruno_360.png',
+      'assets/characters/bruno/expressions/bruno_expr.png',
+      'assets/characters/bruno/wardrobe_footwear_props/bruno_wardrobe.png',
+      'assets/backgrounds/garden/establishing_3_4/bg1.png',
+      'assets/backgrounds/garden/reverse_180/bg2.png',
+      'assets/backgrounds/garden/side_left_right/bg3.png',
+      'assets/backgrounds/garden/high_angle/bg4.png',
+      'assets/backgrounds/garden/detail_closeup/bg5.png',
+      'assets/props/wand.png',
+      'assets/lookdev/act1.png',
+      'assets/keyframes/key_001.png',
+    ];
+    for (const rel of imgTargets) {
+      fs.writeFileSync(path.join(projDir, rel), validPng);
+    }
+
+    const lockPath = path.join(projDir, 'preprod_lock.json');
+    const lockDoc = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    lockDoc.lockStatus = 'LOCKED';
+    lockDoc.backgrounds[0].spatialAnchors = ['oak_tree', 'stone_well', 'fence'];
+    lockDoc.audioBible.voiceCastLocked = true;
+    lockDoc.audioBible.musicMotifLocked = true;
+    fs.writeFileSync(lockPath, JSON.stringify(lockDoc, null, 2), 'utf8');
+
+    // 1. Replace 3 assets with crafted invalid files >= 5KB:
+    //    (a) 6KB RIFF/WEBP/VP8X without VP8/VP8L/ANMF bitstream
+    fs.rmSync(path.join(projDir, 'assets/props/wand.png'));
+    const fakeWebp = Buffer.alloc(6000, 0x00);
+    fakeWebp.write('RIFF', 0, 'ascii');
+    fakeWebp.writeUInt32LE(fakeWebp.length - 8, 4);
+    fakeWebp.write('WEBP', 8, 'ascii');
+    fakeWebp.write('VP8X', 12, 'ascii');
+    fakeWebp.writeUInt32LE(10, 16);
+    fakeWebp[24] = 63;
+    fakeWebp[27] = 63;
+    fakeWebp.write('ICCP', 30, 'ascii');
+    fakeWebp.writeUInt32LE(fakeWebp.length - 38, 34);
+    const fakeWebpFile = path.join(projDir, 'assets/props/wand.webp');
+    fs.writeFileSync(fakeWebpFile, fakeWebp);
+
+    //    (b) >5KB header-only JPEG (SOI + SOF0 + COM 5.5KB padding + SOS + EOI, ZERO entropy scan data!)
+    fs.rmSync(path.join(projDir, 'assets/lookdev/act1.png'));
+    const fakeJpg = Buffer.concat([
+      Buffer.from([0xff, 0xd8]),
+      Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x40, 0x00, 0x40, 0x01, 0x01, 0x11, 0x00]),
+      Buffer.from([0xff, 0xfe, 0x15, 0x80]), // COM marker length 5504
+      Buffer.alloc(5502, 0x00),
+      Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]),
+      Buffer.from([0xff, 0xd9]),
+    ]);
+    const fakeJpgFile = path.join(projDir, 'assets/lookdev/act1.jpg');
+    fs.writeFileSync(fakeJpgFile, fakeJpg);
+
+    //    (c) >5KB PNG with corrupted IHDR CRC
+    const badPng = Buffer.from(validPng);
+    badPng[29] ^= 0xff; // Flip IHDR CRC byte
+    fs.writeFileSync(path.join(projDir, 'assets/keyframes/key_001.png'), badPng);
+
+    //    (d) 5.5KB crafted JPEG missing mandatory DQT (0xFFDB) with non-empty 0xBB scan payload -> FAIL / JPEG_MISSING_DQT on BOTH preprod-gate & media-validator!
+    const fakeJpgNoDqt = path.join(projDir, 'assets/lookdev/fake_no_dqt.jpg');
+    fs.writeFileSync(
+      fakeJpgNoDqt,
+      Buffer.concat([
+        Buffer.from([0xff, 0xd8]),
+        Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x40, 0x00, 0x40, 0x01, 0x01, 0x11, 0x00]),
+        Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]),
+        Buffer.alloc(5500, 0xbb),
+        Buffer.from([0xff, 0xd9]),
+      ])
+    );
+    const dqtPreprod = preprodGate.decodeImageBinary(fakeJpgNoDqt);
+    assert.equal(dqtPreprod.valid, false);
+    assert.equal(dqtPreprod.verdict, 'FAIL');
+    assert.equal(dqtPreprod.code, 'JPEG_MISSING_DQT');
+    const dqtMedia = validateImageMedia(fakeJpgNoDqt, { minWidth: 64, minHeight: 64, minBytes: 100 });
+    assert.equal(dqtMedia.verdict, 'FAIL');
+    assert.equal(dqtMedia.exit_code, 2);
+    assert.equal(dqtMedia.code, 'JPEG_MISSING_DQT');
+
+    const failRes = preprodGate.verifyPreprodGate(projDir, { strictV3: false });
+    assert.equal(failRes.ok, false, `Crafted invalid assets MUST fail preprod-gate, got ${JSON.stringify(failRes)}`);
+    assert.equal(failRes.verdict, 'FAIL');
+    assert.equal(failRes.exit_code, 2);
+    assert.equal(failRes.code, 'PREPROD_INVALID_IMAGE_ASSET');
+    assert.ok(
+      Array.isArray(failRes.invalidImages) && failRes.invalidImages.length >= 4,
+      `Expected >=4 invalidImages, got ${JSON.stringify(failRes.invalidImages)}`
+    );
+
+    // 2. Replace with genuine >5KB pixel-decoded WebP, JPEG & PNG -> PASS!
+    fs.rmSync(fakeJpgNoDqt);
+    const tmpNoisePng = path.join(projDir, '_seed_noise.png');
+    fs.writeFileSync(tmpNoisePng, createValidPngBuffer(256, 256, { noise: true }));
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', tmpNoisePng, '-c:v', 'libwebp', '-q:v', '95', fakeWebpFile], { windowsHide: true });
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', tmpNoisePng, '-q:v', '2', fakeJpgFile], { windowsHide: true });
+    fs.rmSync(tmpNoisePng);
+    fs.writeFileSync(path.join(projDir, 'assets/keyframes/key_001.png'), validPng);
+
+    assert.ok(fs.statSync(fakeWebpFile).size >= 5000);
+    assert.ok(fs.statSync(fakeJpgFile).size >= 5000);
+
+    const passRes = preprodGate.verifyPreprodGate(projDir, { strictV3: false });
+    assert.equal(passRes.ok, true, `Valid pixel-decoded PNG/JPEG/WebP should PASS, got ${JSON.stringify(passRes)}`);
+    assert.equal(passRes.verdict, 'PASS');
+    assert.equal(passRes.exit_code, 0);
+    assert.equal(passRes.code, 'PREPROD_LOCKED_PASS');
+  });
+
+  test('V32-D08-XFADE-CFR: Real FFmpeg xfade preserves exact CFR frame counts AND real pixel blends across 24/1, 24000/1001 NTSC, and 3-clip 2-dissolve chains', () => {
+    const dir = makeSubDir('v32_d08_xfade_cfr');
+    const makeColorClip = (name, color, fpsStr, durSec = 3) => {
+      const p = path.join(dir, name);
+      execFileSync(
+        'ffmpeg',
+        [
+          '-y', '-v', 'error',
+          '-f', 'lavfi', '-i', `color=c=${color}:s=320x180:r=${fpsStr}:d=${durSec}`,
+          '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${durSec},aformat=channel_layouts=stereo`,
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p',
+          '-r', fpsStr, '-fps_mode', 'cfr',
+          '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2',
+          p,
+        ],
+        { windowsHide: true }
+      );
+      return { file: p, sha256: sha256File(p) };
+    };
+
+    const runXfadeCase = (caseName, fpsNum, fpsDen, clips) => {
+      const fpsStr = `${fpsNum}/${fpsDen}`;
+      const shots = [];
+      const takes = {};
+      for (let i = 0; i < clips.length; i += 1) {
+        const sid = `SHOT_${String(i + 1).padStart(3, '0')}`;
+        const tid = `${sid}_TK01`;
+        const c = makeColorClip(`${caseName}_${i}.mp4`, clips[i], fpsStr, 3);
+        shots.push({
+          shot_id: sid,
+          selected_take_id: tid,
+          source_in_frame: 12,
+          source_out_frame: 60, // 48 frames nominal per shot, 12-frame handles available on BOTH sides!
+          dialogue_required: false,
+          audio_policy: 'silent_intentional',
+          ...(i < clips.length - 1
+            ? { transition_to_next: { type: 'cross_dissolve', duration_frames: 12, alignment: 'center' } }
+            : {}),
+        });
+        takes[tid] = {
+          take_id: tid,
+          shot_id: sid,
+          sha256: c.sha256,
+          artifact_path: c.file,
+          source_total_frames: 72,
+          approval_status: 'APPROVED',
+        };
+      }
+      const episodeManifest = {
+        episode_id: `EP_D08_${caseName.toUpperCase()}`,
+        fps_num: fpsNum,
+        fps_den: fpsDen,
+        resolution: { width: 320, height: 180 },
+        shots,
+      };
+      const edlRes = compileEdl(episodeManifest, takes, { mode: 'release' });
+      assert.equal(edlRes.ok, true, `EDL compile failed for ${caseName}: ${JSON.stringify(edlRes)}`);
+      assert.equal(edlRes.edl.transitions.length, clips.length - 1);
+      const outDir = path.join(dir, `out_${caseName}`);
+      const renderRes = conformAndRenderLocal({
+        episodeManifest,
+        selectedTakesMap: takes,
+        outputDir: outDir,
+      });
+      assert.equal(renderRes.ok, true, `render failed for ${caseName}: ${JSON.stringify(renderRes)}`);
+      assert.equal(renderRes.verdict, 'PASS');
+      assert.equal(renderRes.transitions_executed, clips.length - 1);
+      const actualFrames = probeFrameCount(renderRes.master_artifact.file);
+      assert.equal(actualFrames, edlRes.edl.total_frames, `${caseName}: expected exact ${edlRes.edl.total_frames} frames, got ${actualFrames}`);
+      return { renderRes, edl: edlRes.edl, actualFrames };
+    };
+
+    // 1. 24/1 2-clip Red -> Blue dissolve (96 frames)
+    const r24 = runXfadeCase('cfr24', 24, 1, ['red', 'blue']);
+    assert.equal(r24.actualFrames, 96);
+    const mid24 = r24.edl.transitions[0].start_frame + Math.floor(r24.edl.transitions[0].duration_frames / 2);
+    const px24 = probeCenterPixelRgbAtFrame(r24.renderRes.master_artifact.file, mid24);
+    assert.ok(px24[0] > 50 && px24[2] > 50, `Expected blended R+B pixel at 24/1 dissolve midpoint frame ${mid24}, got RGB=${JSON.stringify(px24)}`);
+
+    // 2. 24000/1001 NTSC 2-clip Red -> Blue dissolve (96 frames)
+    const rNtsc = runXfadeCase('ntsc23976', 24000, 1001, ['red', 'blue']);
+    assert.equal(rNtsc.actualFrames, 96);
+    const midNtsc = rNtsc.edl.transitions[0].start_frame + Math.floor(rNtsc.edl.transitions[0].duration_frames / 2);
+    const pxNtsc = probeCenterPixelRgbAtFrame(rNtsc.renderRes.master_artifact.file, midNtsc);
+    assert.ok(pxNtsc[0] > 50 && pxNtsc[2] > 50, `Expected blended R+B pixel at 24000/1001 dissolve midpoint frame ${midNtsc}, got RGB=${JSON.stringify(pxNtsc)}`);
+
+    // 3. 3-clip 2-dissolve chain Red -> Green -> Blue (144 frames)
+    const r3 = runXfadeCase('chain3', 24, 1, ['red', 'green', 'blue']);
+    assert.equal(r3.actualFrames, 144);
+    const midRG = r3.edl.transitions[0].start_frame + Math.floor(r3.edl.transitions[0].duration_frames / 2);
+    const midGB = r3.edl.transitions[1].start_frame + Math.floor(r3.edl.transitions[1].duration_frames / 2);
+    const pxRG = probeCenterPixelRgbAtFrame(r3.renderRes.master_artifact.file, midRG);
+    const pxGB = probeCenterPixelRgbAtFrame(r3.renderRes.master_artifact.file, midGB);
+    assert.ok(pxRG[0] > 40 && pxRG[1] > 40, `Expected R+G blend at dissolve #1 (frame ${midRG}), got RGB=${JSON.stringify(pxRG)}`);
+    assert.ok(pxGB[1] > 40 && pxGB[2] > 40, `Expected G+B blend at dissolve #2 (frame ${midGB}), got RGB=${JSON.stringify(pxGB)}`);
+  });
+
+  test('V32-D09-THREE-BUS-MIX: 3-bus audio mixer routes real 220/880/1320Hz stems into master MP4 & sample-exact FINAL_REFERENCE_MIX.wav (excluding 440Hz clip audio), ducks music under dialogue, disables ref track in XML, and honors mixSuppliedStemsIntoMaster=false', () => {
+    const dir = makeSubDir('v32_d09_3bus');
+
+    // Original clips carry 440 Hz tone; 3 supplied stems carry 220 Hz (Dialogue), 880 Hz (Ambience), 1320 Hz (Music)
+    const clip1 = path.join(dir, 'clip_440hz_1.mp4');
+    const clip2 = path.join(dir, 'clip_440hz_2.mp4');
+    for (const p of [clip1, clip2]) {
+      execFileSync(
+        'ffmpeg',
+        [
+          '-y', '-v', 'error',
+          '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=2',
+          '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=2,aformat=channel_layouts=stereo',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-r', '24', '-fps_mode', 'cfr',
+          '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2',
+          p,
+        ],
+        { windowsHide: true }
+      );
+    }
+
+    const dlgWav = path.join(dir, 'stem_dlg_220hz.wav');
+    const ambWav = path.join(dir, 'stem_amb_880hz.wav');
+    const musWav = path.join(dir, 'stem_mus_1320hz.wav');
+    for (const [wavPath, freq] of [[dlgWav, 220], [ambWav, 880], [musWav, 1320]]) {
+      execFileSync(
+        'ffmpeg',
+        [
+          '-y', '-v', 'error',
+          '-f', 'lavfi', '-i', `sine=frequency=${freq}:sample_rate=48000:duration=4,aformat=channel_layouts=stereo,volume=0.25`,
+          '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2',
+          wavPath,
+        ],
+        { windowsHide: true }
+      );
+    }
+
+    const episodeManifest = {
+      episode_id: 'EP_D09_MIX',
+      fps_num: 24,
+      fps_den: 1,
+      resolution: { width: 320, height: 180 },
+      shots: [
+        { shot_id: 'SHOT_001', selected_take_id: 'TK1', source_in_frame: 0, source_out_frame: 48 },
+        { shot_id: 'SHOT_002', selected_take_id: 'TK2', source_in_frame: 0, source_out_frame: 48 },
+      ],
+    };
+    const takesMap = {
+      TK1: { take_id: 'TK1', shot_id: 'SHOT_001', sha256: sha256File(clip1), artifact_path: clip1, source_total_frames: 48, approval_status: 'APPROVED' },
+      TK2: { take_id: 'TK2', shot_id: 'SHOT_002', sha256: sha256File(clip2), artifact_path: clip2, source_total_frames: 48, approval_status: 'APPROVED' },
+    };
+    const edlRes = compileEdl(episodeManifest, takesMap, { mode: 'release' });
+    assert.equal(edlRes.ok, true);
+    assert.equal(edlRes.edl.total_audio_samples, 192000);
+
+    // 1. Default render with supplied 3 stems -> mixed into BOTH master MP4 and sample-exact FINAL_REFERENCE_MIX.wav!
+    const outMixedDir = path.join(dir, 'out_mixed');
+    const mixedRes = conformAndRenderLocal({
+      episodeManifest,
+      selectedTakesMap: takesMap,
+      outputDir: outMixedDir,
+      audioStems: { Bus1_Dialogue: dlgWav, Bus2_Ambience: ambWav, Bus3_Music: musWav },
+    });
+    assert.equal(mixedRes.ok, true, `3-bus render failed: ${JSON.stringify(mixedRes)}`);
+    assert.equal(mixedRes.stems_separated, true);
+    assert.equal(mixedRes.stems_mixed_into_master, true);
+    assert.equal(mixedRes.master_stems_equivalent, true);
+
+    const refWavPath = path.join(outMixedDir, 'nle_export', 'FINAL_REFERENCE_MIX.wav');
+    const refProbe = probeWavSampleCount(refWavPath);
+    assert.equal(refProbe?.sample_count, 192000, `FINAL_REFERENCE_MIX.wav MUST have exact 192000 samples, got ${JSON.stringify(refProbe)}`);
+
+    // DFT verification on BOTH master MP4 and FINAL_REFERENCE_MIX.wav (slice 1.0s..3.0s to avoid AAC priming)
+    for (const [label, mediaFile] of [['master_mp4', mixedRes.master_artifact.file], ['ref_wav', refWavPath]]) {
+      const pcm = decodeMonoPcm16(mediaFile, 48000);
+      const m220 = dftToneMagnitude(pcm, 220, 48000, 48000, 144000);
+      const m440 = dftToneMagnitude(pcm, 440, 48000, 48000, 144000);
+      const m880 = dftToneMagnitude(pcm, 880, 48000, 48000, 144000);
+      const m1320 = dftToneMagnitude(pcm, 1320, 48000, 48000, 144000);
+      assert.ok(m220 > 0.03, `${label}: expected strong 220Hz Dialogue stem, got ${m220}`);
+      assert.ok(m880 > 0.02, `${label}: expected strong 880Hz Ambience stem, got ${m880}`);
+      assert.ok(m1320 > 0.02, `${label}: expected strong 1320Hz Music stem, got ${m1320}`);
+      assert.ok(m440 < 0.01, `${label}: original clip 440Hz audio MUST NOT leak into 3-bus master, got ${m440}`);
+    }
+
+    // XML MUST disable FINAL_REFERENCE_MIX.wav track/clipitem to prevent double-loudness in Premiere/Resolve
+    const xmlPath = path.join(outMixedDir, 'nle_export', 'EP_D09_MIX_TIMELINE.xml');
+    const xmlText = fs.readFileSync(xmlPath, 'utf8');
+    const refIdx = xmlText.indexOf('FINAL_REFERENCE_MIX.wav');
+    assert.ok(refIdx > 0, 'Expected FINAL_REFERENCE_MIX.wav in NLE XML');
+    const refTrackSlice = xmlText.slice(Math.max(0, refIdx - 400), refIdx + 400);
+    assert.ok(refTrackSlice.includes('<enabled>FALSE</enabled>'), `Expected <enabled>FALSE</enabled> on FINAL_REFERENCE_MIX.wav track/clipitem`);
+
+    // 2. Direct mixThreeBusAudio sidechain ducking check: dialogue active ONLY in t=2..4s -> 1320Hz Music measurably attenuated!
+    const dlgBurstWav = path.join(dir, 'dlg_burst_2to4s.wav');
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y', '-v', 'error',
+        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=2',
+        '-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=48000:duration=2,aformat=channel_layouts=stereo,volume=4.0',
+        '-filter_complex', '[0:a][1:a]concat=n=2:v=0:a=1[out]',
+        '-map', '[out]', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2',
+        dlgBurstWav,
+      ],
+      { windowsHide: true }
+    );
+    const duckedOut = path.join(dir, 'duck_test', 'FINAL_REFERENCE_MIX.wav');
+    const duckRes = mixThreeBusAudio({
+      dialoguePath: dlgBurstWav,
+      ambiencePath: null,
+      musicPath: musWav,
+      targetSamples: 192000,
+      outputReferenceWavPath: duckedOut,
+      enableDucking: true,
+      enableLoudnorm: false,
+    });
+    assert.equal(duckRes.ok, true);
+    assert.equal(duckRes.reference_mix.sample_exact, true);
+    const duckPcm = decodeMonoPcm16(duckedOut, 48000);
+    const musBeforeDlg = dftToneMagnitude(duckPcm, 1320, 48000, 24000, 72000);   // 0.5s..1.5s (no dialogue)
+    const musDuringDlg = dftToneMagnitude(duckPcm, 1320, 48000, 120000, 168000); // 2.5s..3.5s (dialogue active)
+    const duckDeltaDb = 20 * Math.log10(Math.max(musDuringDlg, 1e-9) / Math.max(musBeforeDlg, 1e-9));
+    assert.ok(duckDeltaDb <= -3.0, `Expected measurable sidechain ducking <= -3 dB on 1320Hz music during dialogue, measured ${duckDeltaDb.toFixed(2)} dB`);
+
+    // 3. mixSuppliedStemsIntoMaster: false -> reports honest manual-only provenance (`stems_mixed_into_master: false`)
+    const outManualDir = path.join(dir, 'out_manual');
+    const manualRes = conformAndRenderLocal({
+      episodeManifest,
+      selectedTakesMap: takesMap,
+      outputDir: outManualDir,
+      audioStems: { Bus1_Dialogue: dlgWav, Bus2_Ambience: ambWav, Bus3_Music: musWav },
+      mixSuppliedStemsIntoMaster: false,
+    });
+    assert.equal(manualRes.ok, true);
+    assert.equal(manualRes.stems_mixed_into_master, false);
+    assert.equal(manualRes.master_stems_equivalent, false);
+    assert.equal(manualRes.stems_separated, false);
+  });
+
+  test('V32-D10-SERIES-CAS-IMMUTABLE: 2-OS-process recordObservedCandidate CAS race produces strictly 1 winner + 1 REVISION_CONFLICT with consistent series/episode SQLite state, and updateEpisode preserves immutable rev 1 & rev 2 rows', async () => {
+    const { db, dbPath } = openTempDb('v32_d10_series_cas');
+    const seed = new SeriesManager({ db });
+    assert.equal(
+      seed.createSeries({ series_id: 'SER_D10', title: 'D10 Atomic Series', initial_canon: { hat_color: 'blue' } }).ok,
+      true
+    );
+    assert.equal(
+      seed.createEpisode({ series_id: 'SER_D10', episode_id: 'EP_D10', title: 'Original Rev1 Title', shots: [{ shot_id: 'SHOT_001' }] }).ok,
+      true
+    );
+
+    // 1. 2-OS-process concurrent race on recordObservedCandidate (single atomic SQLite transaction updating BOTH series_canon & episode_manifests)
+    const seriesModUrl = pathToFileURL(path.join(STUDIO_ROOT, 'TOOLS', 'film-core', 'series', 'index.mjs')).href;
+    const workerCode = `
+      import { createRequire } from 'node:module';
+      import { SeriesManager } from ${JSON.stringify(seriesModUrl)};
+      const require = createRequire(import.meta.url);
+      const { FilmCoreDb } = require(${JSON.stringify(path.join(RUNTIME_DIR, 'db.cjs'))});
+      const dbPath = process.argv[1];
+      const who = process.argv[2];
+      const db = new FilmCoreDb({ dbPath, migrationsDir: ${JSON.stringify(MIGRATIONS_DIR)}, busyTimeoutMs: 10000 });
+      const mgr = new SeriesManager({ db });
+      const res = mgr.recordObservedCandidate({
+        series_id: 'SER_D10',
+        episode_id: 'EP_D10',
+        shot_id: 'SHOT_001',
+        take_id: 'TK01',
+        fact_key: 'bruno.hat_color',
+        observed_value: 'crimson_' + who,
+        detector_id: 'vision_' + who,
+        expected_series_revision: 1,
+        expected_episode_revision: 1,
+      });
+      console.log(JSON.stringify({ who, ok: res.ok, code: res.code || null }));
+    `;
+    const runWorker = (who) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode, dbPath, who], {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (d) => { out += d.toString('utf8'); });
+        child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code !== 0) reject(new Error(`D10 worker ${who} failed (${code}): ${err}`));
+          else resolve(JSON.parse(out.trim()));
+        });
+      });
+
+    const raceRes = await Promise.all([runWorker('W1'), runWorker('W2')]);
+    const winners = raceRes.filter((r) => r.ok === true);
+    const losers = raceRes.filter((r) => r.ok === false);
+    assert.equal(winners.length, 1, `Expected strictly 1 winner in recordObservedCandidate race, got ${JSON.stringify(raceRes)}`);
+    assert.equal(losers.length, 1, `Expected strictly 1 loser in recordObservedCandidate race, got ${JSON.stringify(raceRes)}`);
+    assert.equal(losers[0].code, 'REVISION_CONFLICT');
+
+    // Reload from SQLite and verify 100% consistency between series & episode observed_candidates!
+    const freshMgr = new SeriesManager({ db });
+    const freshSeries = freshMgr.getSeries('SER_D10');
+    const freshEp = freshMgr.getEpisode('EP_D10');
+    assert.equal(freshSeries.observed_candidates.length, 1);
+    assert.equal(freshEp.observed_candidates.length, 1);
+    assert.equal(freshSeries.observed_candidates[0].observed_value, `crimson_${winners[0].who}`);
+    assert.equal(freshEp.observed_candidates[0].observed_value, `crimson_${winners[0].who}`);
+
+    // 2. updateEpisode creates immutable revision 2 while preserving rev 1 intact in SQLite episode_manifests!
+    const currentRev = freshEp.optimistic_revision;
+    const upd = freshMgr.updateEpisode({
+      episode_id: 'EP_D10',
+      patch: { title: 'Updated Next Revision Title' },
+      expected_revision: currentRev,
+      actor: 'director_qa',
+    });
+    assert.equal(upd.ok, true);
+    assert.equal(upd.optimistic_revision, currentRev + 1);
+
+    const rows = db.queryAll(
+      'SELECT manifest_revision, manifest_json FROM episode_manifests WHERE episode_id = ? ORDER BY manifest_revision ASC',
+      ['EP_D10']
+    );
+    const revs = rows.map((r) => Number(r.manifest_revision));
+    assert.ok(revs.includes(1) && revs.includes(currentRev + 1), `Expected immutable revisions [1, ..., ${currentRev + 1}], got ${JSON.stringify(revs)}`);
+    const rev1Manifest = JSON.parse(rows[0].manifest_json);
+    const latestManifest = JSON.parse(rows[rows.length - 1].manifest_json);
+    assert.equal(rev1Manifest.title, 'Original Rev1 Title', 'Rev 1 row in episode_manifests MUST remain immutable!');
+    assert.equal(latestManifest.title, 'Updated Next Revision Title');
   });
 });

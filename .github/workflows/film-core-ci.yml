@@ -79,18 +79,24 @@ jobs:
       - name: Gate 7 — Run film-core portability doctor (dry-run)
         run: node TOOLS/film-core/cli.mjs doctor --dry-run --no-probe-encoders
 
-      - name: Suite 8 — Run film-core V3.1 offline test suites
+      - name: Suite 8 — Run film-core V3.1/V3.2 offline test suites
         run: >-
           node --test
           tests/film-core/runtime.test.mjs
           tests/film-core/quality.test.mjs
           tests/film-core/postprod_series_cost_ops.test.mjs
+          tests/film-core/v32_vision_audio_adaptation.test.mjs
 
-      - name: Suite 9 — Run FilmOS SOP V3.0 & S1 security test suites
+      - name: Suite 9 — Run V3.3 Web Studio API & HMAC security tests
+        run: >-
+          node --test
+          tests/studio-ui/studio_v33.test.mjs
+
+      - name: Suite 10 — Run FilmOS SOP V3.0 & S1 security test suites
         run: >-
           node --test
           TOOLS/FilmOS/tests/sop_v3_t01_t25.test.mjs
           TOOLS/FilmOS/tests/security_hardening.test.mjs
 
-      - name: Gate 10 — Verify clean-checkout local-media audit separation
+      - name: Gate 11 — Verify clean-checkout local-media audit separation
         run: node scripts/audit-local-media.mjs

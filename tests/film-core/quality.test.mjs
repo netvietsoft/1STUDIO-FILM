@@ -69,22 +69,38 @@ function makeFullPassQaChecks(policy, opts = {}) {
   const episodeId = opts.episodeId || 'BRUNO_EP01';
   const masterSha = opts.masterSha || sha256Hex('default-master-sha');
   const runId = opts.runId || 'run_qa_v311_001';
-  const detectorVersion = opts.detectorVersion || 'film-core-qa/3.1.1';
+  const detectorVersion = opts.detectorVersion || 'film-core-qa/3.2.0';
+  const coveredShotIds = Array.isArray(opts.coveredShotIds) ? opts.coveredShotIds : ['SHOT_001'];
   return policy.required_checks
     .filter((id) => id !== 'approval.pilot_human_master_review')
-    .map((checkId) => ({
-      check_id: checkId,
-      episode_id: episodeId,
-      policy_version: policyVersion,
-      policy_hash: policyHash,
-      subject_hash: masterSha,
-      run_id: runId,
-      detector_version: detectorVersion,
-      execution_status: 'COMPLETED',
-      verdict: 'PASS',
-      reason_codes: [],
-      evidence: [{ artifact_id: 'art_master_evidence', sha256: masterSha }],
-    }));
+    .map((checkId) => {
+      const isShotFamily = /^(?:semantic|shot|take)\./i.test(checkId);
+      return {
+        schema_version: '1.0.0',
+        check_id: checkId,
+        episode_id: episodeId,
+        shot_id: null,
+        take_id: null,
+        ...(isShotFamily ? { scope: 'master', covered_shot_ids: coveredShotIds } : {}),
+        ...(opts.edlHash ? { edl_hash: opts.edlHash } : {}),
+        policy_version: policyVersion,
+        policy_hash: policyHash,
+        subject_hash: masterSha,
+        run_id: runId,
+        detector_name: 'film-core-qa',
+        detector_version: detectorVersion,
+        execution_status: 'COMPLETED',
+        verdict: 'PASS',
+        applicability: true,
+        severity: 'critical',
+        reason_codes: [],
+        evidence: [{ artifact_id: 'art_master_evidence', sha256: masterSha }],
+        started_at: '2026-12-06T00:00:00Z',
+        finished_at: '2026-12-06T00:00:05Z',
+        actor_type: 'service',
+        actor_id: 'film-core-qa',
+      };
+    });
 }
 
 function makeHumanApproval(masterSha, policyVersion, opts = {}) {
@@ -120,7 +136,7 @@ function makeTakeApproval({
     shot_id: shotId,
     take_id: takeId,
     actor_type: 'service',
-    actor_id: 'qa_take_approver',
+    actor_id: 'film-core-qa',
     decision: 'APPROVED',
     subject_hash: takeSha,
     episode_id: episodeId,
@@ -260,6 +276,9 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
     const qa01MasterFile = path.join(tmpDir, 'qa01_master_artifact.mp4');
     fs.writeFileSync(qa01MasterFile, Buffer.from('QA01_REAL_ON_DISK_MASTER_BYTES_V311'));
     const masterSha = sha256File(qa01MasterFile);
+    const qa01TakeFile = path.join(tmpDir, 'qa01_take_tk1.mp4');
+    fs.writeFileSync(qa01TakeFile, Buffer.from('QA01_REAL_ON_DISK_TAKE_TK1_BYTES_V32'));
+    const qa01TakeSha = sha256File(qa01TakeFile);
     const masterArtifactObj = {
       artifact_id: 'm1',
       sha256: masterSha,
@@ -273,7 +292,8 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
         {
           shot_id: 'SHOT_001',
           selected_take_id: 'TK1',
-          artifact_sha256: sha256Hex('tk1'),
+          artifact_sha256: qa01TakeSha,
+          local_path: qa01TakeFile,
           approval_status: 'APPROVED',
           approval_event_id: 'apr_take_qa01_001',
         },
@@ -313,7 +333,7 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
         approvalId: 'apr_take_qa01_001',
         shotId: 'SHOT_001',
         takeId: 'TK1',
-        takeSha: sha256Hex('tk1'),
+        takeSha: qa01TakeSha,
         episodeId: 'EP01',
       }),
     ];
@@ -338,16 +358,29 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
         qaChecks: [
           ...qa01FullChecks.filter((c) => c.check_id !== 'semantic.character_count'),
           {
+            schema_version: '1.0.0',
             check_id: 'semantic.character_count',
             episode_id: 'EP01',
+            shot_id: null,
+            take_id: null,
+            scope: 'master',
+            covered_shot_ids: ['SHOT_001'],
             policy_version: pilotPolicyLoaded.policy_version,
             policy_hash: pilotPolicyLoaded.policy_hash,
             subject_hash: masterSha,
             run_id: 'run_qa_v311_001',
-            detector_version: 'film-core-qa/3.1.1',
+            detector_name: 'film-core-qa',
+            detector_version: 'film-core-qa/3.2.0',
             execution_status: 'COMPLETED',
             verdict: 'FAIL',
+            applicability: true,
+            severity: 'critical',
             reason_codes: ['CHARACTER_COUNT_EXCEEDED'],
+            evidence: [{ artifact_id: 'art_master_evidence', sha256: masterSha }],
+            started_at: '2026-12-06T00:00:00Z',
+            finished_at: '2026-12-06T00:00:05Z',
+            actor_type: 'service',
+            actor_id: 'film-core-qa',
           },
         ],
         approvals: [humanApr],
@@ -520,13 +553,31 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
     assert.equal(policyForbids.verdict, 'BLOCKED');
     assert.ok(policyForbids.reason_codes.some((c) => c.startsWith('INVALID_NA_POLICY_FORBIDS_SKIP')));
 
-    // 3. Valid policy-authorized N/A alongside passing required checks -> PASS
-    const validNa = aggregateContractVerdicts(
+    // 2b. RT-CRIT-03: Omitting allowedNaCheckIds with policy_allows_na=true MUST fail closed -> BLOCKED (UNAUTHORIZED_NA_OVERRIDE)
+    const defaultFailClosed = aggregateContractVerdicts(
       [
         { check_id: 'technical.decode', execution_status: 'COMPLETED', verdict: 'PASS' },
         { check_id: 'semantic.dialogue_and_voice', execution_status: 'COMPLETED', verdict: null, applicability: false, applicability_reason: 'silent_intentional', policy_allows_na: true },
       ],
       { requiredCheckIds: ['technical.decode', 'semantic.dialogue_and_voice'] }
+    );
+    assert.equal(defaultFailClosed.verdict, 'BLOCKED');
+    assert.ok(
+      defaultFailClosed.reason_codes.includes('UNAUTHORIZED_NA_OVERRIDE') ||
+        defaultFailClosed.reason_codes.some((c) => c.startsWith('UNAUTHORIZED_NA_OVERRIDE:')),
+      `Expected UNAUTHORIZED_NA_OVERRIDE when allowedNaCheckIds omitted, got ${JSON.stringify(defaultFailClosed.reason_codes)}`
+    );
+
+    // 3. Valid policy-authorized N/A (with explicit allowedNaCheckIds) alongside passing required checks -> PASS
+    const validNa = aggregateContractVerdicts(
+      [
+        { check_id: 'technical.decode', execution_status: 'COMPLETED', verdict: 'PASS' },
+        { check_id: 'semantic.dialogue_and_voice', execution_status: 'COMPLETED', verdict: null, applicability: false, applicability_reason: 'silent_intentional', policy_allows_na: true },
+      ],
+      {
+        requiredCheckIds: ['technical.decode', 'semantic.dialogue_and_voice'],
+        allowedNaCheckIds: ['semantic.dialogue_and_voice'],
+      }
     );
     assert.equal(validNa.verdict, 'PASS');
     assert.equal(validNa.counts.NOT_APPLICABLE, 1);
@@ -1037,6 +1088,9 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
     const qa15MasterFile = path.join(tmpDir, 'qa15_master.mp4');
     fs.writeFileSync(qa15MasterFile, Buffer.from('QA15_REAL_MASTER_BYTES_V311'));
     const masterSha = sha256File(qa15MasterFile);
+    const qa15TakeFile = path.join(tmpDir, 'qa15_take_tk01.mp4');
+    fs.writeFileSync(qa15TakeFile, Buffer.from('QA15_REAL_TAKE_TK01_BYTES_V32'));
+    const qa15TakeSha = sha256File(qa15TakeFile);
     const res = evaluateReleaseGate({
       episodeManifest: {
         series_id: 'BRUNO_SERIES',
@@ -1045,7 +1099,8 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
           {
             shot_id: 'SHOT_001',
             selected_take_id: 'TK01',
-            artifact_sha256: sha256Hex('s1'),
+            artifact_sha256: qa15TakeSha,
+            local_path: qa15TakeFile,
             approval_status: 'APPROVED',
             approval_event_id: 'apr_take_qa15_001',
           },
@@ -1068,7 +1123,7 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
           approvalId: 'apr_take_qa15_001',
           shotId: 'SHOT_001',
           takeId: 'TK01',
-          takeSha: sha256Hex('s1'),
+          takeSha: qa15TakeSha,
           episodeId: 'BRUNO_EP01',
         }),
       ],
@@ -1086,7 +1141,9 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
     const qa16MasterFile = path.join(tmpDir, 'qa16_master_final.mp4');
     fs.writeFileSync(qa16MasterFile, Buffer.from('QA16_REAL_ON_DISK_MASTER_BYTES_V311'));
     const masterSha = sha256File(qa16MasterFile);
-    const takeSha = sha256Hex('take_shot001_approved');
+    const qa16TakeFile = path.join(tmpDir, 'qa16_take_shot001.mp4');
+    fs.writeFileSync(qa16TakeFile, Buffer.from('QA16_REAL_ON_DISK_TAKE_BYTES_V32'));
+    const takeSha = sha256File(qa16TakeFile);
     const edlHash = sha256Hex('edl_ep01_v31');
 
     const res = evaluateReleaseGate({
@@ -1101,6 +1158,7 @@ describe('V3.1 Quality, Provenance, Semantic & Release Gate Suite (QA-01 .. QA-1
             selected_take_id: 'TK01',
             artifact_id: 'art_shot001_tk01',
             artifact_sha256: takeSha,
+            local_path: qa16TakeFile,
             approval_status: 'APPROVED',
             approval_event_id: 'apr_take_shot001',
           },
@@ -1594,7 +1652,9 @@ describe('V3.1.1 Hardening Locks — Quality & Anti-Spoof (F01–F03)', () => {
     const f02MasterFile = path.join(tmpDir, 'v311_f02_real_master.mp4');
     fs.writeFileSync(f02MasterFile, Buffer.from('V311_F02_REAL_MASTER_ON_DISK_BYTES'));
     const masterSha = sha256File(f02MasterFile);
-    const takeSha = sha256Hex('v311_f02_take_01');
+    const f02TakeFile = path.join(tmpDir, 'v311_f02_real_take_01.mp4');
+    fs.writeFileSync(f02TakeFile, Buffer.from('V311_F02_REAL_TAKE_01_ON_DISK_BYTES'));
+    const takeSha = sha256File(f02TakeFile);
     const policyHash = pilotPolicyLoaded.policy_hash;
     const policyVersion = pilotPolicyLoaded.policy_version;
     const hmacSecret = 'v311_f02_hmac_secret_test_only_2026';
@@ -1624,17 +1684,19 @@ describe('V3.1.1 Hardening Locks — Quality & Anti-Spoof (F01–F03)', () => {
         policyHash,
         runId: 'run_f02_valid_001',
         detectorVersion: 'film-core-qa/3.1.1',
-      }).map((chk) =>
-        chk.check_id === 'semantic.character_count'
-          ? {
-              ...chk,
-              shot_id: 'SHOT_001',
-              take_id: 'TK_F02_01',
-              subject_hash: takeSha,
-              evidence: [{ artifact_id: 'art_f02_tk01', sha256: takeSha }],
-            }
-          : chk
-      );
+      }).map((chk) => {
+        if (chk.check_id !== 'semantic.character_count') return chk;
+        const perTake = {
+          ...chk,
+          scope: 'take',
+          shot_id: 'SHOT_001',
+          take_id: 'TK_F02_01',
+          subject_hash: takeSha,
+          evidence: [{ artifact_id: 'art_f02_tk01', sha256: takeSha }],
+        };
+        delete perTake.covered_shot_ids;
+        return perTake;
+      });
 
     const makeValidPayload = () => ({
       episodeManifest: {
@@ -1647,6 +1709,7 @@ describe('V3.1.1 Hardening Locks — Quality & Anti-Spoof (F01–F03)', () => {
             selected_take_id: 'TK_F02_01',
             artifact_id: 'art_f02_tk01',
             artifact_sha256: takeSha,
+            local_path: f02TakeFile,
             approval_status: 'APPROVED',
             approval_event_id: 'apr_f02_take_001',
           },
@@ -1911,7 +1974,9 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Quality (CRIT-01, CRIT-02
     fs.writeFileSync(masterFile, Buffer.from('R1_CRIT01_CURRENT_MASTER_BYTES'));
     const masterSha = sha256File(masterFile);
     const oldMasterSha = sha256Hex('r1_crit01_old_stale_master_bytes');
-    const takeSha = sha256Hex('r1_crit01_take_01');
+    const r1Crit01TakeFile = path.join(tmpDir, 'r1_crit01_take_01.mp4');
+    fs.writeFileSync(r1Crit01TakeFile, Buffer.from('R1_CRIT01_REAL_TAKE_01_BYTES'));
+    const takeSha = sha256File(r1Crit01TakeFile);
     const policyHash = pilotPolicyLoaded.policy_hash;
     const policyVersion = pilotPolicyLoaded.policy_version;
 
@@ -1925,6 +1990,7 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Quality (CRIT-01, CRIT-02
           selected_take_id: 'TK_R1_01',
           artifact_id: 'art_r1_tk01',
           artifact_sha256: takeSha,
+          local_path: r1Crit01TakeFile,
           approval_status: 'APPROVED',
           approval_event_id: 'apr_r1_c01_take_01',
         },
@@ -2158,7 +2224,7 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Quality (CRIT-01, CRIT-02
       scope: 'take',
       shot_id: 'SHOT_002',
       actor_type: 'service',
-      actor_id: 'qa_take_approver',
+      actor_id: 'film-core-qa',
       decision: 'APPROVED',
       subject_hash: sharedTakeSha,
       episode_id: 'EP_R1_C02',
@@ -2202,9 +2268,8 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Quality (CRIT-01, CRIT-02
   test('V311-R1-MAJ03: Strict master approval binding (missing policy_hash/policy_version/episode_id -> BLOCKED), MIN-01 omitted revision -> REVIEW, MIN-02 cli.mjs --base-dir positive & episodeManifest.policy_version conflict -> FAIL', () => {
     const policyHash = pilotPolicyLoaded.policy_hash;
     const policyVersion = pilotPolicyLoaded.policy_version;
-    const takeSha = sha256Hex('r1_maj03_take');
 
-    // Place master file inside a dedicated media directory separate from the input JSON directory (for MIN-02 --base-dir check)
+    // Place master & take files inside a dedicated media directory separate from the input JSON directory (for MIN-02 --base-dir check)
     const mediaDir = path.join(tmpDir, 'r1_maj03_media_dir');
     const inputDir = path.join(tmpDir, 'r1_maj03_input_dir');
     fs.mkdirSync(mediaDir, { recursive: true });
@@ -2212,6 +2277,9 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Quality (CRIT-01, CRIT-02
     const masterFile = path.join(mediaDir, 'master_r1_maj03.mp4');
     fs.writeFileSync(masterFile, Buffer.from('R1_MAJ03_MIN02_REAL_MASTER_BYTES'));
     const masterSha = sha256File(masterFile);
+    const takeFile = path.join(mediaDir, 'take_r1_maj03.mp4');
+    fs.writeFileSync(takeFile, Buffer.from('R1_MAJ03_MIN02_REAL_TAKE_BYTES'));
+    const takeSha = sha256File(takeFile);
 
     const baseManifest = {
       series_id: 'SER_R1_M03',
@@ -2222,6 +2290,7 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Quality (CRIT-01, CRIT-02
           shot_id: 'SHOT_001',
           selected_take_id: 'TK01',
           artifact_sha256: takeSha,
+          relative_path: 'take_r1_maj03.mp4',
           approval_status: 'APPROVED',
           approval_event_id: 'apr_r1_m03_take_01',
         },
@@ -2264,6 +2333,7 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Quality (CRIT-01, CRIT-02
         approvals: [strippedApr],
         takeApprovals: takeAprs,
         policy: pilotPolicyLoaded.policy,
+        baseDir: mediaDir,
       });
       assert.equal(res.aggregate_verdict, 'BLOCKED', `Omitting ${omittedField} MUST return BLOCKED`);
       assert.equal(res.exit_code, 4);
@@ -2427,6 +2497,918 @@ describe('V3.1.1 Round 2 Red-Team Regression Locks — Quality (CRIT-01, CRIT-02
         parsed.code === 'POLICY_OVERRIDE_FORBIDDEN' ||
           (Array.isArray(parsed.reason_codes) && parsed.reason_codes.includes('POLICY_OVERRIDE_FORBIDDEN')),
         `${cliName}: expected POLICY_OVERRIDE_FORBIDDEN, got ${JSON.stringify(parsed)}`
+      );
+    }
+  });
+});
+
+describe('V3.2 Quality & Release Gate Hardening Locks (D01, D02 / Q346-01..03)', () => {
+  function buildV32ReleaseFixture(tag, { shotIds = ['SHOT_001'], audioPolicy = null, edlHash = null } = {}) {
+    const subDir = path.join(tmpDir, `v32_q346_${tag}`);
+    fs.mkdirSync(subDir, { recursive: true });
+    const policy = pilotPolicyLoaded.policy;
+    const policyHash = pilotPolicyLoaded.policy_hash;
+    const policyVersion = pilotPolicyLoaded.policy_version;
+    const episodeId = `EP_${tag.toUpperCase()}`;
+    const hmacSecret = `v32_q346_hmac_${tag}_secret_2026`;
+    const sessionId = `sess_v32_${tag}`;
+    const authProof = `${sessionId}.${crypto.createHmac('sha256', hmacSecret).update(`human_session:${sessionId}`, 'utf8').digest('hex')}`;
+
+    const masterFile = path.join(subDir, `${tag}_master.mp4`);
+    fs.writeFileSync(masterFile, Buffer.from(`V32_Q346_MASTER_${tag}_REAL_BYTES`));
+    const masterSha = sha256File(masterFile);
+
+    const shots = [];
+    const takeApprovals = [];
+    const takeShaByShot = {};
+    for (let i = 0; i < shotIds.length; i += 1) {
+      const sid = shotIds[i];
+      const tid = `TK_${tag}_${i + 1}`;
+      const tf = path.join(subDir, `${tag}_${sid}.mp4`);
+      fs.writeFileSync(tf, Buffer.from(`V32_Q346_TAKE_${tag}_${sid}_BYTES`));
+      const tsha = sha256File(tf);
+      takeShaByShot[sid] = { takeId: tid, takeFile: tf, takeSha: tsha };
+      const aprId = `apr_take_${tag}_${sid}`;
+      shots.push({
+        shot_id: sid,
+        selected_take_id: tid,
+        artifact_id: `art_${tag}_${sid}`,
+        artifact_sha256: tsha,
+        local_path: tf,
+        approval_status: 'APPROVED',
+        approval_event_id: aprId,
+      });
+      takeApprovals.push(
+        makeTakeApproval({
+          approvalId: aprId,
+          shotId: sid,
+          takeId: tid,
+          takeSha: tsha,
+          episodeId,
+          policyVersion,
+          policyHash,
+        })
+      );
+    }
+
+    const masterApproval = makeHumanApproval(masterSha, policyVersion, {
+      approvalId: `apr_master_${tag}`,
+      sessionId,
+      episodeId,
+      policyHash,
+    });
+
+    const episodeManifest = {
+      series_id: `SER_${tag.toUpperCase()}`,
+      episode_id: episodeId,
+      manifest_revision: 1,
+      ...(audioPolicy ? { audio_policy: audioPolicy } : {}),
+      ...(edlHash ? { edl_hash: edlHash } : {}),
+      shots,
+    };
+
+    const masterArtifact = {
+      artifact_id: `art_master_${tag}`,
+      sha256: masterSha,
+      byte_size: fs.statSync(masterFile).size,
+      local_path: masterFile,
+    };
+
+    const qaChecks = makeFullPassQaChecks(policy, {
+      episodeId,
+      masterSha,
+      policyHash,
+      coveredShotIds: shotIds,
+      edlHash,
+      runId: `run_v32_${tag}`,
+      detectorVersion: 'film-core-qa/3.2.0',
+    });
+
+    const runCli = (caseName, payload, policyPathOverride = POLICY_PATH) => {
+      const inPath = path.join(subDir, `in_${caseName}.json`);
+      fs.writeFileSync(inPath, JSON.stringify(payload, null, 2), 'utf8');
+      const res = spawnSync(
+        process.execPath,
+        [FILM_CORE_CLI, 'release-check', '--input', inPath, '--policy', policyPathOverride, '--auth-session-proof', authProof],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          env: { ...process.env, FILM_HUMAN_AUTH_HMAC_SECRET: hmacSecret },
+        }
+      );
+      return { status: res.status, json: JSON.parse(res.stdout) };
+    };
+
+    return {
+      subDir,
+      policy,
+      policyHash,
+      policyVersion,
+      episodeId,
+      masterFile,
+      masterSha,
+      takeShaByShot,
+      episodeManifest,
+      masterArtifact,
+      masterApproval,
+      takeApprovals,
+      qaChecks,
+      runCli,
+    };
+  }
+
+  test('V32-D01-Q346-01: Self-asserted policy_allows_na -> BLOCKED (4), FAIL masked as N/A -> FAIL (2) preserving reason_codes, silent_intentional N/A -> PASS (0) across BOTH API & CLI', () => {
+    const fx = buildV32ReleaseFixture('q346_01');
+
+    // 1. Self-asserted policy_allows_na: true on semantic.character_count -> BLOCKED (4) on BOTH API & CLI
+    const unauthNaChecks = fx.qaChecks.map((c) =>
+      c.check_id === 'semantic.character_count'
+        ? { ...c, applicability: false, policy_allows_na: true, applicability_reason: 'self_claimed_skip', verdict: 'PASS' }
+        : c
+    );
+    const apiUnauth = evaluateReleaseGate({
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: unauthNaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+      policy: fx.policy,
+    });
+    assert.equal(apiUnauth.aggregate_verdict, 'BLOCKED');
+    assert.equal(apiUnauth.exit_code, 4);
+    assert.equal(apiUnauth.release_manifest, null);
+    assert.ok(
+      apiUnauth.reason_codes.some((r) => r.includes('UNAUTHORIZED_NA_')),
+      `Expected UNAUTHORIZED_NA_* in ${JSON.stringify(apiUnauth.reason_codes)}`
+    );
+
+    const cliUnauth = fx.runCli('unauth_na', {
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: unauthNaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+    });
+    assert.equal(cliUnauth.status, 4);
+    assert.equal(cliUnauth.json.verdict, 'BLOCKED');
+    assert.equal(cliUnauth.json.release_manifest, null);
+    assert.ok(cliUnauth.json.reason_codes.some((r) => r.includes('UNAUTHORIZED_NA_')));
+
+    // Also lock contracts aggregateVerdicts directly with strictAuthoritativeNa
+    const aggUnauth = aggregateContractVerdicts(unauthNaChecks, {
+      requiredCheckIds: fx.policy.required_checks.filter((id) => id !== 'approval.pilot_human_master_review'),
+      allowedNaCheckIds: [],
+      strictAuthoritativeNa: true,
+    });
+    assert.equal(aggUnauth.verdict, 'BLOCKED');
+    assert.equal(aggUnauth.exit_code, 4);
+    assert.ok(aggUnauth.reason_codes.includes('UNAUTHORIZED_NA_OVERRIDE'));
+
+    // 2. verdict='FAIL' + applicability=false + policy_allows_na=true -> FAIL (2) preserving original reason_codes!
+    const maskedFailChecks = fx.qaChecks.map((c) =>
+      c.check_id === 'technical.decode'
+        ? {
+            ...c,
+            verdict: 'FAIL',
+            applicability: false,
+            policy_allows_na: true,
+            reason_codes: ['CONFIRMED_CORRUPT_DECODE_FAILURE'],
+          }
+        : c
+    );
+    const apiMaskedFail = evaluateReleaseGate({
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: maskedFailChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+      policy: fx.policy,
+    });
+    assert.equal(apiMaskedFail.aggregate_verdict, 'FAIL');
+    assert.equal(apiMaskedFail.exit_code, 2);
+    assert.equal(apiMaskedFail.release_manifest, null);
+    assert.ok(apiMaskedFail.reason_codes.includes('CONFIRMED_CORRUPT_DECODE_FAILURE'));
+    assert.ok(
+      apiMaskedFail.reason_codes.includes('FAIL_MASKED_AS_NA') ||
+        apiMaskedFail.reason_codes.includes('NA_MASKING_FAILURE_FORBIDDEN'),
+      `Expected FAIL_MASKED_AS_NA/NA_MASKING_FAILURE_FORBIDDEN, got ${JSON.stringify(apiMaskedFail.reason_codes)}`
+    );
+
+    const cliMaskedFail = fx.runCli('masked_fail', {
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: maskedFailChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+    });
+    assert.equal(cliMaskedFail.status, 2);
+    assert.equal(cliMaskedFail.json.verdict, 'FAIL');
+    assert.ok(cliMaskedFail.json.reason_codes.includes('CONFIRMED_CORRUPT_DECODE_FAILURE'));
+    assert.ok(
+      cliMaskedFail.json.reason_codes.includes('FAIL_MASKED_AS_NA') ||
+        cliMaskedFail.json.reason_codes.includes('NA_MASKING_FAILURE_FORBIDDEN')
+    );
+
+    // 3. Authoritative silent_intentional allows N/A on semantic.dialogue_and_voice -> PASS (0) on BOTH API & CLI!
+    const fxSilent = buildV32ReleaseFixture('q346_01_silent', { audioPolicy: 'silent_intentional' });
+    const silentChecks = fxSilent.qaChecks.map((c) =>
+      c.check_id === 'semantic.dialogue_and_voice'
+        ? {
+            ...c,
+            execution_status: 'COMPLETED',
+            applicability: false,
+            applicability_reason: 'silent_intentional_episode',
+            verdict: null,
+          }
+        : c
+    );
+    const apiSilent = evaluateReleaseGate({
+      episodeManifest: fxSilent.episodeManifest,
+      masterArtifact: fxSilent.masterArtifact,
+      qaChecks: silentChecks,
+      approvals: [fxSilent.masterApproval],
+      takeApprovals: fxSilent.takeApprovals,
+      policy: fxSilent.policy,
+    });
+    assert.equal(apiSilent.aggregate_verdict, 'PASS', `Silent intentional failed: ${JSON.stringify(apiSilent.reason_codes)}`);
+    assert.equal(apiSilent.exit_code, 0);
+    assert.ok(apiSilent.release_manifest);
+
+    const cliSilent = fxSilent.runCli('silent_pass', {
+      episodeManifest: fxSilent.episodeManifest,
+      masterArtifact: fxSilent.masterArtifact,
+      qaChecks: silentChecks,
+      approvals: [fxSilent.masterApproval],
+      takeApprovals: fxSilent.takeApprovals,
+    });
+    assert.equal(cliSilent.status, 0, `CLI silent intentional failed: ${JSON.stringify(cliSilent.json)}`);
+    assert.equal(cliSilent.json.verdict, 'PASS');
+  });
+
+  test('V32-D02-Q346-02: Missing per-take semantic QA coverage (#5.1), PASS with empty evidence (#5.2), missing run_id/detector_version despite priorQaRun (#5.3a), and EDL hash drift (#5.3b) ALL fail closed BLOCKED (4) on BOTH API & CLI', () => {
+    const edlHashA = sha256Hex('edl_v32_q346_02_hash_a');
+    const edlHashB = sha256Hex('edl_v32_q346_02_hash_b');
+    const fx = buildV32ReleaseFixture('q346_02', { shotIds: ['SHOT_001', 'SHOT_002'], edlHash: edlHashA });
+
+    // #5.1: Only SHOT_001 covered by semantic.character_count (missing SHOT_002) -> BLOCKED (4) / MISSING_SHOT_QA_COVERAGE
+    const missingShot2Checks = fx.qaChecks.map((c) => {
+      if (c.check_id !== 'semantic.character_count') return c;
+      const perShot1 = {
+        ...c,
+        scope: 'take',
+        shot_id: 'SHOT_001',
+        take_id: fx.takeShaByShot.SHOT_001.takeId,
+        subject_hash: fx.takeShaByShot.SHOT_001.takeSha,
+        evidence: [{ artifact_id: 'art_shot1', sha256: fx.takeShaByShot.SHOT_001.takeSha }],
+      };
+      delete perShot1.covered_shot_ids;
+      return perShot1;
+    });
+    const api51 = evaluateReleaseGate({
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      edl: { mode: 'release', edl_hash: edlHashA },
+      qaChecks: missingShot2Checks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+      policy: fx.policy,
+    });
+    assert.equal(api51.aggregate_verdict, 'BLOCKED');
+    assert.equal(api51.exit_code, 4);
+    assert.equal(api51.release_manifest, null);
+    assert.ok(api51.reason_codes.includes('MISSING_SHOT_QA_COVERAGE'));
+
+    const cli51 = fx.runCli('51_missing_shot2', {
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      edl: { mode: 'release', edl_hash: edlHashA },
+      qaChecks: missingShot2Checks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+    });
+    assert.equal(cli51.status, 4);
+    assert.ok(cli51.json.reason_codes.includes('MISSING_SHOT_QA_COVERAGE'));
+
+    // #5.2: PASS check with evidence: [] -> BLOCKED (4) / QA_RESULT_SCHEMA_INVALID
+    const emptyEvChecks = fx.qaChecks.map((c) =>
+      c.check_id === 'technical.decode' ? { ...c, evidence: [] } : c
+    );
+    const api52 = evaluateReleaseGate({
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      edl: { mode: 'release', edl_hash: edlHashA },
+      qaChecks: emptyEvChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+      policy: fx.policy,
+    });
+    assert.equal(api52.aggregate_verdict, 'BLOCKED');
+    assert.equal(api52.exit_code, 4);
+    assert.ok(api52.reason_codes.includes('QA_RESULT_SCHEMA_INVALID'));
+
+    const cli52 = fx.runCli('52_empty_evidence', {
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      edl: { mode: 'release', edl_hash: edlHashA },
+      qaChecks: emptyEvChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+    });
+    assert.equal(cli52.status, 4);
+    assert.ok(cli52.json.reason_codes.includes('QA_RESULT_SCHEMA_INVALID'));
+
+    // #5.3a: Missing run_id & detector_version EVEN WITH matching priorQaRun & currentProvenance -> BLOCKED (4) / STALE / MISSING_CHECK_RUN_OR_DETECTOR_PROVENANCE
+    const strippedProvChecks = fx.qaChecks.map((c) => {
+      if (c.check_id !== 'technical.decode') return c;
+      const clone = { ...c };
+      delete clone.run_id;
+      delete clone.detector_version;
+      return clone;
+    });
+    const matchingProv = { master_sha256: fx.masterSha, edl_hash: edlHashA, policy_hash: fx.policyHash };
+    const api53a = evaluateReleaseGate({
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      edl: { mode: 'release', edl_hash: edlHashA },
+      qaChecks: strippedProvChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+      priorQaRun: matchingProv,
+      currentProvenance: matchingProv,
+      policy: fx.policy,
+    });
+    assert.equal(api53a.aggregate_verdict, 'BLOCKED');
+    assert.equal(api53a.exit_code, 4);
+    assert.equal(api53a.evidence_freshness, 'STALE');
+    assert.ok(api53a.reason_codes.includes('MISSING_CHECK_RUN_OR_DETECTOR_PROVENANCE'));
+
+    const cli53a = fx.runCli('53a_missing_run_detector', {
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      edl: { mode: 'release', edl_hash: edlHashA },
+      qaChecks: strippedProvChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+      priorQaRun: matchingProv,
+      currentProvenance: matchingProv,
+    });
+    assert.equal(cli53a.status, 4);
+    assert.equal(cli53a.json.evidence_freshness, 'STALE');
+    assert.ok(cli53a.json.reason_codes.includes('MISSING_CHECK_RUN_OR_DETECTOR_PROVENANCE'));
+
+    // #5.3b: Mismatched edl_hash on QA check vs current EDL -> BLOCKED (4) / STALE / EDL_HASH_MISMATCH
+    const driftedEdlChecks = fx.qaChecks.map((c) =>
+      c.check_id === 'technical.decode' ? { ...c, edl_hash: edlHashB } : c
+    );
+    const api53b = evaluateReleaseGate({
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      edl: { mode: 'release', edl_hash: edlHashA },
+      qaChecks: driftedEdlChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+      policy: fx.policy,
+    });
+    assert.equal(api53b.aggregate_verdict, 'BLOCKED');
+    assert.equal(api53b.exit_code, 4);
+    assert.equal(api53b.evidence_freshness, 'STALE');
+    assert.ok(api53b.reason_codes.includes('EDL_HASH_MISMATCH'));
+
+    const cli53b = fx.runCli('53b_edl_drift', {
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      edl: { mode: 'release', edl_hash: edlHashA },
+      qaChecks: driftedEdlChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+    });
+    assert.equal(cli53b.status, 4);
+    assert.equal(cli53b.json.evidence_freshness, 'STALE');
+    assert.ok(cli53b.json.reason_codes.includes('EDL_HASH_MISMATCH'));
+  });
+
+  test('V32-D02-Q346-03: selected_take_id !== take_id (#6.1), missing take bytes on disk (#6.2), and invalid actor_type / unregistered principal / missing scope fields (#6.3) ALL fail closed on BOTH API & CLI', () => {
+    const fx = buildV32ReleaseFixture('q346_03');
+
+    // #6.1: selected_take_id !== take_id -> BLOCKED (4) / SELECTED_TAKE_ID_CONFLICT
+    const conflictManifest = structuredClone(fx.episodeManifest);
+    conflictManifest.shots[0].take_id = 'TK_CONFLICTING_OTHER';
+    const api61 = evaluateReleaseGate({
+      episodeManifest: conflictManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: fx.qaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+      policy: fx.policy,
+    });
+    assert.equal(api61.aggregate_verdict, 'BLOCKED');
+    assert.equal(api61.exit_code, 4);
+    assert.ok(api61.reason_codes.includes('SELECTED_TAKE_ID_CONFLICT'));
+
+    const cli61 = fx.runCli('61_take_conflict', {
+      episodeManifest: conflictManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: fx.qaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+    });
+    assert.equal(cli61.status, 4);
+    assert.ok(cli61.json.reason_codes.includes('SELECTED_TAKE_ID_CONFLICT'));
+
+    // #6.2: Selected take missing real bytes on disk -> BLOCKED (4) / TAKE_ARTIFACT_UNRESOLVED
+    const ghostTakeManifest = structuredClone(fx.episodeManifest);
+    ghostTakeManifest.shots[0].local_path = path.join(fx.subDir, 'nonexistent_take_ghost.mp4');
+    const api62 = evaluateReleaseGate({
+      episodeManifest: ghostTakeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: fx.qaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+      policy: fx.policy,
+    });
+    assert.equal(api62.aggregate_verdict, 'BLOCKED');
+    assert.equal(api62.exit_code, 4);
+    assert.ok(api62.reason_codes.includes('TAKE_ARTIFACT_UNRESOLVED'));
+
+    const cli62 = fx.runCli('62_take_unresolved', {
+      episodeManifest: ghostTakeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: fx.qaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: fx.takeApprovals,
+    });
+    assert.equal(cli62.status, 4);
+    assert.ok(cli62.json.reason_codes.includes('TAKE_ARTIFACT_UNRESOLVED'));
+
+    // #6.3a: Take approval with actor_type='invented_role' -> FAIL (2) / INVALID_APPROVAL_ACTOR_TYPE
+    const inventedRoleAprs = [{ ...fx.takeApprovals[0], actor_type: 'invented_role' }];
+    const api63a = evaluateReleaseGate({
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: fx.qaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: inventedRoleAprs,
+      policy: fx.policy,
+    });
+    assert.equal(api63a.aggregate_verdict, 'FAIL');
+    assert.equal(api63a.exit_code, 2);
+    assert.ok(api63a.reason_codes.includes('INVALID_APPROVAL_ACTOR_TYPE'));
+
+    const cli63a = fx.runCli('63a_invented_role', {
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: fx.qaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: inventedRoleAprs,
+    });
+    assert.equal(cli63a.status, 2);
+    assert.ok(cli63a.json.reason_codes.includes('INVALID_APPROVAL_ACTOR_TYPE'));
+
+    // #6.3b: Take approval with actor_id='unregistered_actor' -> FAIL (2) / UNVERIFIED_APPROVAL_PRINCIPAL
+    const unregActorAprs = [{ ...fx.takeApprovals[0], actor_id: 'unregistered_actor' }];
+    const api63b = evaluateReleaseGate({
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: fx.qaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: unregActorAprs,
+      policy: fx.policy,
+    });
+    assert.equal(api63b.aggregate_verdict, 'FAIL');
+    assert.equal(api63b.exit_code, 2);
+    assert.ok(api63b.reason_codes.includes('UNVERIFIED_APPROVAL_PRINCIPAL'));
+
+    const cli63b = fx.runCli('63b_unregistered_actor', {
+      episodeManifest: fx.episodeManifest,
+      masterArtifact: fx.masterArtifact,
+      qaChecks: fx.qaChecks,
+      approvals: [fx.masterApproval],
+      takeApprovals: unregActorAprs,
+    });
+    assert.equal(cli63b.status, 2);
+    assert.ok(cli63b.json.reason_codes.includes('UNVERIFIED_APPROVAL_PRINCIPAL'));
+
+    // #6.3c: Take approval omitting episode_id or policy_hash -> BLOCKED (4) on BOTH API & CLI
+    for (const field of ['episode_id', 'policy_hash']) {
+      const strippedTake = { ...fx.takeApprovals[0] };
+      delete strippedTake[field];
+      const api63c = evaluateReleaseGate({
+        episodeManifest: fx.episodeManifest,
+        masterArtifact: fx.masterArtifact,
+        qaChecks: fx.qaChecks,
+        approvals: [fx.masterApproval],
+        takeApprovals: [strippedTake],
+        policy: fx.policy,
+      });
+      assert.equal(api63c.aggregate_verdict, 'BLOCKED', `Omitting ${field} on take approval MUST return BLOCKED`);
+      assert.equal(api63c.exit_code, 4);
+
+      const cli63c = fx.runCli(`63c_missing_${field}`, {
+        episodeManifest: fx.episodeManifest,
+        masterArtifact: fx.masterArtifact,
+        qaChecks: fx.qaChecks,
+        approvals: [fx.masterApproval],
+        takeApprovals: [strippedTake],
+      });
+      assert.equal(cli63c.status, 4);
+      assert.equal(cli63c.json.verdict, 'BLOCKED');
+    }
+  });
+
+  test('RT-CRIT-03: Dialogue/silent_intentional contradictions & mixed-episode master-scoped N/A fail closed (UNAUTHORIZED_NA_CLAIM), per-shot N/A on silent shot + PASS on dialogue shot passes, and contracts.aggregateVerdicts fails closed without allowedNaCheckIds', () => {
+    // 1. episodeManifest.audio_policy='silent_intentional' + shot with dialogue_required=true / expected_dialogue -> BLOCKED / UNAUTHORIZED_NA_CLAIM
+    const fxEpConflict = buildV32ReleaseFixture('rt_crit03_ep_conflict', {
+      shotIds: ['SHOT_001'],
+      audioPolicy: 'silent_intentional',
+    });
+    fxEpConflict.episodeManifest.shots[0].dialogue_required = true;
+    fxEpConflict.episodeManifest.shots[0].expected_dialogue = 'Minh: Chung ta phai roi ben cang.';
+    const epConflictChecks = fxEpConflict.qaChecks.map((c) =>
+      c.check_id === 'semantic.dialogue_and_voice'
+        ? {
+            ...c,
+            applicability: false,
+            policy_allows_na: true,
+            applicability_reason: 'silent_intentional',
+            verdict: null,
+          }
+        : c
+    );
+    const apiEpConflict = evaluateReleaseGate({
+      episodeManifest: fxEpConflict.episodeManifest,
+      masterArtifact: fxEpConflict.masterArtifact,
+      qaChecks: epConflictChecks,
+      approvals: [fxEpConflict.masterApproval],
+      takeApprovals: fxEpConflict.takeApprovals,
+      policy: fxEpConflict.policy,
+    });
+    assert.equal(apiEpConflict.aggregate_verdict, 'BLOCKED');
+    assert.equal(apiEpConflict.exit_code, 4);
+    assert.equal(apiEpConflict.release_manifest, null);
+    assert.ok(
+      apiEpConflict.reason_codes.includes('UNAUTHORIZED_NA_CLAIM'),
+      `Expected UNAUTHORIZED_NA_CLAIM, got ${JSON.stringify(apiEpConflict.reason_codes)}`
+    );
+
+    const cliEpConflict = fxEpConflict.runCli('ep_conflict', {
+      episodeManifest: fxEpConflict.episodeManifest,
+      masterArtifact: fxEpConflict.masterArtifact,
+      qaChecks: epConflictChecks,
+      approvals: [fxEpConflict.masterApproval],
+      takeApprovals: fxEpConflict.takeApprovals,
+    });
+    assert.equal(cliEpConflict.status, 4);
+    assert.equal(cliEpConflict.json.verdict, 'BLOCKED');
+    assert.equal(cliEpConflict.json.release_manifest, null);
+    assert.ok(cliEpConflict.json.reason_codes.includes('UNAUTHORIZED_NA_CLAIM'));
+
+    // 2. shot.audio_policy='silent_intentional' + expected_speakers=['MINH'] -> BLOCKED / UNAUTHORIZED_NA_CLAIM
+    const fxShotConflict = buildV32ReleaseFixture('rt_crit03_shot_conflict', {
+      shotIds: ['SHOT_001'],
+    });
+    fxShotConflict.episodeManifest.shots[0].audio_policy = 'silent_intentional';
+    fxShotConflict.episodeManifest.shots[0].expected_speakers = ['MINH'];
+    const shotConflictChecks = fxShotConflict.qaChecks.map((c) =>
+      c.check_id === 'semantic.dialogue_and_voice'
+        ? {
+            ...c,
+            shot_id: 'SHOT_001',
+            take_id: fxShotConflict.takeShaByShot.SHOT_001.takeId,
+            subject_hash: fxShotConflict.takeShaByShot.SHOT_001.takeSha,
+            subject: {
+              episode_id: fxShotConflict.episodeId,
+              shot_id: 'SHOT_001',
+              take_id: fxShotConflict.takeShaByShot.SHOT_001.takeId,
+              artifact_sha256: fxShotConflict.takeShaByShot.SHOT_001.takeSha,
+            },
+            evidence: [{ artifact_id: 'ev_shot1_conflict', sha256: fxShotConflict.takeShaByShot.SHOT_001.takeSha }],
+            applicability: false,
+            policy_allows_na: true,
+            applicability_reason: 'silent_intentional',
+            verdict: null,
+          }
+        : c
+    );
+    const apiShotConflict = evaluateReleaseGate({
+      episodeManifest: fxShotConflict.episodeManifest,
+      masterArtifact: fxShotConflict.masterArtifact,
+      qaChecks: shotConflictChecks,
+      approvals: [fxShotConflict.masterApproval],
+      takeApprovals: fxShotConflict.takeApprovals,
+      policy: fxShotConflict.policy,
+    });
+    assert.equal(apiShotConflict.aggregate_verdict, 'BLOCKED');
+    assert.equal(apiShotConflict.exit_code, 4);
+    assert.equal(apiShotConflict.release_manifest, null);
+    assert.ok(
+      apiShotConflict.reason_codes.includes('UNAUTHORIZED_NA_CLAIM'),
+      `Expected UNAUTHORIZED_NA_CLAIM for shot silent_intentional + expected_speakers, got ${JSON.stringify(apiShotConflict.reason_codes)}`
+    );
+
+    const cliShotConflict = fxShotConflict.runCli('shot_conflict', {
+      episodeManifest: fxShotConflict.episodeManifest,
+      masterArtifact: fxShotConflict.masterArtifact,
+      qaChecks: shotConflictChecks,
+      approvals: [fxShotConflict.masterApproval],
+      takeApprovals: fxShotConflict.takeApprovals,
+    });
+    assert.equal(cliShotConflict.status, 4);
+    assert.equal(cliShotConflict.json.verdict, 'BLOCKED');
+    assert.equal(cliShotConflict.json.release_manifest, null);
+    assert.ok(cliShotConflict.json.reason_codes.includes('UNAUTHORIZED_NA_CLAIM'));
+
+    // 3. Mixed episode (SHOT_001 silent_intentional + SHOT_002 dialogue_required=true):
+    //    (a) Master-scoped N/A -> BLOCKED / UNAUTHORIZED_NA_CLAIM
+    //    (b) Per-shot N/A for silent SHOT_001 + PASS for dialogue SHOT_002 -> PASS (exit 0)
+    const fxMixed = buildV32ReleaseFixture('rt_crit03_mixed', {
+      shotIds: ['SHOT_001', 'SHOT_002'],
+    });
+    fxMixed.episodeManifest.shots[0].audio_policy = 'silent_intentional';
+    fxMixed.episodeManifest.shots[1].dialogue_required = true;
+    fxMixed.episodeManifest.shots[1].expected_dialogue = 'Lan: Toi da tim thay chia khoa.';
+
+    const masterScopedNaChecks = fxMixed.qaChecks.map((c) =>
+      c.check_id === 'semantic.dialogue_and_voice'
+        ? {
+            ...c,
+            scope: 'master',
+            shot_id: null,
+            take_id: null,
+            applicability: false,
+            policy_allows_na: true,
+            applicability_reason: 'silent_intentional',
+            verdict: null,
+          }
+        : c
+    );
+    const apiMixedMasterNa = evaluateReleaseGate({
+      episodeManifest: fxMixed.episodeManifest,
+      masterArtifact: fxMixed.masterArtifact,
+      qaChecks: masterScopedNaChecks,
+      approvals: [fxMixed.masterApproval],
+      takeApprovals: fxMixed.takeApprovals,
+      policy: fxMixed.policy,
+    });
+    assert.equal(apiMixedMasterNa.aggregate_verdict, 'BLOCKED');
+    assert.equal(apiMixedMasterNa.exit_code, 4);
+    assert.equal(apiMixedMasterNa.release_manifest, null);
+    assert.ok(
+      apiMixedMasterNa.reason_codes.includes('UNAUTHORIZED_NA_CLAIM'),
+      `Master-scoped N/A on mixed episode MUST be blocked with UNAUTHORIZED_NA_CLAIM, got ${JSON.stringify(apiMixedMasterNa.reason_codes)}`
+    );
+
+    const baseDialogueTpl = fxMixed.qaChecks.find((c) => c.check_id === 'semantic.dialogue_and_voice');
+    const nonDialogueChecks = fxMixed.qaChecks.filter((c) => c.check_id !== 'semantic.dialogue_and_voice');
+    const s1 = fxMixed.takeShaByShot.SHOT_001;
+    const s2 = fxMixed.takeShaByShot.SHOT_002;
+    const perShotMixedChecks = [
+      ...nonDialogueChecks,
+      {
+        ...baseDialogueTpl,
+        scope: 'shot',
+        shot_id: 'SHOT_001',
+        take_id: s1.takeId,
+        subject_hash: s1.takeSha,
+        subject: {
+          episode_id: fxMixed.episodeId,
+          shot_id: 'SHOT_001',
+          take_id: s1.takeId,
+          artifact_sha256: s1.takeSha,
+        },
+        evidence: [{ artifact_id: 'ev_mixed_shot1_silent', sha256: s1.takeSha }],
+        applicability: false,
+        applicability_reason: 'silent_intentional',
+        verdict: null,
+      },
+      {
+        ...baseDialogueTpl,
+        scope: 'shot',
+        shot_id: 'SHOT_002',
+        take_id: s2.takeId,
+        subject_hash: s2.takeSha,
+        subject: {
+          episode_id: fxMixed.episodeId,
+          shot_id: 'SHOT_002',
+          take_id: s2.takeId,
+          artifact_sha256: s2.takeSha,
+        },
+        evidence: [{ artifact_id: 'ev_mixed_shot2_dialogue', sha256: s2.takeSha }],
+        applicability: true,
+        verdict: 'PASS',
+      },
+    ];
+    const apiMixedPass = evaluateReleaseGate({
+      episodeManifest: fxMixed.episodeManifest,
+      masterArtifact: fxMixed.masterArtifact,
+      qaChecks: perShotMixedChecks,
+      approvals: [fxMixed.masterApproval],
+      takeApprovals: fxMixed.takeApprovals,
+      policy: fxMixed.policy,
+    });
+    assert.equal(
+      apiMixedPass.aggregate_verdict,
+      'PASS',
+      `Per-shot N/A on silent shot + PASS on dialogue shot MUST PASS, got ${JSON.stringify(apiMixedPass.reason_codes)}`
+    );
+    assert.equal(apiMixedPass.exit_code, 0);
+    assert.ok(apiMixedPass.release_manifest, 'PASS mixed episode MUST emit release_manifest');
+
+    const cliMixedPass = fxMixed.runCli('mixed_pass', {
+      episodeManifest: fxMixed.episodeManifest,
+      masterArtifact: fxMixed.masterArtifact,
+      qaChecks: perShotMixedChecks,
+      approvals: [fxMixed.masterApproval],
+      takeApprovals: fxMixed.takeApprovals,
+    });
+    assert.equal(cliMixedPass.status, 0);
+    assert.equal(cliMixedPass.json.verdict, 'PASS');
+    assert.ok(cliMixedPass.json.release_manifest);
+
+    // 4. contracts.aggregateVerdicts() called with default options (no allowedNaCheckIds) MUST fail closed on policy_allows_na: true
+    const defaultContractAgg = aggregateContractVerdicts([
+      { check_id: 'technical.decode', execution_status: 'COMPLETED', verdict: 'PASS' },
+      {
+        check_id: 'semantic.dialogue_and_voice',
+        execution_status: 'COMPLETED',
+        verdict: null,
+        applicability: false,
+        applicability_reason: 'silent_intentional',
+        policy_allows_na: true,
+      },
+    ]);
+    assert.equal(defaultContractAgg.verdict, 'BLOCKED');
+    assert.equal(defaultContractAgg.exit_code, 4);
+    assert.ok(defaultContractAgg.reason_codes.includes('UNAUTHORIZED_NA_OVERRIDE'));
+  });
+
+  test('RT-R2-MAJ-01: Episode silent_intentional with shot audio_policy=dialogue (dialogue_required=false) AND policies disallowing silent dialogue N/A both fail closed (BLOCKED, exit_code 4, UNAUTHORIZED_NA_CLAIM, release_manifest: null)', () => {
+    // Vector 1: episodeManifest.audio_policy='silent_intentional' + shots[0]={ audio_policy: 'dialogue', dialogue_required: false }
+    // skipping semantic.dialogue_and_voice MUST fail closed across BOTH API & CLI
+    const fxDialogueShot = buildV32ReleaseFixture('rt_r2_maj01_shot_dialogue', {
+      shotIds: ['SHOT_001'],
+      audioPolicy: 'silent_intentional',
+    });
+    fxDialogueShot.episodeManifest.shots[0].audio_policy = 'dialogue';
+    fxDialogueShot.episodeManifest.shots[0].dialogue_required = false;
+    const dialogueNaChecks = fxDialogueShot.qaChecks.map((c) =>
+      c.check_id === 'semantic.dialogue_and_voice'
+        ? {
+            ...c,
+            applicability: false,
+            policy_allows_na: true,
+            applicability_reason: 'silent_intentional',
+            verdict: null,
+          }
+        : c
+    );
+
+    const apiDialogueShot = evaluateReleaseGate({
+      episodeManifest: fxDialogueShot.episodeManifest,
+      masterArtifact: fxDialogueShot.masterArtifact,
+      qaChecks: dialogueNaChecks,
+      approvals: [fxDialogueShot.masterApproval],
+      takeApprovals: fxDialogueShot.takeApprovals,
+      policy: fxDialogueShot.policy,
+    });
+    assert.equal(apiDialogueShot.aggregate_verdict, 'BLOCKED');
+    assert.equal(apiDialogueShot.exit_code, 4);
+    assert.equal(apiDialogueShot.release_manifest, null);
+    assert.ok(
+      apiDialogueShot.reason_codes.includes('UNAUTHORIZED_NA_CLAIM'),
+      `Expected UNAUTHORIZED_NA_CLAIM for shot.audio_policy='dialogue' with dialogue_required=false, got ${JSON.stringify(apiDialogueShot.reason_codes)}`
+    );
+
+    const cliDialogueShot = fxDialogueShot.runCli('shot_dialogue_conflict', {
+      episodeManifest: fxDialogueShot.episodeManifest,
+      masterArtifact: fxDialogueShot.masterArtifact,
+      qaChecks: dialogueNaChecks,
+      approvals: [fxDialogueShot.masterApproval],
+      takeApprovals: fxDialogueShot.takeApprovals,
+    });
+    assert.equal(cliDialogueShot.status, 4);
+    assert.equal(cliDialogueShot.json.verdict, 'BLOCKED');
+    assert.equal(cliDialogueShot.json.release_manifest, null);
+    assert.ok(cliDialogueShot.json.reason_codes.includes('UNAUTHORIZED_NA_CLAIM'));
+
+    // Vector 2: Clean silent_intentional episode passes under default policy, then MUST fail closed
+    // when policy.allow_silent_intentional_dialogue_na === false OR
+    // policy.applicability_rules['semantic.dialogue_and_voice'].allow_na_when_silent_intentional === false
+    const fxSilent = buildV32ReleaseFixture('rt_r2_maj01_policy_forbid', {
+      shotIds: ['SHOT_001'],
+      audioPolicy: 'silent_intentional',
+    });
+    fxSilent.episodeManifest.shots[0].audio_policy = 'silent_intentional';
+    fxSilent.episodeManifest.shots[0].dialogue_required = false;
+
+    const silentBaseNaChecks = fxSilent.qaChecks.map((c) =>
+      c.check_id === 'semantic.dialogue_and_voice'
+        ? {
+            ...c,
+            applicability: false,
+            applicability_reason: 'silent_intentional',
+            verdict: null,
+          }
+        : c
+    );
+
+    // Positive differential baseline under default policy -> PASS (exit 0)
+    const apiSilentBaseline = evaluateReleaseGate({
+      episodeManifest: fxSilent.episodeManifest,
+      masterArtifact: fxSilent.masterArtifact,
+      qaChecks: silentBaseNaChecks,
+      approvals: [fxSilent.masterApproval],
+      takeApprovals: fxSilent.takeApprovals,
+      policy: fxSilent.policy,
+    });
+    assert.equal(
+      apiSilentBaseline.aggregate_verdict,
+      'PASS',
+      `Differential baseline silent_intentional episode should PASS under default policy, got ${JSON.stringify(apiSilentBaseline.reason_codes)}`
+    );
+    assert.equal(apiSilentBaseline.exit_code, 0);
+    assert.ok(apiSilentBaseline.release_manifest);
+
+    const policyCases = [
+      {
+        label: 'allow_silent_intentional_dialogue_na_false',
+        mutator: (p) => ({
+          ...p,
+          allow_silent_intentional_dialogue_na: false,
+        }),
+      },
+      {
+        label: 'applicability_rule_allow_na_false',
+        mutator: (p) => ({
+          ...p,
+          applicability_rules: {
+            ...(p.applicability_rules || {}),
+            'semantic.dialogue_and_voice': {
+              ...((p.applicability_rules && p.applicability_rules['semantic.dialogue_and_voice']) || {}),
+              allow_na_when_silent_intentional: false,
+            },
+          },
+        }),
+      },
+    ];
+
+    for (const pc of policyCases) {
+      const customPolicyObj = pc.mutator(JSON.parse(JSON.stringify(fxSilent.policy)));
+      const customPolicyPath = path.join(fxSilent.subDir, `policy_${pc.label}.json`);
+      fs.writeFileSync(customPolicyPath, JSON.stringify(customPolicyObj, null, 2), 'utf8');
+      const loadedCustom = loadPolicyWithHash(customPolicyPath);
+      assert.equal(loadedCustom.ok, true, `Failed loading custom policy ${pc.label}`);
+
+      const reboundChecks = silentBaseNaChecks.map((c) => ({
+        ...c,
+        policy_hash: loadedCustom.policy_hash,
+      }));
+      const reboundMasterApproval = {
+        ...fxSilent.masterApproval,
+        policy_hash: loadedCustom.policy_hash,
+      };
+      const reboundTakeApprovals = fxSilent.takeApprovals.map((a) => ({
+        ...a,
+        policy_hash: loadedCustom.policy_hash,
+      }));
+
+      const apiRes = evaluateReleaseGate({
+        episodeManifest: fxSilent.episodeManifest,
+        masterArtifact: fxSilent.masterArtifact,
+        qaChecks: reboundChecks,
+        approvals: [reboundMasterApproval],
+        takeApprovals: reboundTakeApprovals,
+        policy: loadedCustom.policy,
+        policyHash: loadedCustom.policy_hash,
+      });
+      assert.equal(
+        apiRes.aggregate_verdict,
+        'BLOCKED',
+        `API (${pc.label}) MUST return BLOCKED, got ${apiRes.aggregate_verdict} (${JSON.stringify(apiRes.reason_codes)})`
+      );
+      assert.equal(apiRes.exit_code, 4);
+      assert.equal(apiRes.release_manifest, null);
+      assert.ok(
+        apiRes.reason_codes.includes('UNAUTHORIZED_NA_CLAIM'),
+        `API (${pc.label}) expected UNAUTHORIZED_NA_CLAIM, got ${JSON.stringify(apiRes.reason_codes)}`
+      );
+
+      const cliRes = fxSilent.runCli(
+        pc.label,
+        {
+          episodeManifest: fxSilent.episodeManifest,
+          masterArtifact: fxSilent.masterArtifact,
+          qaChecks: reboundChecks,
+          approvals: [reboundMasterApproval],
+          takeApprovals: reboundTakeApprovals,
+        },
+        customPolicyPath
+      );
+      assert.equal(cliRes.status, 4, `CLI (${pc.label}) MUST exit 4, got ${cliRes.status}`);
+      assert.equal(cliRes.json.verdict, 'BLOCKED');
+      assert.equal(cliRes.json.release_manifest, null);
+      assert.ok(
+        cliRes.json.reason_codes.includes('UNAUTHORIZED_NA_CLAIM'),
+        `CLI (${pc.label}) expected UNAUTHORIZED_NA_CLAIM, got ${JSON.stringify(cliRes.json.reason_codes)}`
       );
     }
   });

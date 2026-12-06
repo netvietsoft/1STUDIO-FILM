@@ -797,9 +797,9 @@ class JobService {
       },
       {
         mode: 'assert_sql',
-        // F08: max_concurrency bounds ALL active + unreconciled provider operations per account_id
-        // (LEASED, SUBMITTING, SUBMITTED, GENERATING, UNKNOWN). Released only when monitoring or
-        // reconciliation transitions a job to OUTPUT_READY, REVIEW_REQUIRED, CANCELLED, BLOCKED, or RETRYABLE.
+        // F08 / R346-03: max_concurrency bounds ALL active + unreconciled provider operations per account_id
+        // (LEASED, SUBMITTING, SUBMITTED, GENERATING, UNKNOWN, REVIEW_REQUIRED). Released ONLY when monitoring,
+        // reconciliation, or audited resolution transitions a job to OUTPUT_READY, CANCELLED, BLOCKED, or RETRYABLE.
         sql: `
           SELECT
             CASE WHEN (
@@ -930,6 +930,256 @@ class JobService {
     return { ok: true, job: hydrateJob(txRes.results[1]), lease_expires_at: nextExpiresIso };
   }
 
+  /**
+   * V3.2 D04 (R346-05) — Unified open-reservation validator shared by:
+   *   (1) Explicit `budget_reservation_id` in `requestSubmitGrant`
+   *   (2) Auto-reserved / idempotent replay (`submit_resv:<job_id>:<intent>`) in `requestSubmitGrant`
+   *   (3) Concurrent `UNIQUE_CONSTRAINT_VIOLATION` race replay in `requestSubmitGrant`
+   *   (4) Atomic pre-click re-verification inside `beginSubmit` (`BEGIN IMMEDIATE`)
+   *
+   * Guarantees the reservation exists, belongs strictly to `job.job_id`, matches project/episode/currency
+   * policy scope, is STILL OPEN (neither `RELEASE`d nor closed by final `ACTUAL`/`ZERO_CHARGE_CONFIRMED`),
+   * and is not bound to another job — returning `assertOps` for atomic enforcement inside `BEGIN IMMEDIATE`.
+   */
+  validateOpenReservationForJob({ job, reservation_id, reqCurrency = null, scopePolicies = null }) {
+    if (!reservation_id || !String(reservation_id).trim()) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'INVALID_BUDGET_RESERVATION',
+        retryable: false,
+        job_id: job.job_id,
+        message: `Missing budget_reservation_id for job "${job.job_id}"`,
+      };
+    }
+    const resvId = String(reservation_id).trim();
+    const existingResv =
+      this.costLedger && typeof this.costLedger.getCostEvent === 'function'
+        ? this.costLedger.getCostEvent(resvId)
+        : this.db.queryOne('SELECT * FROM cost_events WHERE cost_event_id = ?', [resvId]);
+    if (!existingResv || existingResv.event_kind !== 'RESERVATION') {
+      return {
+        ok: false,
+        status: 409,
+        code: 'INVALID_BUDGET_RESERVATION',
+        retryable: false,
+        job_id: job.job_id,
+        message: `Invalid or missing budget_reservation_id "${resvId}" for job "${job.job_id}"`,
+      };
+    }
+    if (!existingResv.job_id || String(existingResv.job_id) !== String(job.job_id)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'RESERVATION_JOB_MISMATCH',
+        retryable: false,
+        job_id: job.job_id,
+        budget_reservation_id: existingResv.cost_event_id,
+        reservation_job_id: existingResv.job_id || null,
+        message: `Budget reservation "${existingResv.cost_event_id}" is bound to job_id="${existingResv.job_id || 'null'}", not "${job.job_id}"`,
+      };
+    }
+    if (
+      existingResv.project_id !== job.project_id ||
+      (job.episode_id && existingResv.episode_id !== job.episode_id) ||
+      (!job.episode_id && existingResv.episode_id != null)
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'INVALID_BUDGET_RESERVATION',
+        retryable: false,
+        job_id: job.job_id,
+        budget_reservation_id: existingResv.cost_event_id,
+        message: `Budget reservation "${existingResv.cost_event_id}" scope (${existingResv.project_id}/${existingResv.episode_id || 'PROJECT'}) does not match job (${job.project_id}/${job.episode_id || 'PROJECT'})`,
+      };
+    }
+
+    const resvCurrency = String(existingResv.currency || '').trim().toUpperCase();
+    const normReqCurrency = reqCurrency && String(reqCurrency).trim() ? String(reqCurrency).trim().toUpperCase() : null;
+    if (normReqCurrency && normReqCurrency !== resvCurrency) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'BUDGET_CURRENCY_POLICY_MISMATCH',
+        retryable: false,
+        job_id: job.job_id,
+        requested_currency: normReqCurrency,
+        reservation_currency: resvCurrency,
+        message: `Requested currency "${normReqCurrency}" does not match reservation currency "${resvCurrency}"`,
+      };
+    }
+
+    const activeScopePolicies = Array.isArray(scopePolicies)
+      ? scopePolicies
+      : this.db.queryAll(
+          `SELECT * FROM budget_policies
+           WHERE project_id = ?
+             AND (episode_id = ? OR episode_id IS NULL)
+             AND active = 1
+           ORDER BY CASE WHEN episode_id IS NOT NULL THEN 0 ELSE 1 END, updated_at DESC`,
+          [job.project_id, job.episode_id]
+        );
+    if (activeScopePolicies.length > 0 && this.costLedger) {
+      const matchingPol = this.costLedger.getBudgetPolicy({
+        project_id: job.project_id,
+        episode_id: job.episode_id,
+        currency: resvCurrency,
+      });
+      if (!matchingPol) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'BUDGET_CURRENCY_POLICY_MISMATCH',
+          retryable: false,
+          job_id: job.job_id,
+          reservation_currency: resvCurrency,
+          active_policy_currencies: [...new Set(activeScopePolicies.map((p) => p.currency))],
+          message: `Budget reservation currency "${resvCurrency}" does not match any active budget policy for ${job.project_id}${job.episode_id ? '/' + job.episode_id : ''}`,
+        };
+      }
+    }
+
+    // Check openness using CostLedgerService canonical finality/closure predicate (NEVER accepts RELEASEd or final-closed!)
+    const closingRow =
+      this.costLedger && typeof this.costLedger.getReservationClosingEvent === 'function'
+        ? this.costLedger.getReservationClosingEvent(existingResv.cost_event_id)
+        : this.db.queryOne(
+            `SELECT cost_event_id, event_kind, actual_amount, reconciliation_status
+             FROM cost_events
+             WHERE adjustment_of_event_id = ?
+               AND (
+                 event_kind = 'RELEASE'
+                 OR (
+                   event_kind = 'ACTUAL'
+                   AND (
+                     reconciliation_status = 'ZERO_CHARGE_CONFIRMED'
+                     OR COALESCE(source_type, '') LIKE 'settlement:%:ZERO_CHARGE_CONFIRMED|%'
+                     OR (
+                       actual_amount IS NOT NULL
+                       AND reconciliation_status IN ('RECONCILED', 'VERIFIED', 'FINAL')
+                       AND COALESCE(source_type, '') NOT LIKE 'settlement:%:PARTIAL|%'
+                       AND COALESCE(source_type, '') NOT LIKE 'settlement:%:PENDING|%'
+                       AND COALESCE(source_type, '') NOT LIKE 'settlement:%:UNKNOWN|%'
+                     )
+                   )
+                 )
+               )
+             LIMIT 1`,
+            [existingResv.cost_event_id]
+          );
+    if (closingRow) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'RESERVATION_ALREADY_CLOSED',
+        retryable: false,
+        job_id: job.job_id,
+        budget_reservation_id: existingResv.cost_event_id,
+        closing_event_id: closingRow.cost_event_id,
+        closing_event_kind: closingRow.event_kind,
+        message: `Budget reservation "${existingResv.cost_event_id}" was already closed by ${closingRow.event_kind} (${closingRow.cost_event_id})`,
+      };
+    }
+
+    // Check reservation is not already bound to another job's issued grant
+    const boundOther = this.db.queryOne(
+      `SELECT event_id, entity_id
+       FROM events
+       WHERE event_type = 'SUBMIT_GRANT_ISSUED'
+         AND entity_id != ?
+         AND json_extract(payload_json, '$.budget_reservation_id') = ?
+       LIMIT 1`,
+      [job.job_id, existingResv.cost_event_id]
+    );
+    if (boundOther) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'RESERVATION_ALREADY_BOUND',
+        retryable: false,
+        job_id: job.job_id,
+        budget_reservation_id: existingResv.cost_event_id,
+        bound_job_id: boundOther.entity_id,
+        message: `Budget reservation "${existingResv.cost_event_id}" is already bound to job "${boundOther.entity_id}"`,
+      };
+    }
+
+    const assertOpenOp =
+      this.costLedger && typeof this.costLedger.buildAssertReservationOpenOp === 'function'
+        ? this.costLedger.buildAssertReservationOpenOp(
+            existingResv.cost_event_id,
+            `Budget reservation "${existingResv.cost_event_id}" became closed before commit`
+          )
+        : {
+            mode: 'assert_sql',
+            sql: `
+              SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok
+              FROM cost_events
+              WHERE adjustment_of_event_id = ?
+                AND (
+                  event_kind = 'RELEASE'
+                  OR (
+                    event_kind = 'ACTUAL'
+                    AND (
+                      reconciliation_status = 'ZERO_CHARGE_CONFIRMED'
+                      OR COALESCE(source_type, '') LIKE 'settlement:%:ZERO_CHARGE_CONFIRMED|%'
+                      OR (
+                        actual_amount IS NOT NULL
+                        AND reconciliation_status IN ('RECONCILED', 'VERIFIED', 'FINAL')
+                        AND COALESCE(source_type, '') NOT LIKE 'settlement:%:PARTIAL|%'
+                        AND COALESCE(source_type, '') NOT LIKE 'settlement:%:PENDING|%'
+                        AND COALESCE(source_type, '') NOT LIKE 'settlement:%:UNKNOWN|%'
+                      )
+                    )
+                  )
+                )
+            `,
+            params: [existingResv.cost_event_id],
+            fail_code: 'RESERVATION_ALREADY_CLOSED',
+            fail_status: 409,
+            fail_retryable: false,
+            fail_message: `Budget reservation "${existingResv.cost_event_id}" became closed before commit`,
+          };
+
+    const assertOps = [
+      {
+        mode: 'assert_sql',
+        sql: `
+          SELECT CASE WHEN COUNT(*) = 1 THEN 1 ELSE 0 END AS ok
+          FROM cost_events
+          WHERE cost_event_id = ?
+            AND event_kind = 'RESERVATION'
+            AND job_id = ?
+            AND project_id = ?
+        `,
+        params: [existingResv.cost_event_id, job.job_id, job.project_id],
+        fail_code: 'INVALID_BUDGET_RESERVATION',
+        fail_status: 409,
+        fail_retryable: false,
+        fail_message: `Budget reservation "${existingResv.cost_event_id}" missing or scope mismatched before commit`,
+      },
+      assertOpenOp,
+      {
+        mode: 'assert_sql',
+        sql: `
+          SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok
+          FROM events
+          WHERE event_type = 'SUBMIT_GRANT_ISSUED'
+            AND entity_id != ?
+            AND json_extract(payload_json, '$.budget_reservation_id') = ?
+        `,
+        params: [job.job_id, existingResv.cost_event_id],
+        fail_code: 'RESERVATION_ALREADY_BOUND',
+        fail_status: 409,
+        fail_retryable: false,
+        fail_message: `Budget reservation "${existingResv.cost_event_id}" became bound to another job before commit`,
+      },
+    ];
+
+    return { ok: true, reservation: existingResv, assertOps };
+  }
+
   requestSubmitGrant({
     job_id,
     profile_id = null,
@@ -975,7 +1225,7 @@ class JobService {
       };
     }
 
-    // 2. Re-check shared account hold & admission (RT-02, RT-13, F08)
+    // 2. Re-check shared account hold & admission (RT-02, RT-13, F08, R346-03)
     const admission = this.accountPolicy.checkAdmission({
       account_id: job.account_id,
       profile_id: resolvedProfileId,
@@ -1033,14 +1283,16 @@ class JobService {
       }
     }
 
-    // 5. F09 / MAJ-01 — Budget Hard-Cap Reservation wired atomically into submit grant admission!
+    // 5. F09 / MAJ-01 / R346-05 — Unified Budget Hard-Cap & Open Reservation Validator across
+    // explicit `budget_reservation_id`, auto-reserve, and concurrent race replay!
     let resolvedBudgetReservationId = null;
     let budgetOps = [];
     let resvIdemKey = null;
+    let scopePolicies = [];
+    let effectiveCurrencyForRace = null;
 
     if (this.costLedger) {
-      // Query ALL active budget policies governing this job's (project_id, episode_id) or project-wide scope.
-      const scopePolicies = this.db.queryAll(
+      scopePolicies = this.db.queryAll(
         `SELECT * FROM budget_policies
          WHERE project_id = ?
            AND (episode_id = ? OR episode_id IS NULL)
@@ -1052,176 +1304,15 @@ class JobService {
         currency != null && String(currency).trim() ? String(currency).trim().toUpperCase() : null;
 
       if (budget_reservation_id) {
-        const existingResv =
-          typeof this.costLedger.getCostEvent === 'function'
-            ? this.costLedger.getCostEvent(budget_reservation_id)
-            : this.db.queryOne('SELECT * FROM cost_events WHERE cost_event_id = ?', [String(budget_reservation_id)]);
-        if (!existingResv || existingResv.event_kind !== 'RESERVATION') {
-          return {
-            ok: false,
-            status: 409,
-            code: 'INVALID_BUDGET_RESERVATION',
-            retryable: false,
-            job_id: job.job_id,
-            message: `Invalid or missing budget_reservation_id "${budget_reservation_id}" for job "${job.job_id}"`,
-          };
-        }
-        // MAJ-01(b1): Explicit reservation MUST be strictly bound to this exact job_id (NEVER null or another job!)
-        if (!existingResv.job_id || String(existingResv.job_id) !== String(job.job_id)) {
-          return {
-            ok: false,
-            status: 409,
-            code: 'RESERVATION_JOB_MISMATCH',
-            retryable: false,
-            job_id: job.job_id,
-            budget_reservation_id: existingResv.cost_event_id,
-            reservation_job_id: existingResv.job_id || null,
-            message: `Budget reservation "${existingResv.cost_event_id}" is bound to job_id="${existingResv.job_id || 'null'}", not "${job.job_id}"`,
-          };
-        }
-        // MAJ-01(b4): Project, episode, and currency policy binding
-        if (
-          existingResv.project_id !== job.project_id ||
-          (job.episode_id && existingResv.episode_id !== job.episode_id) ||
-          (!job.episode_id && existingResv.episode_id != null)
-        ) {
-          return {
-            ok: false,
-            status: 409,
-            code: 'INVALID_BUDGET_RESERVATION',
-            retryable: false,
-            job_id: job.job_id,
-            budget_reservation_id: existingResv.cost_event_id,
-            message: `Budget reservation "${existingResv.cost_event_id}" scope (${existingResv.project_id}/${existingResv.episode_id || 'PROJECT'}) does not match job (${job.project_id}/${job.episode_id || 'PROJECT'})`,
-          };
-        }
-        const resvCurrency = String(existingResv.currency || '').trim().toUpperCase();
-        if (reqCurrency && reqCurrency !== resvCurrency) {
-          return {
-            ok: false,
-            status: 409,
-            code: 'BUDGET_CURRENCY_POLICY_MISMATCH',
-            retryable: false,
-            job_id: job.job_id,
-            requested_currency: reqCurrency,
-            reservation_currency: resvCurrency,
-            message: `Requested currency "${reqCurrency}" does not match reservation currency "${resvCurrency}"`,
-          };
-        }
-        if (scopePolicies.length > 0) {
-          const matchingPol = this.costLedger.getBudgetPolicy({
-            project_id: job.project_id,
-            episode_id: job.episode_id,
-            currency: resvCurrency,
-          });
-          if (!matchingPol) {
-            return {
-              ok: false,
-              status: 409,
-              code: 'BUDGET_CURRENCY_POLICY_MISMATCH',
-              retryable: false,
-              job_id: job.job_id,
-              reservation_currency: resvCurrency,
-              active_policy_currencies: [...new Set(scopePolicies.map((p) => p.currency))],
-              message: `Budget reservation currency "${resvCurrency}" does not match any active budget policy for ${job.project_id}${job.episode_id ? '/' + job.episode_id : ''}`,
-            };
-          }
-        }
-        // MAJ-01(b2): Reservation MUST NOT already be closed by RELEASE, verified monetary ACTUAL, or ZERO_CHARGE_CONFIRMED!
-        const closingRow = this.db.queryOne(
-          `SELECT cost_event_id, event_kind, actual_amount, reconciliation_status
-           FROM cost_events
-           WHERE adjustment_of_event_id = ?
-             AND (
-               event_kind = 'RELEASE'
-               OR (
-                 event_kind = 'ACTUAL'
-                 AND (
-                   actual_amount IS NOT NULL
-                   OR reconciliation_status = 'ZERO_CHARGE_CONFIRMED'
-                 )
-               )
-             )
-           LIMIT 1`,
-          [existingResv.cost_event_id]
-        );
-        if (closingRow) {
-          return {
-            ok: false,
-            status: 409,
-            code: 'RESERVATION_ALREADY_CLOSED',
-            retryable: false,
-            job_id: job.job_id,
-            budget_reservation_id: existingResv.cost_event_id,
-            closing_event_id: closingRow.cost_event_id,
-            closing_event_kind: closingRow.event_kind,
-            message: `Budget reservation "${existingResv.cost_event_id}" was already closed by ${closingRow.event_kind} (${closingRow.cost_event_id})`,
-          };
-        }
-        // MAJ-01(b3): Reservation MUST NOT already be bound to another job's issued grant!
-        const boundOther = this.db.queryOne(
-          `SELECT event_id, entity_id
-           FROM events
-           WHERE event_type = 'SUBMIT_GRANT_ISSUED'
-             AND entity_id != ?
-             AND json_extract(payload_json, '$.budget_reservation_id') = ?
-           LIMIT 1`,
-          [job.job_id, existingResv.cost_event_id]
-        );
-        if (boundOther) {
-          return {
-            ok: false,
-            status: 409,
-            code: 'RESERVATION_ALREADY_BOUND',
-            retryable: false,
-            job_id: job.job_id,
-            budget_reservation_id: existingResv.cost_event_id,
-            bound_job_id: boundOther.entity_id,
-            message: `Budget reservation "${existingResv.cost_event_id}" is already bound to job "${boundOther.entity_id}"`,
-          };
-        }
-        // Also re-assert open & unbound atomically inside the BEGIN IMMEDIATE grant transaction!
-        budgetOps = [
-          {
-            mode: 'assert_sql',
-            sql: `
-              SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok
-              FROM cost_events
-              WHERE adjustment_of_event_id = ?
-                AND (
-                  event_kind = 'RELEASE'
-                  OR (
-                    event_kind = 'ACTUAL'
-                    AND (
-                      actual_amount IS NOT NULL
-                      OR reconciliation_status = 'ZERO_CHARGE_CONFIRMED'
-                    )
-                  )
-                )
-            `,
-            params: [existingResv.cost_event_id],
-            fail_code: 'RESERVATION_ALREADY_CLOSED',
-            fail_status: 409,
-            fail_retryable: false,
-            fail_message: `Budget reservation "${existingResv.cost_event_id}" became closed before grant commit`,
-          },
-          {
-            mode: 'assert_sql',
-            sql: `
-              SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS ok
-              FROM events
-              WHERE event_type = 'SUBMIT_GRANT_ISSUED'
-                AND entity_id != ?
-                AND json_extract(payload_json, '$.budget_reservation_id') = ?
-            `,
-            params: [job.job_id, existingResv.cost_event_id],
-            fail_code: 'RESERVATION_ALREADY_BOUND',
-            fail_status: 409,
-            fail_retryable: false,
-            fail_message: `Budget reservation "${existingResv.cost_event_id}" became bound to another job before grant commit`,
-          },
-        ];
-        resolvedBudgetReservationId = existingResv.cost_event_id;
+        const valRes = this.validateOpenReservationForJob({
+          job,
+          reservation_id: budget_reservation_id,
+          reqCurrency,
+          scopePolicies,
+        });
+        if (!valRes.ok) return valRes;
+        resolvedBudgetReservationId = valRes.reservation.cost_event_id;
+        budgetOps = valRes.assertOps;
       } else {
         // MAJ-01(a): When ANY active budget policy governs this project/episode, requesting a currency
         // without a matching active policy MUST fail closed with 409 BUDGET_CURRENCY_POLICY_MISMATCH!
@@ -1257,6 +1348,7 @@ class JobService {
                 ? payloadMeta.estimate_amount
                 : null;
           const effectiveCurrency = reqCurrency || (activePolicy ? activePolicy.currency : 'USD');
+          effectiveCurrencyForRace = effectiveCurrency;
           resvIdemKey = `submit_resv:${job.job_id}:${job.generation_intent_id}`;
 
           if (typeof this.costLedger.prepareReserveForJobOps === 'function') {
@@ -1277,8 +1369,22 @@ class JobService {
             if (!prepResv.ok) {
               return { ...prepResv, status: prepResv.status || 402, job_id: job.job_id };
             }
-            resolvedBudgetReservationId = prepResv.cost_event_id;
-            budgetOps = prepResv.idempotent ? [] : prepResv.ops || [];
+            if (prepResv.idempotent) {
+              // R346-05: Idempotent auto-reservation MUST pass the EXACT SAME open-reservation validator
+              // and attach atomic `assertOps` inside `BEGIN IMMEDIATE` (NEVER pass `budgetOps = []`!).
+              const valAuto = this.validateOpenReservationForJob({
+                job,
+                reservation_id: prepResv.cost_event_id,
+                reqCurrency: effectiveCurrency,
+                scopePolicies,
+              });
+              if (!valAuto.ok) return valAuto;
+              resolvedBudgetReservationId = valAuto.reservation.cost_event_id;
+              budgetOps = valAuto.assertOps;
+            } else {
+              resolvedBudgetReservationId = prepResv.cost_event_id;
+              budgetOps = prepResv.ops || [];
+            }
           } else {
             const resv = this.costLedger.reserveForJob({
               project_id: job.project_id,
@@ -1297,7 +1403,18 @@ class JobService {
             if (!resv.ok) {
               return { ...resv, status: resv.status || 402, job_id: job.job_id };
             }
-            resolvedBudgetReservationId = resv.cost_event ? resv.cost_event.cost_event_id : null;
+            const resvId = resv.cost_event ? resv.cost_event.cost_event_id : null;
+            if (resvId) {
+              const valAuto = this.validateOpenReservationForJob({
+                job,
+                reservation_id: resvId,
+                reqCurrency: effectiveCurrency,
+                scopePolicies,
+              });
+              if (!valAuto.ok) return valAuto;
+              resolvedBudgetReservationId = valAuto.reservation.cost_event_id;
+              budgetOps = valAuto.assertOps;
+            }
           }
         }
       }
@@ -1361,8 +1478,16 @@ class JobService {
     if (!txRes.ok && txRes.code === 'UNIQUE_CONSTRAINT_VIOLATION' && resvIdemKey && budgetOps.length > 0) {
       const racedResv = this.db.queryOne('SELECT * FROM cost_events WHERE idempotency_key = ?', [resvIdemKey]);
       if (racedResv) {
-        resolvedBudgetReservationId = racedResv.cost_event_id;
-        ({ ev, txRes } = buildGrantTx(resolvedBudgetReservationId, []));
+        // R346-05: Concurrent race replay MUST ALSO pass unified open-reservation validation & assertOps!
+        const valRaced = this.validateOpenReservationForJob({
+          job,
+          reservation_id: racedResv.cost_event_id,
+          reqCurrency: effectiveCurrencyForRace,
+          scopePolicies,
+        });
+        if (!valRaced.ok) return valRaced;
+        resolvedBudgetReservationId = valRaced.reservation.cost_event_id;
+        ({ ev, txRes } = buildGrantTx(resolvedBudgetReservationId, valRaced.assertOps));
       }
     }
 
@@ -1482,6 +1607,52 @@ class JobService {
       };
     }
 
+    // 4.5. V3.2 D04 (R346-05): When `costLedger` is attached and an active budget policy governs this job
+    // (or the grant carries a budget_reservation_id), atomically RE-VERIFY inside `beginSubmit`'s
+    // `BEGIN IMMEDIATE` transaction that the reservation is non-null AND STILL OPEN (not RELEASEd/closed)!
+    let beginBudgetAssertOps = [];
+    let boundBudgetReservationId = null;
+    if (this.costLedger) {
+      const scopePolicies = this.db.queryAll(
+        `SELECT * FROM budget_policies
+         WHERE project_id = ?
+           AND (episode_id = ? OR episode_id IS NULL)
+           AND active = 1
+         ORDER BY CASE WHEN episode_id IS NOT NULL THEN 0 ELSE 1 END, updated_at DESC`,
+        [job.project_id, job.episode_id]
+      );
+      const grantEvent = this.db.queryOne(
+        `SELECT payload_json FROM events
+         WHERE event_type = 'SUBMIT_GRANT_ISSUED'
+           AND entity_id = ?
+           AND json_extract(payload_json, '$.submit_grant_id') = ?
+         ORDER BY rowid DESC LIMIT 1`,
+        [job.job_id, String(submit_grant_id)]
+      );
+      const grantPayload = grantEvent ? safeJsonParse(grantEvent.payload_json, {}) : {};
+      boundBudgetReservationId = grantPayload.budget_reservation_id || job.budget_reservation_id || null;
+
+      if (boundBudgetReservationId || scopePolicies.length > 0) {
+        if (!boundBudgetReservationId) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'BUDGET_RESERVATION_REQUIRED',
+            retryable: false,
+            job_id: job.job_id,
+            message: `Active budget policy requires an open budget reservation on submit grant "${submit_grant_id}" for job "${job.job_id}"`,
+          };
+        }
+        const valBeginResv = this.validateOpenReservationForJob({
+          job,
+          reservation_id: boundBudgetReservationId,
+          scopePolicies,
+        });
+        if (!valBeginResv.ok) return valBeginResv;
+        beginBudgetAssertOps = valBeginResv.assertOps;
+      }
+    }
+
     // 5. Atomically journal LEASED -> SUBMITTING BEFORE any external provider click!
     const nextRevision = job.revision + 1;
     const ev = this.db.buildLogEventOp({
@@ -1496,6 +1667,7 @@ class JobService {
       payload: {
         lease_epoch: job.lease_epoch,
         submit_grant_id,
+        budget_reservation_id: boundBudgetReservationId,
         attachment_manifest: verifiedAttachmentManifest,
       },
       now: nowIso,
@@ -1515,6 +1687,7 @@ class JobService {
         fail_retryable: true,
         fail_message: `Account "${job.account_id}" became held before submit journal commit`,
       },
+      ...beginBudgetAssertOps,
       {
         mode: 'run_assert_changes',
         expected_changes: 1,
